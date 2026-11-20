@@ -82,3 +82,13 @@
 ## Deferred Ideas
 
 None — discussion stayed within phase scope.
+
+---
+
+## Correction — 2026-11-20 (plan-phase gate)
+
+Defaults from the timed-out discuss forms were **locked as-is by the user** at the
+plan-phase pre-planning gate ("Lock defaults as-is"). D-01..D-09 stand unchanged.
+Research gate: user chose **skip research** — planning uses the project-level
+research (STACK/ARCHITECTURE/PITFALLS/SUMMARY); `workflow.nyquist_validation` set
+to false for this run accordingly (no RESEARCH.md → no VALIDATION.md).

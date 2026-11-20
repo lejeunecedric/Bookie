@@ -3,10 +3,10 @@
 **Gathered:** 2026-11-20
 **Status:** Ready for planning
 
-> **NOTE — defaults applied:** All decisions below were Claude-recommended defaults
+> **NOTE — defaults locked:** All decisions below were Claude-recommended defaults
 > applied after the discussion clarify forms timed out unanswered (2026-11-20).
-> They are marked as defaults and MAY be overridden by the user at any time before
-> or during planning.
+> **Locked by user 2026-11-20** (plan-phase gate: "Lock defaults as-is").
+> They MAY still be overridden by the user at any time before or during planning.
 
 <domain>
 ## Phase Boundary
@@ -110,4 +110,4 @@ accepted-but-inert in Phase 1 by design, not scope creep.)
 ---
 
 *Phase: 1-Walking Skeleton — End-to-End Booking*
-*Context gathered: 2026-11-20 (defaults applied after clarify timeouts — user may override any D-NN)*
+*Context gathered: 2026-11-20 (defaults applied after clarify timeouts; locked by user 2026-11-20 at plan-phase gate)*
