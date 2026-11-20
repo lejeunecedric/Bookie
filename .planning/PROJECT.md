@@ -74,6 +74,9 @@ A visitor can book a real slot that respects the host's actual calendar (via Cal
 | Video links as configurable URLs | Jitsi/Meet/Teams/custom without API integrations | — Pending |
 | No recurring meetings in v1 | Matches CloudMeet's deliberate scope choice; RRULE is a large complexity sink | — Pending |
 | Admin password from config (OIDC later) | Minimal auth surface for single-host self-hosting | — Pending |
+| Google = bridge-only in v1 (CAL-07) | Google CalDAV requires XOAUTH2 since 2025 (basic auth dead); bridge (vdirsyncer/DavX5) keeps the no-per-provider-OAuth stance; native XOAUTH2 deferred to V2-05. Default applied after clarify timeout, user may override | — Pending |
+| Vertical MVP phase structure | Get a working end-to-end booking early; research build-order adapted into vertical slices. Default applied after clarify timeout, user may override | — Pending |
+| Stack: Rust (axum 0.8 + sqlx 0.9 bundled SQLite + hand-rolled CalDAV client on reqwest/quick-xml + icalendar + lettre + askama/htmx/rust-embed, musl static) | Research verified live 2026-11-20: caldav-rs/dav-client gone from crates.io → thin hand-rolled client is pragmatic default; owner-proven axum/sqlx/SQLite patterns; best iCal ecosystem; truly static SQLite | — Pending |
 
 ## Evolution
 
