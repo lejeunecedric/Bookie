@@ -1,0 +1,110 @@
+# Requirements: Bookie
+
+**Defined:** 2026-11-20
+**Core Value:** A visitor can book a real slot that respects the host's actual calendar (via CalDAV) and availability rules, and the event appears on the host's calendar — deployed by copying one binary to any machine.
+
+> Note: AUTH/structure gates D2–D3 below were applied as orchestrator-recommended defaults after a clarify timeout (2026-11-20); user may override.
+
+## v1 Requirements
+
+### Auth & Admin (AUTH)
+
+- [ ] **AUTH-01**: Host can log into the dashboard with the admin password from config (argon2 hash)
+- [ ] **AUTH-02**: Sessions are secure — hardened cookie flags, login rate limiting, logout invalidates session
+
+### Event Types & Availability (AVAIL)
+
+- [ ] **AVAIL-01**: Host can create multiple event types (slug, title, duration, description, video link: Jitsi / Google Meet / Microsoft Teams / custom URL)
+- [ ] **AVAIL-02**: Host can set per-event-type rules: buffer before/after, minimum notice, booking window, custom weekly hours
+- [ ] **AVAIL-03**: Host can set global weekly availability and timezone
+- [ ] **AVAIL-04**: Host can set date overrides (blocked days or special hours)
+
+### Booking (BOOK)
+
+- [ ] **BOOK-01**: Visitor can open `/h/{host-slug}/{event-slug}` and see open slots, with visitor timezone auto-detected and a visible manual override
+- [ ] **BOOK-02**: Visitor can book a slot providing name, email, notes, and optional extra attendees
+- [ ] **BOOK-03**: Two visitors can never hold the same slot — DB partial unique index inside the claim transaction is the arbiter (proven by a 20-way parallel booking test asserting exactly one winner)
+- [ ] **BOOK-04**: Visitor can reschedule a booking via a tokenized link from the confirmation email
+- [ ] **BOOK-05**: Booking can be cancelled via tokenized link (visitor) or dashboard (host)
+- [ ] **BOOK-06**: "No slots" presentation distinguishes calendar-unreachable vs fully-booked vs rules-exclude
+
+### CalDAV (CAL)
+
+- [ ] **CAL-01**: Host can connect a CalDAV account (base URL + username + password/token) with a test button reporting step-level errors (discovery → principal → calendar-home → calendar)
+- [ ] **CAL-02**: Busy time is read via `calendar-query` REPORT with client-side RRULE expansion (anchored at event DTSTART, honoring EXDATE/RECURRENCE-ID/TRANSP); `free-busy-query` only as opportunistic fast-path
+- [ ] **CAL-03**: Busy data is cached with TTL and staleness refresh; behavior is fail-closed — an unreachable calendar yields no bookable slots, never stale-open ones
+- [ ] **CAL-04**: A confirmed booking writes a VEVENT into the host's chosen calendar (TZID-qualified times, organizer, attendees, video link, description)
+- [ ] **CAL-05**: Reschedule and cancel update or delete the CalDAV event using stored href/etag with verbatim ETag handling (`If-None-Match: *` on create, `If-Match` on update, 412 → re-read-retry)
+- [ ] **CAL-06**: A failed calendar write keeps the booking confirmed, retries via the durable outbox with backoff, and surfaces a visible dashboard warning; a reconciliation job finds orphan events by `bookie-` UID prefix
+- [ ] **CAL-07**: Google accounts are supported via documented bridge (vdirsyncer/DavX5 → any password-auth CalDAV server); README states this up front; no XOAUTH2 in v1 *(default applied after timeout — override possible)*
+
+### Time Correctness (TIME)
+
+- [ ] **TIME-01**: Bookings are stored as local wall-clock + IANA zone_id (UTC derived, never the reverse)
+- [ ] **TIME-02**: DST gap/ambiguous local times are excluded from slot generation per written policy, locked by tests covering EU/US transitions and a half-hour-offset zone (Asia/Kolkata)
+- [ ] **TIME-03**: Slots are computed in the host timezone and displayed in the visitor's timezone
+
+### Email (MAIL)
+
+- [ ] **MAIL-01**: Confirmation email with .ics attachment is sent to the visitor
+- [ ] **MAIL-02**: Cancellation and reschedule notifications are sent to the affected parties
+- [ ] **MAIL-03**: Reminder emails (24 h and 1 h before) are sent idempotently — no double-send after process restart
+- [ ] **MAIL-04**: SMTP is configured via TOML/env (:587 authenticated submission, rustls); each email type can be enabled/disabled and its template customized
+- [ ] **MAIL-05**: All outbound side effects (email, calendar writes, reminders) go through a durable SQLite outbox with status/attempts/next_retry_at — never inline in a request
+
+### Dashboard (DASH)
+
+- [ ] **DASH-01**: Host can CRUD event types, availability rules + overrides, calendar connections, and email templates
+- [ ] **DASH-02**: Host can browse bookings with statuses and calendar-sync warnings
+- [ ] **DASH-03**: Availability troubleshooter explains "why is this slot/day unavailable" via engine reason codes
+
+### Deploy & Ops (DEPLOY)
+
+- [ ] **DEPLOY-01**: Ships as a single static binary (x86_64 + aarch64 musl) with embedded SQLite (WAL) that self-migrates at startup
+- [ ] **DEPLOY-02**: `FROM scratch` container image with bundled tzdata
+- [ ] **DEPLOY-03**: `/healthz` distinguishes process-up from calendar-reachable and DB-writable
+- [ ] **DEPLOY-04**: TOML + env config; systemd unit and deploy/backup docs (incl. "DB on local disk — WAL breaks on NFS" warning)
+- [ ] **DEPLOY-05**: Reminders/outbox drain run on an in-process scheduler tick; optional external cron via `POST /api/cron/run` gated by a **required** CRON_SECRET
+
+### Security (SEC)
+
+- [ ] **SEC-01**: Reschedule/cancel tokens are ≥128-bit, scoped, expiring, single-use
+- [ ] **SEC-02**: SSRF guard on admin-supplied CalDAV URLs — private ranges blocked by default with an explicit opt-in flag for LAN calendars
+- [ ] **SEC-03**: Public booking routes are rate-limited
+- [ ] **SEC-04**: CalDAV/SMTP secrets are stored in opaque byte columns, file perms 0600, never logged
+
+## v2 Requirements (Deferred)
+
+- **V2-01**: OIDC SSO for the dashboard
+- **V2-02**: ICS read-only feed of host availability
+- **V2-03**: Webhooks + read-only REST API for bookings
+- **V2-04**: Multiple calendars per host (per-event-type calendar selection)
+- **V2-05**: Google XOAUTH2 native support (revisit CAL-07 bridge decision)
+- **V2-06**: i18n
+- **V2-07**: Encrypted-at-rest credential storage (interim: opaque columns + 0600)
+
+## Out of Scope
+
+- **Recurring meetings (RRULE series)** — CloudMeet's deliberate choice; every booking is a single meeting; largest complexity sink in the domain. Reading *others'* recurrences for busy time is in scope (CAL-02); creating them is not.
+- **Native Google Calendar / Microsoft Graph APIs** — CalDAV (+ bridge for Google) covers providers with one code path
+- **Payments / paid bookings** — not v1
+- **Team scheduling / round-robin** — single host per instance
+- **Multi-tenancy / hosted SaaS** — self-hosted software only
+- **Mobile apps** — responsive web only
+- **SMS reminders, booking polls, AI features** — anti-features per research
+
+## Notes
+
+- **Structure:** Vertical MVP — phases deliver end-to-end user slices; the walking skeleton lands early (binary boots → config → SQLite migrations → a real booking end-to-end, calendar-blind if needed), then CalDAV read, write-back, email, dashboard deepen it. *(default applied after timeout — override possible)*
+- **Double-booking arbiter:** partial unique index on `(event_type_id, start_utc) WHERE status IN ('pending','confirmed')`, claimed under `BEGIN IMMEDIATE`.
+- **Fail-closed rule** is a product promise, not an implementation detail: a page offering a clashing slot is broken on sight.
+
+## Traceability
+
+| Requirement | Phase | Status |
+|-------------|-------|--------|
+| (filled by roadmap) | — | Pending |
+
+---
+*Requirements defined: 2026-11-20*
+*Last updated: 2026-11-20 after initialization*
