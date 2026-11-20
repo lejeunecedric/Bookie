@@ -36,7 +36,11 @@ UI hint: yes
   3. Visitor submits name, email, notes, and optional extra attendees and the booking is persisted; event types (slug, title, duration, video link) and global weekly hours/timezone are seeded via config until dashboard CRUD lands in Phase 6.
   4. Bookings are stored as local wall-clock + IANA zone_id (UTC derived, never the reverse); DST gap/ambiguous local times are excluded from slot generation, locked by tests covering EU/US transitions and Asia/Kolkata.
   5. Public booking routes are rate-limited (burst traffic is rejected with 429 before touching the booking path).
-**Plans**: TBD
+**Plans**:
+- [ ] 01-01-PLAN.md — Walking skeleton: boot → config → full-schema self-migration → real booking → read-back (wave 1)
+- [ ] 01-02-PLAN.md — DST-safe time model + pure availability engine, surfaced in the visitor's timezone (wave 2)
+- [ ] 01-03-PLAN.md — UI-SPEC contract: day strip + htmx, tz selector, confirmation + .ics, video links (wave 3)
+- [ ] 01-04-PLAN.md — Per-IP rate limiting (SEC-03) + phase acceptance hardening (wave 4)
 
 ### Phase 2: Real Availability — CalDAV Busy Read + Rules Engine
 **Goal:** The slot page becomes honest: open slots are the intersection of weekly hours, overrides, per-event rules, and the host's actual CalDAV busy time — and an unreachable calendar yields no slots, never stale-open ones.

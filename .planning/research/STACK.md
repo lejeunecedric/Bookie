@@ -87,7 +87,11 @@ Provider quirks (iCloud rate limits, Google CalDAV requiring XOAUTH2 bearer toke
 ```bash
 # Core (Cargo.toml)
 cargo add axum@0.8 tower-http@0.7 tokio@1 --features tokio/full
-cargo add sqlx@0.9 --features sqlite,chrono,runtime-tokio-rustls
+cargo add sqlx@0.9 --no-default-features --features sqlite,runtime-tokio,chrono,migrate
+# CORRECTED 2026-11-20 (plan-phase, verified vs crates.io 0.9.1 manifest):
+# `runtime-tokio-rustls` does not exist in sqlx 0.9 — runtime and TLS features were
+# split (`runtime-tokio`; TLS is per-database/not applicable to SQLite). Default
+# features include `macros` — kept OFF (macro-free convention, no sqlx.toml needed).
 cargo add icalendar@0.17 --features chrono-tz,recurrence
 cargo add reqwest@0.13 --no-default-features --features rustls-tls,http2
 cargo add quick-xml@0.42

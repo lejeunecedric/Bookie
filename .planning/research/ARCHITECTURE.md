@@ -4,6 +4,17 @@
 **Researched:** 2026-11-20
 **Confidence:** HIGH (validated against three shipping prior-art systems: calrs (Rust/axum/SQLite/CalDAV — closest analog), CloudMeet (feature reference), OpenCalendar (booking-claim/outbox patterns); CalDAV protocol details against RFC 4791/6764 and a production PHP CalDAV client)
 
+> **CORRECTION 2026-11-20 (Phase 1 planning, locked by TIME-01/D-07):** the booking
+> schema sketches below use `start_utc`/`end_utc` as the unique-index key. The LOCKED
+> storage model is the inverse: **`local_start` (naive wall-clock TEXT) + `zone_id`
+> (IANA) are the source of truth; `utc_start`/`utc_end` are derived columns written at
+> insert — never the reverse.** The double-booking arbiter is therefore
+> `ux_bookings_slot ON bookings(event_type_id, local_start) WHERE status IN
+> ('pending','confirmed')`. Every occurrence of `start_utc`/`end_utc` as a storage or
+> index key below is superseded by this note; the race-mechanics (partial unique index
+> + BEGIN IMMEDIATE claim tx, constraint violation → 409) are unchanged.
+> Authoritative implementation: `01-01-PLAN.md` Task 2 + `01-SKELETON.md`.
+
 ## Standard Architecture
 
 Meeting schedulers across the ecosystem (Cal.com, CloudMeet, calrs, OpenCalendar, LibreBooking) converge on the same shape: a **slot-computation core** that is a pure function of (rules, weekly hours, buffers, busy intervals) → open slots, kept strictly separate from an **integration layer** that fetches busy intervals from the calendar and writes confirmed events back, with a **transactional booking service** in between that is the only place double-booking can be prevented, and an **async side-effect layer** (email, reminders, calendar write-back) that must never block or corrupt the booking itself.
