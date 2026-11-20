@@ -1,0 +1,101 @@
+# Bookie example configuration — copy to config.toml and edit.
+# Every section is optional; absent sections fall back to the defaults shown.
+# Any value can be overridden by the environment using BOOKIE__SECTION__KEY
+# (double underscore), e.g. BOOKIE__SERVER__BIND_ADDR="0.0.0.0:8080".
+# A set-but-blank env var does NOT shadow the file value.
+
+[server]
+# Address/port to bind (plain HTTP; put TLS in front, e.g. nginx/Caddy).
+bind_addr = "127.0.0.1:3000"
+# Public base URL used in links (confirmation pages, emails later).
+base_url = "http://localhost:3000"
+# SQLite database file (created on first boot, WAL mode, self-migrating).
+db_path = "bookie.db"
+# Brand accent color (light/dark aware UI derives from this one color).
+accent_color = "#2563eb"
+# Optional CIDR of a reverse proxy allowed to set X-Forwarded-For.
+# When unset, the socket IP is always authoritative (rate limiting).
+# trusted_proxy = "10.0.0.0/8"
+
+[admin]
+# Argon2id PHC string — generate with: bookie hash-password
+# Only the HASH ever appears here; never the plaintext password.
+# password_hash = "$argon2id$v=19$m=19456,t=2,p=1$..."
+
+[host]
+# URL identity: visitors book at /h/<slug>/<event-slug>
+slug = "host"
+display_name = "Your Name"
+# IANA timezone name (validated at boot; unknown zones abort startup).
+timezone = "UTC"
+
+# One [[event_types]] block per bookable meeting type.
+[[event_types]]
+slug = "30min"
+title = "30 Minute Meeting"
+description = "A quick video call."
+duration_min = 30
+slot_increment_min = 15
+# Video link mode: "jitsi" | "custom" | "none"
+video = "jitsi"
+# jitsi host override (default: meet.jit.si)
+# jitsi_host = "meet.jit.si"
+# For video = "custom": a URL template supporting {code} and {slug}.
+# video_url_template = "https://meet.example.com/{slug}-{code}"
+# --- Rule fields: parsed now, enforced from Phase 2 (inert today) ---
+# buffer_before_min = 0
+# buffer_after_min = 0
+# min_notice_min = 0
+# booking_window_days = 0   # 0 = unlimited
+# Per-event custom weekly hours (inert until Phase 2; global hours below apply now):
+# [[event_types.hours]]
+# day = "monday"
+# start = "09:00"
+# end = "17:00"
+
+[availability]
+# Global weekly hours, evaluated in the HOST timezone. day is a weekday name
+# (monday..sunday); start/end are 24h wall-clock times.
+[[availability.weekly]]
+day = "monday"
+start = "09:00"
+end = "17:00"
+
+[[availability.weekly]]
+day = "tuesday"
+start = "09:00"
+end = "17:00"
+
+[[availability.weekly]]
+day = "wednesday"
+start = "09:00"
+end = "17:00"
+
+[[availability.weekly]]
+day = "thursday"
+start = "09:00"
+end = "17:00"
+
+[[availability.weekly]]
+day = "friday"
+start = "09:00"
+end = "17:00"
+
+# One-off exceptions: kind = "blocked" (no bookings that day) or
+# "custom" (replace that day's hours with start/end).
+# [[availability.date_overrides]]
+# date = "2026-12-25"
+# kind = "blocked"
+
+# --- Inert in Phase 1: parsed and validated, used from Phases 2/4 ---
+[smtp]
+# host = "smtp.example.com"
+# port = 587
+# username = "bookie@example.com"
+# password = "app-password"   # stored only in config/env, redacted in logs
+# from = "bookie@example.com"
+
+# [[caldav]]
+# url = "https://caldav.example.com/dav/"
+# username = "you@example.com"
+# password = "app-password"
