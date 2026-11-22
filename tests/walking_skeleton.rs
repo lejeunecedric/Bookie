@@ -303,6 +303,7 @@ async fn visitor_day_boundaries() {
         cfg: Arc::new(cfg),
         calendar: Arc::new(NoopProvider),
         clock: late_clock,
+        rate: Arc::new(bookie::http::middleware::RateState::default()),
     });
 
     // Visitor in New York: today there is Sun 6 Dec — it must be day 0.
@@ -476,4 +477,184 @@ async fn confirmation_video_attendees_ics_and_foreign_404() {
         body.contains("We couldn't find that booking page."),
         "404 body copy"
     );
+}
+
+// ---------------------------------------------------------------------------
+// 01-04: consolidated phase acceptance — real binary boot, concurrency arbiter
+// ---------------------------------------------------------------------------
+
+/// ROADMAP criterion 1 (minus musl, Phase 7): spawn the REAL binary via
+/// CARGO_BIN_EXE_bookie with a TOML config in a temp dir, poll until the
+/// slot page answers, complete a booking over raw HTTP/1.1 (std::net),
+/// read it back, then SIGTERM and assert a clean exit 0.
+#[test]
+fn full_boot_acceptance() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let dir = temp_dir("boot");
+    let db_path = dir.join("bookie.db");
+
+    // Ephemeral port: bind :0, learn the port, release it for the child.
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let config_body = format!(
+        "[server]\nbind_addr = \"127.0.0.1:{port}\"\ndb_path = \"{}\"\n\n[host]\nslug = \"host\"\ndisplay_name = \"Test Host\"\ntimezone = \"Europe/Paris\"\n\n[[event_types]]\nslug = \"30min\"\ntitle = \"30 Minute Meeting\"\nduration_min = 30\nslot_increment_min = 15\nvideo = \"none\"\n\n[availability]\n{}\n",
+        db_path.display(),
+        ["monday", "tuesday", "wednesday", "thursday", "friday"]
+            .iter()
+            .map(|d| format!(
+                "[[availability.weekly]]\nday = \"{d}\"\nstart = \"09:00\"\nend = \"17:00\"\n"
+            ))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let config_path = dir.join("config.toml");
+    std::fs::write(&config_path, &config_body).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bookie"))
+        .arg("serve")
+        .arg("--config")
+        .arg(&config_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn bookie binary");
+
+    // poll until the listener answers (self-migration runs before bind)
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("server never came up on port {port}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // minimal HTTP/1.1 over std::net (Connection: close → read_to_end is safe)
+    let request = |method: &str, path: &str, body: &str| -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).unwrap();
+        String::from_utf8_lossy(&buf).to_string()
+    };
+    let status_line = |resp: &str| -> u16 {
+        resp.lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+
+    // Pick the first weekday strictly after today (host zone) so the day is
+    // always inside the 14-day window and fully open regardless of wall time.
+    use chrono::Datelike;
+    let paris: chrono_tz::Tz = "Europe/Paris".parse().unwrap();
+    let today = chrono::Utc::now().with_timezone(&paris).date_naive();
+    let mut day = today.succ_opt().unwrap();
+    while matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+        day = day.succ_opt().unwrap();
+    }
+    let day_str = day.format("%Y-%m-%d").to_string();
+
+    // slot page for that day offers a slot
+    let page = request("GET", &format!("/h/host/30min?day={day_str}"), "");
+    assert_eq!(status_line(&page), 200, "slot page 200 via real HTTP");
+    let idx = page
+        .find(&format!("{day_str}T"))
+        .unwrap_or_else(|| panic!("no slot offered for {day_str}; body:\n{page}"));
+    let slot = &page[idx..idx + 19]; // YYYY-MM-DDTHH:MM:SS
+
+    // book it (percent-encode the colons like a browser form would)
+    let slot_enc = slot.replace(':', "%3A");
+    let resp = request(
+        "POST",
+        "/h/host/30min/book",
+        &format!("slot={slot_enc}&name=Boot+Tester&email=boot%40example.com&notes="),
+    );
+    assert_eq!(status_line(&resp), 303, "booking PRG over real HTTP");
+    let location = resp
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            (k.eq_ignore_ascii_case("location")).then(|| v.trim().to_string())
+        })
+        .expect("303 Location header");
+
+    // confirmation shows the attendee
+    let conf = request("GET", &location, "");
+    assert_eq!(status_line(&conf), 200, "confirmation 200");
+    assert!(conf.contains("Boot Tester"), "confirmation shows attendee");
+
+    // read-back: the booked slot is gone from the day page
+    let page2 = request("GET", &format!("/h/host/30min?day={day_str}"), "");
+    assert_eq!(status_line(&page2), 200);
+    assert!(
+        !page2.contains(slot),
+        "booked slot {slot} must disappear after the real-binary booking"
+    );
+
+    // (WAL on a live file DB is proven separately by wal_on_live_db.)
+
+    // SIGTERM → graceful drain → exit 0 (wired in 01-01)
+    let term = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("send SIGTERM");
+    assert!(term.success(), "kill -TERM issued");
+    let status = child.wait().expect("wait for bookie");
+    assert!(
+        status.success(),
+        "SIGTERM must exit 0 (graceful shutdown), got {status:?}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// TM-P1-01 arbiter proof: two simultaneous claims on ONE slot through the
+/// router (limiter permissive) yield exactly one 303 and one 409, and the
+/// partial unique index — not app logic — is the arbiter (count(*) = 1).
+#[tokio::test]
+async fn concurrent_claim_exactly_one_winner() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    let form = "slot=2026-12-07T10%3A00%3A00&name=Racer&email=racer%40example.com&notes=";
+    let (a, b) = tokio::join!(
+        post_form(&app, "/h/host/30min/book", form),
+        post_form(&app, "/h/host/30min/book", form),
+    );
+    let mut codes = [a.0.as_u16(), b.0.as_u16()];
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        [303, 409],
+        "exactly one winner (303) and one loser (409), got {codes:?}"
+    );
+
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM bookings")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "ux_bookings_slot admitted exactly one row");
 }

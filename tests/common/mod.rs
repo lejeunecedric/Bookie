@@ -12,10 +12,11 @@ use tower::ServiceExt;
 
 use bookie::calendar::NoopProvider;
 use bookie::config::{
-    AvailabilitySection, EventTypeDef, FileConfig, HostSection, RuntimeConfig, WeeklyHoursRaw,
-    resolve,
+    AvailabilitySection, EventTypeDef, FileConfig, HostSection, RuntimeConfig, ServerSection,
+    WeeklyHoursRaw, resolve,
 };
 use bookie::db::{Store, models};
+use bookie::http::middleware::RateState;
 use bookie::http::{AppState, build_router};
 
 /// Fixed clock: Monday 2026-12-07 08:00 UTC = 09:00 Europe/Paris (CET).
@@ -35,6 +36,14 @@ pub fn test_file_config() -> FileConfig {
         })
         .collect();
     FileConfig {
+        server: ServerSection {
+            // 01-04: the regression spine hammers routes through one router
+            // per test; the shared test config is permissive so the limiter
+            // (default 30/60s) never trips it. tests/rate_limit.rs lowers
+            // these explicitly per test.
+            rate_limit_rpm: 100_000,
+            ..Default::default()
+        },
         host: HostSection {
             slug: "host".into(),
             display_name: "Test Host".into(),
@@ -82,6 +91,7 @@ pub fn router_for(store: Store, cfg: RuntimeConfig) -> Router {
         cfg: Arc::new(cfg),
         calendar: Arc::new(NoopProvider),
         clock: fixed_now,
+        rate: Arc::new(RateState::default()),
     };
     build_router(state)
 }
