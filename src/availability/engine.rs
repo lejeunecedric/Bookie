@@ -4,7 +4,7 @@
 //! drop slots overlapping busy intervals (taken bookings are passed as busy).
 //! No I/O, no async, clock injected.
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 use chrono_tz::Tz;
 
 use crate::calendar::Interval;
@@ -100,6 +100,60 @@ pub fn compute_slots(
     out.sort_by_key(|s| s.utc_start);
     out.dedup_by_key(|s| s.utc_start);
     out
+}
+
+/// Time-of-day bucket for the slot grid (UI-SPEC group headings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DayPart {
+    Morning,
+    Afternoon,
+    Evening,
+}
+
+impl DayPart {
+    /// UI-SPEC Copy table group heading.
+    pub fn label(self) -> &'static str {
+        match self {
+            DayPart::Morning => "Morning",
+            DayPart::Afternoon => "Afternoon",
+            DayPart::Evening => "Evening",
+        }
+    }
+
+    /// Bucket a HOST-local wall-clock start: morning < 12:00,
+    /// afternoon 12:00–17:00 (inclusive), evening > 17:00.
+    fn of(local: &NaiveDateTime) -> Self {
+        let min = local.time().num_seconds_from_midnight() / 60;
+        if min < 12 * 60 {
+            DayPart::Morning
+        } else if min <= 17 * 60 {
+            DayPart::Afternoon
+        } else {
+            DayPart::Evening
+        }
+    }
+}
+
+/// Group already-sorted slots into Morning/Afternoon/Evening buckets
+/// (host-local wall clock, per the plan; display conversion to the visitor
+/// zone happens at the template boundary). Empty buckets are omitted;
+/// input order within a bucket is preserved.
+pub fn group_by_day_part(slots: &[OpenSlot]) -> Vec<(DayPart, Vec<OpenSlot>)> {
+    const ORDER: [DayPart; 3] = [DayPart::Morning, DayPart::Afternoon, DayPart::Evening];
+    ORDER
+        .iter()
+        .map(|part| {
+            (
+                *part,
+                slots
+                    .iter()
+                    .filter(|s| DayPart::of(&s.local_start) == *part)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .filter(|(_, ss)| !ss.is_empty())
+        .collect()
 }
 
 #[cfg(test)]

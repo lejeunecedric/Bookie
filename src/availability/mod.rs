@@ -5,5 +5,5 @@ pub mod engine;
 pub mod rules;
 pub mod tz;
 
-pub use engine::{OpenSlot, SlotSpec, compute_slots};
-pub use tz::local_to_utc;
+pub use engine::{DayPart, OpenSlot, SlotSpec, compute_slots, group_by_day_part};
+pub use tz::{day_boundaries_in_zone, local_to_utc, utc_to_local, visitor_zone_or_default};

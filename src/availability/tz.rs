@@ -1,13 +1,18 @@
 //! D-07 wall-clock → UTC conversion policy (PITFALLS 1 + 2).
 //!
-//! Policy (locked by D-07, full DST test suite lands in 01-02):
+//! Policy (locked by D-07, test suite `tests/time_model.rs`):
 //! - A local time inside a spring-forward GAP has no instant → `None`
 //!   (the slot is EXCLUDED from generation, never silently shifted).
 //! - A fall-back AMBIGUOUS local time keeps the FIRST (earlier-offset)
 //!   occurrence, deterministically.
 //! - Normal times convert 1:1, verified by round-trip.
+//!
+//! Locked by: dst_gap_eu_excluded, dst_ambiguous_eu_keeps_first,
+//! dst_gap_us_excluded, dst_ambiguous_us_keeps_first,
+//! kolkata_halfhour_roundtrip, non_dst_zones_full_days,
+//! day_boundaries_use_host_zone.
 
-use chrono::{LocalResult, NaiveDateTime, TimeZone};
+use chrono::{LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use chrono_tz::Tz;
 
 /// Convert a host-zone wall-clock time to a UTC instant, applying the D-07
@@ -30,6 +35,44 @@ pub fn local_to_utc(local: NaiveDateTime, zone: &Tz) -> Option<chrono::DateTime<
 /// Inverse of [`local_to_utc`] (UTC instant → host wall-clock). Lossless.
 pub fn utc_to_local(utc: chrono::DateTime<chrono::Utc>, zone: &Tz) -> NaiveDateTime {
     utc.with_timezone(zone).naive_local()
+}
+
+/// Resolve the visitor's timezone from a `?tz=` query or `bookie_tz` cookie
+/// value, validating against chrono-tz (PITFALLS 1 boundary rule: unknown
+/// zones are rejected at the boundary, never passed through). Absent or
+/// invalid input falls back to the host zone — the page must always render.
+pub fn visitor_zone_or_default(raw: Option<&str>, host_zone: Tz) -> Tz {
+    raw.and_then(|s| s.parse::<Tz>().ok()).unwrap_or(host_zone)
+}
+
+/// The half-open UTC instants `[start, end)` bounding a calendar `day`
+/// **in the given zone** — never server-local, never UTC midnight
+/// (PITFALLS 3: a UTC-day window silently shifts the day by the offset).
+///
+/// Edge cases: if local midnight is ambiguous (fall-back at 00:00 in some
+/// zones) the FIRST occurrence wins, matching [`local_to_utc`]'s D-07 pick;
+/// if local midnight falls in a spring-forward gap (rare zones, e.g. some
+/// zones shift at 00:00) we fall back to the naive-UTC reading of the
+/// boundary — an approximation bounded by the gap width, used only as a
+/// query window that callers widen/filter, never as a stored instant.
+pub fn day_boundaries_in_zone(
+    day: NaiveDate,
+    zone: &Tz,
+) -> (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) {
+    let midnight = |d: NaiveDate| d.and_time(NaiveTime::MIN);
+    let start_of = |d: NaiveDate| {
+        zone.from_local_datetime(&midnight(d))
+            .earliest()
+            .or_else(|| zone.from_local_datetime(&midnight(d)).latest())
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|| {
+                chrono::DateTime::from_naive_utc_and_offset(midnight(d), chrono::Utc)
+            })
+    };
+    let next = day
+        .succ_opt()
+        .unwrap_or_else(|| day + chrono::Duration::days(1));
+    (start_of(day), start_of(next))
 }
 
 #[cfg(test)]
