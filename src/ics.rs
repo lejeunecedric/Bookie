@@ -4,13 +4,160 @@
 //! if tzdb rules change later.
 //!
 //! Deviation note: icalendar 0.17 has no VTIMEZONE component builder (open
-//! TODO upstream), so we emit the TZID-qualified wall time only; a full
-//! VTIMEZONE block ships with the Phase 2 CalDAV write path.
+//! TODO upstream — confirmed in icalendar-0.17.17 src/lib.rs), so the
+//! VTIMEZONE block is hand-rolled from chrono-tz offset probes (binary
+//! search for DST transitions around the booking year, RDATE-listed). The
+//! block is spliced into the generated calendar after BEGIN:VCALENDAR, and
+//! ATTENDEE lines before END:VEVENT, because the crate exposes neither.
 
-use chrono::{Datelike, NaiveDateTime, Timelike, Utc};
+use chrono::{Datelike, FixedOffset, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike, Utc};
+use chrono_tz::{OffsetName, Tz};
 use icalendar::{Calendar, CalendarDateTime, Component, Event, EventLike};
 
 use crate::db::models::{BookingRow, DATETIME_FMT};
+
+fn offset_at(tz: Tz, utc: NaiveDateTime) -> FixedOffset {
+    tz.offset_from_utc_datetime(&utc).fix()
+}
+
+fn fmt_off(off: FixedOffset) -> String {
+    let secs = off.local_minus_utc();
+    let sign = if secs < 0 { '-' } else { '+' };
+    let secs = secs.abs();
+    format!("{sign}{:02}{:02}", secs / 3600, (secs % 3600) / 60)
+}
+
+fn fmt_local(dt: NaiveDateTime) -> String {
+    dt.format("%Y%m%dT%H%M%S").to_string()
+}
+
+fn abbreviation(tz: Tz, utc: NaiveDateTime) -> String {
+    tz.offset_from_utc_datetime(&utc)
+        .abbreviation()
+        .unwrap_or("TZ")
+        .to_string()
+}
+
+fn midnight_utc(y: i32, m: u32, d: u32) -> NaiveDateTime {
+    NaiveDate::from_ymd_opt(y, m, d)
+        .expect("valid date")
+        .and_hms_opt(0, 0, 0)
+        .expect("midnight")
+}
+
+/// Binary-search the UTC instant in `(lo, hi]` where the zone's offset
+/// changes from its value at `lo`; `None` when the offset is stable.
+fn find_transition(tz: Tz, lo: NaiveDateTime, hi: NaiveDateTime) -> Option<NaiveDateTime> {
+    let base = offset_at(tz, lo);
+    if offset_at(tz, hi) == base {
+        return None;
+    }
+    let (mut a, mut b) = (lo, hi);
+    while (b - a).num_seconds() > 1 {
+        let mid = a + chrono::Duration::seconds((b - a).num_seconds() / 2);
+        if offset_at(tz, mid) == base {
+            a = mid;
+        } else {
+            b = mid;
+        }
+    }
+    Some(b)
+}
+
+/// All offset transitions in `[year-1, year+1]` (both hemispheres covered by
+/// the Jan/Jul/Jan windows).
+fn transitions(tz: Tz, year: i32) -> Vec<NaiveDateTime> {
+    let mut out = Vec::new();
+    for y in (year - 1)..=(year + 1) {
+        let jan = midnight_utc(y, 1, 1);
+        let jul = midnight_utc(y, 7, 1);
+        let next_jan = midnight_utc(y + 1, 1, 1);
+        out.extend(find_transition(tz, jan, jul));
+        out.extend(find_transition(tz, jul, next_jan));
+    }
+    out.sort();
+    out
+}
+
+/// RFC 5545 VTIMEZONE block for `tz` around `year`. DST-observing zones get
+/// DAYLIGHT + STANDARD subcomponents with RDATE-listed transitions (local
+/// time in the FROM offset per RFC 5545 §3.6.5); fixed-offset zones get a
+/// single STANDARD component.
+fn vtimezone_block(tz: Tz, year: i32) -> String {
+    let jan = midnight_utc(year, 1, 15);
+    let jul = midnight_utc(year, 7, 15);
+    let std_off = offset_at(tz, jan);
+    let dst_off = offset_at(tz, jul);
+    let mut lines: Vec<String> = vec!["BEGIN:VTIMEZONE".into(), format!("TZID:{}", tz.name())];
+    if std_off == dst_off {
+        lines.extend([
+            "BEGIN:STANDARD".into(),
+            format!("TZOFFSETFROM:{}", fmt_off(std_off)),
+            format!("TZOFFSETTO:{}", fmt_off(std_off)),
+            format!("TZNAME:{}", abbreviation(tz, jan)),
+            format!("DTSTART:{}", fmt_local(jan + std_off)),
+            "END:STANDARD".into(),
+        ]);
+    } else {
+        let ts = transitions(tz, year);
+        for (name, to, from) in [
+            ("DAYLIGHT", dst_off, std_off),
+            ("STANDARD", std_off, dst_off),
+        ] {
+            let list: Vec<NaiveDateTime> = ts
+                .iter()
+                .copied()
+                .filter(|t| offset_at(tz, *t) == to)
+                .collect();
+            let Some((first, rest)) = list.split_first() else {
+                continue;
+            };
+            lines.extend([
+                format!("BEGIN:{name}"),
+                format!("TZOFFSETFROM:{}", fmt_off(from)),
+                format!("TZOFFSETTO:{}", fmt_off(to)),
+                format!("TZNAME:{}", abbreviation(tz, *first)),
+                format!("DTSTART:{}", fmt_local(*first + from)),
+            ]);
+            if !rest.is_empty() {
+                let rdates: Vec<String> = rest.iter().map(|t| fmt_local(*t + from)).collect();
+                lines.push(format!("RDATE:{}", rdates.join(",")));
+            }
+            lines.push(format!("END:{name}"));
+        }
+    }
+    lines.push("END:VTIMEZONE".into());
+    let mut block = lines.join("\r\n");
+    block.push_str("\r\n");
+    block
+}
+
+/// Fold a content line to <=75 octets per RFC 5545 (space-prefixed
+/// continuation), for the hand-inserted ATTENDEE lines.
+fn fold_ics_line(line: &str) -> String {
+    if line.len() <= 74 {
+        return line.to_string();
+    }
+    let mut out = String::new();
+    let mut remaining = line;
+    let mut first = true;
+    while !remaining.is_empty() {
+        let target = if first { 74 } else { 73 };
+        // split at a char boundary near the target width
+        let mut cut = target.min(remaining.len());
+        while cut > 0 && !remaining.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let (head, tail) = remaining.split_at(cut);
+        if !first {
+            out.push_str("\r\n ");
+        }
+        out.push_str(head);
+        remaining = tail;
+        first = false;
+    }
+    out
+}
 
 /// Build the `text/calendar` payload for one booking.
 pub fn build_ics(booking: &BookingRow, event_title: &str, host_name: &str) -> String {
@@ -22,59 +169,87 @@ pub fn build_ics(booking: &BookingRow, event_title: &str, host_name: &str) -> St
     let uid = format!("bookie-booking-{}@bookie", booking.id);
     event.uid(&uid);
     event.summary(event_title);
-    let desc = format!(
-        "Booked with Bookie · host: {host_name}\n{}\n{}",
-        booking.attendee_name, booking.attendee_email
-    );
+    // DESCRIPTION carries the host line + notes + video link (plan Task 2).
+    let mut desc = format!("Booked with Bookie · host: {host_name}");
+    let notes = booking.notes.trim();
+    if !notes.is_empty() {
+        desc.push_str(&format!("\nNotes: {notes}"));
+    }
+    if let Some(url) = &booking.video_url {
+        desc.push_str(&format!("\nVideo: {url}"));
+    }
     event.description(&desc);
     if let Some(url) = &booking.video_url {
         event.url(url.as_str());
     }
 
-    match (local_start, local_end) {
-        (Ok(start), Ok(end)) => {
+    let zone = booking.zone_id.parse::<Tz>().ok();
+    let year = local_start.map(|s| s.year()).unwrap_or(2026);
+    if let Some(z) = zone {
+        if let (Ok(start), Ok(end)) = (local_start, local_end) {
             // TZID-qualified wall time (never Z). If the stored zone is not a
             // known IANA zone (should be impossible — config validates at the
             // boundary), fall back to floating local time, still never Z.
-            match booking.zone_id.parse::<chrono_tz::Tz>() {
-                Ok(tz) => {
-                    if let (Some(s), Some(e)) = (
-                        CalendarDateTime::from_ymd_hm_tzid(
-                            start.year(),
-                            start.month(),
-                            start.day(),
-                            start.hour(),
-                            start.minute(),
-                            tz,
-                        ),
-                        CalendarDateTime::from_ymd_hm_tzid(
-                            end.year(),
-                            end.month(),
-                            end.day(),
-                            end.hour(),
-                            end.minute(),
-                            tz,
-                        ),
-                    ) {
-                        event.starts(s);
-                        event.ends(e);
-                    }
-                }
-                Err(_) => {
-                    event.starts(start);
-                    event.ends(end);
-                }
+            if let (Some(s), Some(e)) = (
+                CalendarDateTime::from_ymd_hm_tzid(
+                    start.year(),
+                    start.month(),
+                    start.day(),
+                    start.hour(),
+                    start.minute(),
+                    z,
+                ),
+                CalendarDateTime::from_ymd_hm_tzid(
+                    end.year(),
+                    end.month(),
+                    end.day(),
+                    end.hour(),
+                    end.minute(),
+                    z,
+                ),
+            ) {
+                event.starts(s);
+                event.ends(e);
             }
         }
-        _ => {
-            // Unparseable stored times: emit the booking without times
-            // rather than panic on data.
+    } else {
+        if let (Ok(start), Ok(end)) = (local_start, local_end) {
+            event.starts(start);
+            event.ends(end);
         }
     }
 
     let mut calendar = Calendar::new();
     calendar.push(event);
-    calendar.done().to_string()
+    let mut out = calendar.done().to_string();
+
+    // Splice the VTIMEZONE block right after BEGIN:VCALENDAR (icalendar 0.17
+    // cannot emit one; TZID references must resolve — PITFALLS 1).
+    if let Some(z) = zone
+        && out.starts_with("BEGIN:VCALENDAR")
+        && let Some(pos) = out.find("\r\n")
+    {
+        out.insert_str(pos + 2, &vtimezone_block(z, year));
+    }
+
+    // ATTENDEE lines: primary attendee (with CN) + attendees_json emails.
+    let mut emails: Vec<String> = vec![booking.attendee_email.clone()];
+    if let Ok(extra) = serde_json::from_str::<Vec<String>>(&booking.attendees_json) {
+        emails.extend(extra);
+    }
+    let attendees: String = emails
+        .iter()
+        .map(|e| {
+            fold_ics_line(&format!(
+                "ATTENDEE;CN=\"{}\";RSVP=TRUE:mailto:{e}",
+                booking.attendee_name
+            )) + "\r\n"
+        })
+        .collect();
+    if let Some(pos) = out.rfind("END:VEVENT") {
+        out.insert_str(pos, &attendees);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -106,13 +281,15 @@ mod tests {
     #[test]
     fn ics_is_tzid_qualified_never_z() {
         let ics = build_ics(&sample_booking(), "30 Minute Meeting", "Test Host");
+        // The VEVENT's TZID-qualified lines (VTIMEZONE has its own bare
+        // DTSTART lines by RFC 5545 — those must also never carry Z).
         let dtstart = ics
             .lines()
-            .find(|l| l.starts_with("DTSTART"))
+            .find(|l| l.starts_with("DTSTART;"))
             .expect("DTSTART present");
         let dtend = ics
             .lines()
-            .find(|l| l.starts_with("DTEND"))
+            .find(|l| l.starts_with("DTEND;"))
             .expect("DTEND present");
         assert!(dtstart.contains("TZID=Europe/Paris"), "got: {dtstart}");
         assert!(dtend.contains("TZID=Europe/Paris"), "got: {dtend}");
@@ -124,5 +301,58 @@ mod tests {
         }
         assert!(ics.contains("BEGIN:VCALENDAR") && ics.contains("BEGIN:VEVENT"));
         assert!(ics.contains("30 Minute Meeting"));
+    }
+
+    /// PITFALLS 1 lock: a VTIMEZONE block ships for the zone, with both
+    /// STANDARD and DAYLIGHT subcomponents for a DST-observing zone across a
+    /// DST boundary date (Europe/Paris, 2026-03-29).
+    #[test]
+    fn ics_carries_vtimezone_across_dst_boundary() {
+        let mut b = sample_booking();
+        b.local_start = "2026-03-29T09:00:00".into();
+        b.local_end = "2026-03-29T09:30:00".into();
+        let ics = build_ics(&b, "30 Minute Meeting", "Test Host");
+        assert!(ics.contains("BEGIN:VTIMEZONE"), "got:\n{ics}");
+        assert!(ics.contains("TZID:Europe/Paris"));
+        assert!(ics.contains("BEGIN:DAYLIGHT") && ics.contains("END:DAYLIGHT"));
+        assert!(ics.contains("BEGIN:STANDARD") && ics.contains("END:STANDARD"));
+        assert!(ics.contains("TZOFFSETTO:+0200"), "CEST offset present");
+        assert!(ics.contains("TZOFFSETTO:+0100"), "CET offset present");
+        assert!(ics.contains("END:VTIMEZONE"));
+        // VTIMEZONE must precede the VEVENT (RFC 5545 convention).
+        assert!(
+            ics.find("BEGIN:VTIMEZONE").unwrap() < ics.find("BEGIN:VEVENT").unwrap(),
+            "VTIMEZONE before VEVENT"
+        );
+    }
+
+    /// Non-DST zone: single STANDARD component, no DAYLIGHT.
+    #[test]
+    fn ics_vtimezone_for_fixed_offset_zone() {
+        let mut b = sample_booking();
+        b.zone_id = "Asia/Kolkata".into();
+        let ics = build_ics(&b, "30 Minute Meeting", "Test Host");
+        assert!(ics.contains("BEGIN:VTIMEZONE"));
+        assert!(ics.contains("TZID:Asia/Kolkata"));
+        assert!(ics.contains("TZOFFSETTO:+0530"));
+        assert!(!ics.contains("BEGIN:DAYLIGHT"));
+    }
+
+    /// ATTENDEE lines for the primary attendee plus attendees_json entries,
+    /// and DESCRIPTION carrying notes + video link (plan Task 2).
+    #[test]
+    fn ics_lists_attendees_and_description_carries_notes_video() {
+        let mut b = sample_booking();
+        b.attendees_json = r#"["bob@example.com","carol@example.com"]"#.into();
+        b.video_url = Some("https://meet.jit.si/bookie-30min-123456".into());
+        let ics = build_ics(&b, "30 Minute Meeting", "Test Host");
+        assert!(ics.contains("mailto:alice@example.com"), "got:\n{ics}");
+        assert!(ics.contains("mailto:bob@example.com"));
+        assert!(ics.contains("mailto:carol@example.com"));
+        assert!(ics.contains("Hello there"), "notes in DESCRIPTION");
+        assert!(
+            ics.contains("meet.jit.si/bookie-30min-123456"),
+            "video link"
+        );
     }
 }

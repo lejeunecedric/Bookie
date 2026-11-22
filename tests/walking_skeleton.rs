@@ -369,3 +369,111 @@ async fn tz_cookie_set_on_query() {
         "invalid tz must not be stored: {cookies:?}"
     );
 }
+
+/// Task 2 (01-03): attendees persisted, confirmation in visitor zone with
+/// host parenthetical, D-09 jitsi video link, TZID .ics with VTIMEZONE +
+/// ATTENDEE lines + attachment filename, foreign booking id → 404 page.
+#[tokio::test]
+async fn confirmation_video_attendees_ics_and_foreign_404() {
+    let mut fc = test_file_config();
+    fc.event_types[0].video = "jitsi".into();
+    let cfg = bookie::config::resolve(fc).expect("resolve");
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    let (status, _, location) = post_form(
+        &app,
+        "/h/host/30min/book",
+        "slot=2026-12-07T09%3A00%3A00&name=Alice+Smith&email=alice%40example.com\
+         &notes=Bring+slides&attendees=bob%40example.com%2Ccarol%40example.com",
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::SEE_OTHER, "PRG");
+    let location = location.expect("Location header");
+    let id: i64 = location.rsplit('/').next().unwrap().parse().unwrap();
+
+    // attendees_json persisted as a JSON array of both extra attendees
+    let et = bookie::db::models::event_type_by_slug(store.pool(), "30min")
+        .await
+        .unwrap()
+        .expect("event type");
+    let row = bookie::db::models::booking_by_id(store.pool(), id, et.id)
+        .await
+        .unwrap()
+        .expect("booking row");
+    assert_eq!(
+        row.attendees_json, r#"["bob@example.com","carol@example.com"]"#,
+        "attendees persisted as JSON array"
+    );
+
+    // Confirmation in the visitor's zone (cookie) with host parenthetical,
+    // the D-09 video link, and the D-05 note.
+    let (status, body) = get_with_cookie(&app, &location, "bookie_tz=America/New_York").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        body.contains("03:00"),
+        "09:00 Paris = 03:00 New York; body:\n{body}"
+    );
+    assert!(
+        body.contains("America/New_York"),
+        "visitor zone spelled out"
+    );
+    assert!(body.contains("host time"), "host-zone parenthetical");
+    assert!(
+        body.contains("meet.jit.si/bookie-30min-"),
+        "jitsi video link; body:\n{body}"
+    );
+    assert!(
+        body.contains("A confirmation email will arrive at alice@example.com"),
+        "D-05 note with the attendee email"
+    );
+
+    // Host-zone default: no host parenthetical when zones match.
+    let (status, body) = get(&app, &location).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(body.contains("Europe/Paris"));
+    assert!(!body.contains("host time"), "same zone → no parenthetical");
+
+    // .ics route: attachment, TZID + VTIMEZONE, ATTENDEE lines, never Z.
+    let (status, headers, ics) =
+        get_with_headers(&app, &format!("{location}/calendar.ics"), &[]).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "ics 200");
+    assert!(
+        headers
+            .get("content-type")
+            .is_some_and(|v| v.to_str().unwrap().starts_with("text/calendar")),
+        "text/calendar content-type"
+    );
+    let disp = headers
+        .get("content-disposition")
+        .map(|v| v.to_str().unwrap().to_string())
+        .unwrap_or_default();
+    assert!(
+        disp.contains("attachment") && disp.contains(&format!("bookie-30min-{id}.ics")),
+        "attachment filename from validated slug + numeric id; got: {disp}"
+    );
+    assert!(ics.contains("BEGIN:VTIMEZONE"), "VTIMEZONE present:\n{ics}");
+    assert!(ics.contains("TZID:Europe/Paris"));
+    assert!(ics.contains("DTSTART;TZID=Europe/Paris"));
+    for line in ics
+        .lines()
+        .filter(|l| l.starts_with("DTSTART") || l.starts_with("DTEND"))
+    {
+        assert!(!line.trim_end().ends_with('Z'), "Z-suffixed: {line}");
+    }
+    assert!(ics.contains("mailto:alice@example.com"), "primary attendee");
+    assert!(ics.contains("mailto:bob@example.com"), "extra attendee bob");
+    assert!(
+        ics.contains("mailto:carol@example.com"),
+        "extra attendee carol"
+    );
+
+    // Foreign / unknown booking id → UI-SPEC Page 3 copy.
+    let (status, body) = get(&app, &format!("/h/host/30min/book/{}", id + 900)).await;
+    assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+    assert!(body.contains("Page not found"), "404 heading");
+    assert!(
+        body.contains("We couldn't find that booking page."),
+        "404 body copy"
+    );
+}

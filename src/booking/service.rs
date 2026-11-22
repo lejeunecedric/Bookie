@@ -30,6 +30,8 @@ pub struct NewBooking<'a> {
     pub local_start: NaiveDateTime,
     pub attendee_name: String,
     pub attendee_email: String,
+    /// JSON array of additional attendee emails (validated by the caller).
+    pub attendees_json: String,
     pub notes: String,
 }
 
@@ -122,6 +124,7 @@ pub async fn book(
         &utc_end_s,
         &req.attendee_name,
         &req.attendee_email,
+        &req.attendees_json,
         &req.notes,
         video.as_deref(),
     )

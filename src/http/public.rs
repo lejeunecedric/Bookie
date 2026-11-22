@@ -605,11 +605,15 @@ pub async fn book(
         );
     };
     let now = (state.clock)();
+    // Validation above guarantees parse_attendees succeeds here.
+    let attendees = parse_attendees(&form.attendees).unwrap_or_default();
+    let attendees_json = serde_json::to_string(&attendees).unwrap_or_else(|_| "[]".to_string());
     let req = NewBooking {
         event_type: &et,
         local_start,
         attendee_name: form.name.clone(),
         attendee_email: form.email.clone(),
+        attendees_json,
         notes: form.notes.clone(),
     };
     let redirect = format!("/h/{}/{}/book/{}", state.cfg.host.slug, event_slug, "{id}");
@@ -750,9 +754,13 @@ pub async fn book(
 pub async fn confirmation(
     State(state): State<AppState>,
     Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
 ) -> Response {
-    let Some(view) = confirmation_view(&state, &host_slug, &event_slug, &booking_id).await else {
-        return not_found_response();
+    let visitor =
+        visitor_zone_or_default(cookie_value(&headers, TZ_COOKIE), state.cfg.host.timezone);
+    let Some(view) = confirmation_view(&state, &host_slug, &event_slug, &booking_id, visitor).await
+    else {
+        return not_found_view(&state);
     };
     HtmlTemplate(view).into_response()
 }
@@ -777,7 +785,22 @@ pub async fn calendar_ics(
         }
     };
     let ics = build_ics(&booking, &et.title, &state.cfg.host.display_name);
-    ([(CONTENT_TYPE, "text/calendar; charset=utf-8")], ics).into_response()
+    // Filename from the validated slug + numeric id only (TM-P1-04).
+    let disposition = format!(
+        "attachment; filename=\"bookie-{}-{}.ics\"",
+        event_slug, booking.id
+    );
+    (
+        [
+            (CONTENT_TYPE, "text/calendar; charset=utf-8"),
+            (
+                HeaderName::from_static("content-disposition"),
+                disposition.as_str(),
+            ),
+        ],
+        ics,
+    )
+        .into_response()
 }
 
 /// Fallback for every unmatched path (and every rejected slug).
@@ -980,13 +1003,14 @@ async fn confirmation_view(
     host_slug: &str,
     event_slug: &str,
     booking_id: &str,
+    visitor: Tz,
 ) -> Option<ConfirmationView> {
     let et = resolve_event(state, host_slug, event_slug).await?;
     let booking_id = booking_id.parse::<i64>().ok()?;
     let booking = models::booking_by_id(state.store.pool(), booking_id, et.id)
         .await
         .ok()??;
-    let when = format_when(&booking);
+    let when = format_when(&booking, visitor);
     Some(ConfirmationView {
         host_name: state.cfg.host.display_name.clone(),
         event_title: et.title.clone(),
@@ -1011,19 +1035,36 @@ async fn confirmation_view(
     })
 }
 
-/// "Mon 7 Dec 2026, 09:00–09:30 (Europe/Paris)" — host wall-clock + zone
-/// (the confirmation page shows the host promise; visitor-zone rendering
-/// of confirmations is 01-03 UI work).
-fn format_when(booking: &BookingRow) -> String {
+/// "Mon 7 Dec 2026, 09:00–09:30 (Europe/Paris)" — rendered in the
+/// visitor's zone (D-08); when the visitor zone differs from the host
+/// zone, the host wall-clock start is appended as `· 09:00 host time`
+/// (UI-SPEC Page 2 dual-zone rule).
+fn format_when(booking: &BookingRow, visitor: Tz) -> String {
     let parse = |s: &str| NaiveDateTime::parse_from_str(s, DATETIME_FMT);
+    let Ok(host) = booking.zone_id.parse::<Tz>() else {
+        return format!("{} ({})", booking.local_start, booking.zone_id);
+    };
     match (parse(&booking.local_start), parse(&booking.local_end)) {
-        (Ok(s), Ok(e)) => format!(
-            "{}, {}–{} ({})",
-            s.format("%a %-d %b %Y"),
-            s.format("%H:%M"),
-            e.format("%H:%M"),
-            booking.zone_id
-        ),
+        (Ok(s), Ok(e)) => {
+            let vs = local_to_utc(s, &host).map(|u| u.with_timezone(&visitor));
+            let ve = local_to_utc(e, &host).map(|u| u.with_timezone(&visitor));
+            match (vs, ve) {
+                (Some(vs), Some(ve)) => {
+                    let mut out = format!(
+                        "{}, {}–{} ({})",
+                        vs.format("%a %-d %b %Y"),
+                        vs.format("%H:%M"),
+                        ve.format("%H:%M"),
+                        visitor.name()
+                    );
+                    if visitor != host {
+                        out.push_str(&format!(" · {} host time", s.format("%H:%M")));
+                    }
+                    out
+                }
+                _ => format!("{} ({})", booking.local_start, booking.zone_id),
+            }
+        }
         _ => format!("{} ({})", booking.local_start, booking.zone_id),
     }
 }

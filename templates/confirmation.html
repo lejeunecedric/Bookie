@@ -2,9 +2,12 @@
 {% block title %}You're booked! · {{ host_name }}{% endblock %}
 {% block content %}
 <div class="card">
-  <h1>You're booked!</h1>
+  <h1 class="booked-heading">
+    <svg class="check" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+    You're booked!
+  </h1>
   <h2>{{ event_title }}</h2>
-  <dl>
+  <dl class="detail">
     <dt>When</dt><dd>{{ when }}</dd>
     <dt>Host</dt><dd>{{ host_name }}</dd>
     <dt>You</dt><dd>{{ you }}</dd>

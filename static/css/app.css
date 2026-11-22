@@ -203,3 +203,7 @@ dl.detail dd { margin: 0; font-size: var(--fs-body); }
     --danger: #f87171;
   }
 }
+
+/* Confirmation (UI-SPEC Page 2) */
+.booked-heading{display:flex;align-items:center;gap:var(--sp-xs)}
+.booked-heading .check{color:var(--accent);flex:none}

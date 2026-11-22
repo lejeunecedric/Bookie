@@ -338,13 +338,14 @@ pub async fn insert_booking<'e, E: Executor<'e, Database = Sqlite>>(
     utc_end: &str,
     attendee_name: &str,
     attendee_email: &str,
+    attendees_json: &str,
     notes: &str,
     video_url: Option<&str>,
 ) -> Result<BookingRow> {
     sqlx::query_as::<_, BookingRow>(
         "INSERT INTO bookings (event_type_id, local_start, local_end, zone_id, utc_start, \
-         utc_end, attendee_name, attendee_email, notes, video_url) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         utc_end, attendee_name, attendee_email, attendees_json, notes, video_url) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          RETURNING id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
          attendee_name, attendee_email, attendees_json, notes, video_url, status, \
          created_at, cancelled_at",
@@ -357,6 +358,7 @@ pub async fn insert_booking<'e, E: Executor<'e, Database = Sqlite>>(
     .bind(utc_end)
     .bind(attendee_name)
     .bind(attendee_email)
+    .bind(attendees_json)
     .bind(notes)
     .bind(video_url)
     .fetch_one(exec)
@@ -404,6 +406,7 @@ mod tests {
             "2026-12-07T09:30:00",
             "A",
             "a@x.com",
+            "[]",
             "",
             None,
         )
@@ -420,6 +423,7 @@ mod tests {
             "2026-12-07T09:30:00",
             "B",
             "b@x.com",
+            "[]",
             "",
             None,
         )

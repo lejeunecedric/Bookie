@@ -99,6 +99,33 @@ pub async fn get(app: &Router, uri: &str) -> (StatusCode, String) {
     (status, String::from_utf8_lossy(&bytes).to_string())
 }
 
+/// GET returning status + response headers + body (for content-type /
+/// content-disposition assertions).
+pub async fn get_with_headers(
+    app: &Router,
+    uri: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let mut builder = Request::builder().uri(uri);
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    let resp = builder.body(Body::empty()).unwrap();
+    let resp = app.clone().oneshot(resp).await.unwrap();
+    let status = resp.status();
+    let hdrs = resp.headers().clone();
+    let bytes = axum::body::to_bytes(resp.into_body(), 32 * 1024 * 1024)
+        .await
+        .unwrap();
+    (status, hdrs, String::from_utf8_lossy(&bytes).to_string())
+}
+
+/// GET carrying a Cookie header (visitor-zone cookie tests).
+pub async fn get_with_cookie(app: &Router, uri: &str, cookie: &str) -> (StatusCode, String) {
+    let (status, _h, body) = get_with_headers(app, uri, &[("cookie", cookie)]).await;
+    (status, body)
+}
+
 pub async fn post_form(
     app: &Router,
     uri: &str,
