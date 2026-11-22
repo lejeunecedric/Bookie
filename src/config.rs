@@ -58,6 +58,10 @@ pub struct ServerSection {
     pub accent_color: String,
     /// CIDR of a reverse proxy whose X-Forwarded-For may be trusted (01-04).
     pub trusted_proxy: Option<String>,
+    /// SEC-03: requests per client IP per window (01-04 fixed-window limiter).
+    pub rate_limit_rpm: u32,
+    /// SEC-03: fixed-window length in seconds.
+    pub rate_limit_window_secs: u64,
 }
 
 impl Default for ServerSection {
@@ -68,6 +72,9 @@ impl Default for ServerSection {
             db_path: "bookie.db".into(),
             accent_color: "#2563eb".into(),
             trusted_proxy: None,
+            // 01-SKELETON rate-limiter decision block: 30 requests / 60 s.
+            rate_limit_rpm: 30,
+            rate_limit_window_secs: 60,
         }
     }
 }
@@ -212,13 +219,77 @@ pub struct DateOverride {
     pub end_min: Option<u32>,
 }
 
+/// Minimal CIDR network (IPv4 + IPv6) — `std::net::IpNet` is unstable, and
+/// the plan locks "no new dependency" for the trusted-proxy check (01-04).
+/// Parsed + validated at `resolve` (D-02 fail-fast); used only to decide
+/// whether a socket peer may have its X-Forwarded-For honored (TM-P1-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cidr {
+    pub network: std::net::IpAddr,
+    pub prefix: u8,
+}
+
+impl std::fmt::Display for Cidr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.network, self.prefix)
+    }
+}
+
+impl std::str::FromStr for Cidr {
+    type Err = ();
+    fn from_str(s: &str) -> std::result::Result<Self, ()> {
+        let (addr, prefix) = s.split_once('/').ok_or(())?;
+        let network: std::net::IpAddr = addr.parse().map_err(|_| ())?;
+        let prefix: u8 = prefix.parse().map_err(|_| ())?;
+        let max = match network {
+            std::net::IpAddr::V4(_) => 32,
+            std::net::IpAddr::V6(_) => 128,
+        };
+        if prefix > max {
+            return Err(());
+        }
+        Ok(Self { network, prefix })
+    }
+}
+
+impl Cidr {
+    /// True when `ip` falls inside this network (manual prefix-mask compare,
+    /// no external crates). Cross-family never matches.
+    pub fn contains(&self, ip: &std::net::IpAddr) -> bool {
+        let bytes = |a: &std::net::IpAddr| -> Vec<u8> {
+            match a {
+                std::net::IpAddr::V4(v4) => v4.octets().to_vec(),
+                std::net::IpAddr::V6(v6) => v6.octets().to_vec(),
+            }
+        };
+        let (net, probe) = (bytes(&self.network), bytes(ip));
+        if net.len() != probe.len() {
+            return false;
+        }
+        let full = self.prefix as usize / 8;
+        let rem = self.prefix as usize % 8;
+        if net[..full] != probe[..full] {
+            return false;
+        }
+        if rem == 0 {
+            return true;
+        }
+        let shift = 8 - rem;
+        (net[full] >> shift) == (probe[full] >> shift)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub bind_addr: String,
     pub base_url: String,
     pub db_path: PathBuf,
     pub accent_color: String,
-    pub trusted_proxy: Option<String>,
+    /// Parsed + validated at resolve() (D-02 fail-fast): XFF is honored only
+    /// when the socket peer falls inside this network (TM-P1-02).
+    pub trusted_proxy: Option<Cidr>,
+    pub rate_limit_rpm: u32,
+    pub rate_limit_window_secs: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -373,6 +444,27 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
         ))
     })?;
 
+    // SEC-03 limiter parameters (01-SKELETON decision block): positive,
+    // and the trusted-proxy CIDR parses at boot (D-02 fail-fast, TM-P1-05).
+    if fc.server.rate_limit_rpm == 0 {
+        return Err(ConfigError::Invalid(
+            "server.rate_limit_rpm: must be > 0".into(),
+        ));
+    }
+    if fc.server.rate_limit_window_secs == 0 {
+        return Err(ConfigError::Invalid(
+            "server.rate_limit_window_secs: must be > 0".into(),
+        ));
+    }
+    let trusted_proxy = match fc.server.trusted_proxy.as_deref() {
+        Some(raw) => Some(raw.parse::<Cidr>().map_err(|_| {
+            ConfigError::Invalid(format!(
+                "server.trusted_proxy: not a valid CIDR network (e.g. 10.0.0.0/8): '{raw}'"
+            ))
+        })?),
+        None => None,
+    };
+
     // host: slug + IANA zone (PITFALLS 1: reject unknown zones at the boundary)
     if !valid_slug(&fc.host.slug) {
         return Err(ConfigError::Invalid(format!(
@@ -425,7 +517,9 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
             base_url: fc.server.base_url,
             db_path: PathBuf::from(fc.server.db_path),
             accent_color: fc.server.accent_color,
-            trusted_proxy: fc.server.trusted_proxy,
+            trusted_proxy,
+            rate_limit_rpm: fc.server.rate_limit_rpm,
+            rate_limit_window_secs: fc.server.rate_limit_window_secs,
         },
         admin: AdminConfig {
             password_hash: fc.admin.password_hash,
@@ -530,6 +624,46 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, body).unwrap();
         path
+    }
+
+    #[test]
+    fn rate_limit_defaults_and_trusted_proxy_validation() {
+        // 01-SKELETON decision block: 30 req / 60 s by default.
+        let rt = resolve(FileConfig::default()).expect("empty config resolves");
+        assert_eq!(rt.server.rate_limit_rpm, 30);
+        assert_eq!(rt.server.rate_limit_window_secs, 60);
+        assert_eq!(rt.server.trusted_proxy, None);
+
+        // valid CIDR parses into an IpNet (used by the limiter's XFF rule)
+        let mut fc = FileConfig::default();
+        fc.server.trusted_proxy = Some("10.0.0.0/8".into());
+        let rt = resolve(fc).expect("valid CIDR resolves");
+        assert_eq!(
+            rt.server.trusted_proxy.unwrap().to_string(),
+            "10.0.0.0/8",
+            "trusted_proxy must parse to a CIDR network"
+        );
+
+        // invalid CIDR fails fast and names the key (D-02)
+        let mut fc = FileConfig::default();
+        fc.server.trusted_proxy = Some("not-a-cidr".into());
+        let err = resolve(fc).expect_err("bogus CIDR must fail resolve");
+        let msg = err.to_string();
+        assert!(msg.contains("server.trusted_proxy"), "{msg}");
+        assert!(msg.contains("not-a-cidr"), "{msg}");
+
+        // zero limiter parameters are rejected naming the key
+        let mut fc = FileConfig::default();
+        fc.server.rate_limit_rpm = 0;
+        let err = resolve(fc).expect_err("zero rpm must fail resolve");
+        assert!(err.to_string().contains("server.rate_limit_rpm"), "{err}");
+        let mut fc = FileConfig::default();
+        fc.server.rate_limit_window_secs = 0;
+        let err = resolve(fc).expect_err("zero window must fail resolve");
+        assert!(
+            err.to_string().contains("server.rate_limit_window_secs"),
+            "{err}"
+        );
     }
 
     #[test]

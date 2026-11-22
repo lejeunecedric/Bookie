@@ -16,25 +16,29 @@ use crate::config::RuntimeConfig;
 use crate::db::Store;
 
 pub mod assets;
+pub mod middleware;
 pub mod public;
 pub mod templates;
 
 /// Shared state. `clock` is injected so tests drive a fixed instant
-/// (MoriNet injected-clock precedent).
+/// (MoriNet injected-clock precedent). `rate` is the SEC-03 limiter map —
+/// one shared fixed-window counter for every clone of the public Router.
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<Store>,
     pub cfg: Arc<RuntimeConfig>,
     pub calendar: Arc<dyn CalendarProvider>,
     pub clock: fn() -> DateTime<Utc>,
+    pub rate: Arc<middleware::RateState>,
 }
 
 /// Assemble the public router (slot page, book POST, confirmation, .ics,
 /// htmx fragments, embedded assets) plus the 404 fallback. Everything
-/// public lives in this single Router — 01-04 wraps it with the per-IP
-/// limiter, so no route may escape it (TM-P1-02).
+/// public lives in this single Router — the per-IP limiter wraps it here,
+/// so no route may escape it (TM-P1-02).
 pub fn build_router(state: AppState) -> Router {
-    Router::new()
+    let limiter_state = state.clone();
+    let router = Router::new()
         // Embedded assets: two FIXED routes, exact-key lookup only
         // (TM-P1-04 — no path-parameter route under /static).
         .route("/static/css/app.css", get(assets::app_css))
@@ -58,7 +62,16 @@ pub fn build_router(state: AppState) -> Router {
             get(public::calendar_ics),
         )
         .fallback(public::not_found)
-        .with_state(state)
+        .with_state(state);
+    // SEC-03: the limiter is the OUTERMOST layer on the whole public Router —
+    // it runs before every handler and before any DB write. /static/* is kept
+    // inside the wrap on purpose: one wrap means no route can escape the
+    // limit (TM-P1-02); the fixed assets are cheap and browsers fetch them
+    // once per cache lifetime, so 30 req/60 s never binds real visitors.
+    router.layer(axum::middleware::from_fn_with_state(
+        limiter_state,
+        middleware::rate_limit,
+    ))
 }
 
 /// Domain-error → HTTP mapping (kept out of `booking/` so the domain stays

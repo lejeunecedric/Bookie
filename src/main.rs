@@ -97,9 +97,12 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         cfg: std::sync::Arc::new(rt_cfg),
         calendar: std::sync::Arc::new(bookie::calendar::NoopProvider),
         clock: || chrono::Utc::now(),
+        rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
     };
     let app = bookie::http::build_router(state);
 
+    // ConnectInfo<IpAddr> feeds the SEC-03 limiter's socket-IP key —
+    // without it every client would share one fallback bucket.
     let listener = tokio::net::TcpListener::bind(&bind_addr)
         .await
         .context("binding listener")?;
@@ -107,10 +110,13 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     tracing::info!(addr = %addr, version = env!("CARGO_PKG_VERSION"), "bookie serving");
     // Graceful shutdown: SIGTERM (systemd stop) or Ctrl-C drains in-flight
     // requests, then the process exits 0 ("copy one file, run anywhere").
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("serving")?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("serving")?;
     Ok(())
 }
 

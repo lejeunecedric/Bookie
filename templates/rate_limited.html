@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Slow down a little · Bookie{% endblock %}
+{% block content %}
+{# UI-SPEC Page 4 (SEC-03): auto-refresh matches the Retry-After header. #}
+<meta http-equiv="refresh" content="{{ retry_after }}">
+<div class="card">
+  <h1>Slow down a little</h1>
+  <p>You've made too many requests from this address. Try again in about {{ retry_after }} seconds.</p>
+</div>
+{% endblock %}
