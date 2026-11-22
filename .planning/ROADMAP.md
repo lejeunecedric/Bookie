@@ -14,7 +14,7 @@ The build order follows the research's dependency rationale: the time model is l
 
 Decimal phases appear between their surrounding integers in numeric order.
 
-- [ ] **Phase 1: Walking Skeleton — End-to-End Booking** - Binary boots, config, full schema, time model, a real booking persisted from a minimal public slot page (calendar-blind)
+- [x] **Phase 1: Walking Skeleton — End-to-End Booking** - Binary boots, config, full schema, time model, a real booking persisted from a minimal public slot page (calendar-blind) (completed 2026-11-22)
 - [ ] **Phase 2: Real Availability — CalDAV Busy Read + Rules Engine** - Visitor sees open slots from the host's actual calendar and full availability rules, fail-closed
 - [ ] **Phase 3: Race-Proof Booking + Tokenized Self-Service** - Double-booking impossible under concurrency; visitor reschedules/cancels via secure token links
 - [ ] **Phase 4: Email & Durable Outbox** - Confirmation/.ics, cancellation/reschedule notices, idempotent reminders — all side effects via outbox + scheduler loop
@@ -40,7 +40,7 @@ UI hint: yes
 - [x] 01-01-PLAN.md — Walking skeleton: boot → config → full-schema self-migration → real booking → read-back (wave 1)
 - [x] 01-02-PLAN.md — DST-safe time model + pure availability engine, surfaced in the visitor's timezone (wave 2)
 - [x] 01-03-PLAN.md — UI-SPEC contract: day strip + htmx, tz selector, confirmation + .ics, video links (wave 3)
-- [ ] 01-04-PLAN.md — Per-IP rate limiting (SEC-03) + phase acceptance hardening (wave 4)
+- [x] 01-04-PLAN.md — Per-IP rate limiting (SEC-03) + phase acceptance hardening (wave 4)
 
 ### Phase 2: Real Availability — CalDAV Busy Read + Rules Engine
 **Goal:** The slot page becomes honest: open slots are the intersection of weekly hours, overrides, per-event rules, and the host's actual CalDAV busy time — and an unreachable calendar yields no slots, never stale-open ones.
@@ -125,7 +125,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Walking Skeleton — End-to-End Booking | 3/4 | In Progress|  |
+| 1. Walking Skeleton — End-to-End Booking | 4/4 | Complete   | 2026-11-22 |
 | 2. Real Availability — CalDAV Busy Read + Rules Engine | 0/? | Not started | - |
 | 3. Race-Proof Booking + Tokenized Self-Service | 0/? | Not started | - |
 | 4. Email & Durable Outbox | 0/? | Not started | - |
