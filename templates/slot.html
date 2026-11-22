@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}{{ event_title }} · {{ host_name }}{% endblock %}
+{% block content %}
+<div class="card">
+  <p class="muted">Book time with {{ host_name }}</p>
+  <h1>{{ event_title }}</h1>
+  <p class="meta">{{ duration_min }} min · with {{ host_name }}</p>
+  {% if !event_description.is_empty() %}<p>{{ event_description }}</p>{% endif %}
+  <p class="meta">Showing times in {{ zone_label }}</p>
+
+  {% if let Some(err) = error %}
+  <p class="error" role="alert">{{ err }}</p>
+  {% endif %}
+
+  {% if any_slots %}
+  <form method="post" action="/h/{{ host_slug }}/{{ event_slug }}/book">
+    {% for day in days %}
+    {% if !day.slots.is_empty() %}
+    <h2>{{ day.label }}</h2>
+    <div class="slots">
+      {% for s in day.slots %}
+      <label class="slot"><input type="radio" name="slot" value="{{ s.value }}" required>{{ s.time }}</label>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% endfor %}
+
+    <h2>Your details</h2>
+    <label class="field">Name
+      <input type="text" name="name" required>
+    </label>
+    <label class="field">Email
+      <input type="email" name="email" required>
+    </label>
+    <label class="field">Notes (optional)
+      <textarea name="notes" rows="3"></textarea>
+    </label>
+    <button class="btn" type="submit">Confirm booking</button>
+  </form>
+  {% else %}
+  <h2>No times left</h2>
+  <p>Every slot in this window is booked or closed. Try another day — or check back soon.</p>
+  {% endif %}
+</div>
+{% endblock %}

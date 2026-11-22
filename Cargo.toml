@@ -15,7 +15,14 @@ path = "src/main.rs"
 
 [dependencies]
 axum = "0.8"
-sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "chrono", "migrate"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "chrono", "migrate", "macros"] }
+# NOTE (01-01 executor, verified against the sqlx 0.9.1 manifest): `macros` is
+# REQUIRED in 0.9 because the `migrate!` macro_rules lives in a
+# `#[cfg(feature = "macros")]` module (sqlx-0.9.1/src/lib.rs:98) and the
+# FromRow derive ships in the same crate. The macro-free rule (no query!/
+# query_as!/sqlx.toml) is therefore enforced by the plan's grep acceptance
+# criteria + code review, NOT by feature gating (the skeleton's 0.8-era note
+# no longer holds; recorded as a deviation in 01-01-SUMMARY).
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "signal"] }
 config = "0.15"
 clap = { version = "4", features = ["derive"] }

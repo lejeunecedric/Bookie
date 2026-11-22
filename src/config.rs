@@ -257,7 +257,7 @@ pub struct RuntimeConfig {
 // ---------------------------------------------------------------------------
 
 /// Slug vocab shared by host slug and event slugs (TM-P1-04): ^[a-z0-9-]{1,64}$.
-fn valid_slug(s: &str) -> bool {
+pub(crate) fn valid_slug(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.chars()

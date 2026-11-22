@@ -1,0 +1,437 @@
+//! Row structs + runtime `query`/`query_as` (bind-only — TM-P1-03: every value
+//! reaches SQL via `.bind()`; query text is static literals only) and the
+//! idempotent config→DB seeders (MoriNet `ensure_admin`/`seed_vault` idiom).
+
+use sqlx::sqlite::SqlitePool;
+use sqlx::{Executor, FromRow, Sqlite};
+
+use crate::config::{DateOverride, EventTypeDef, OverrideKind, WeeklyHours};
+
+use super::{DbError, Result};
+
+/// Wire format for local/UTC datetimes (TIME-01 storage rule).
+pub const DATETIME_FMT: &str = "%Y-%m-%dT%H:%M:%S";
+
+#[derive(Debug, Clone, FromRow)]
+pub struct EventTypeRow {
+    pub id: i64,
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub duration_min: i64,
+    pub slot_increment_min: i64,
+    pub buffer_before_min: i64,
+    pub buffer_after_min: i64,
+    pub min_notice_min: i64,
+    pub booking_window_days: i64,
+    pub video_mode: String,
+    pub jitsi_host: Option<String>,
+    pub video_url_template: Option<String>,
+    pub active: i64,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct BookingRow {
+    pub id: i64,
+    pub event_type_id: i64,
+    pub local_start: String,
+    pub local_end: String,
+    pub zone_id: String,
+    pub utc_start: String,
+    pub utc_end: String,
+    pub attendee_name: String,
+    pub attendee_email: String,
+    pub attendees_json: String,
+    pub notes: String,
+    pub video_url: Option<String>,
+    pub status: String,
+    pub created_at: String,
+    pub cancelled_at: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct WeeklyRuleRow {
+    pub id: i64,
+    pub event_type_id: Option<i64>,
+    pub day_of_week: i64,
+    pub start_hhmm: String,
+    pub end_hhmm: String,
+}
+
+impl WeeklyRuleRow {
+    /// Convert to the engine's typed form; returns None on unparseable rows
+    /// (defensive — seeders always write valid "HH:MM").
+    pub fn to_hours(&self) -> Option<WeeklyHours> {
+        Some(WeeklyHours {
+            day_of_week: self.day_of_week.try_into().ok()?,
+            start_min: parse_hhmm(&self.start_hhmm)?,
+            end_min: parse_hhmm(&self.end_hhmm)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct DateOverrideRow {
+    pub id: i64,
+    pub event_type_id: Option<i64>,
+    pub date: String,
+    pub kind: String,
+    pub start_hhmm: Option<String>,
+    pub end_hhmm: Option<String>,
+}
+
+impl DateOverrideRow {
+    pub fn to_override(&self) -> Option<DateOverride> {
+        use chrono::NaiveDate;
+        let date = NaiveDate::parse_from_str(&self.date, "%Y-%m-%d").ok()?;
+        let kind = match self.kind.as_str() {
+            "blocked" => OverrideKind::Blocked,
+            "custom" => OverrideKind::Custom,
+            _ => return None,
+        };
+        Some(DateOverride {
+            date,
+            kind,
+            start_min: self.start_hhmm.as_deref().and_then(parse_hhmm),
+            end_min: self.end_hhmm.as_deref().and_then(parse_hhmm),
+        })
+    }
+}
+
+fn parse_hhmm(s: &str) -> Option<u32> {
+    let (h, m) = s.split_once(':')?;
+    let h: u32 = h.parse().ok().filter(|v| *v < 24)?;
+    let m: u32 = m.parse().ok().filter(|v| *v < 60)?;
+    Some(h * 60 + m)
+}
+
+fn hhmm(min: u32) -> String {
+    format!("{:02}:{:02}", min / 60, min % 60)
+}
+
+// ---------------------------------------------------------------------------
+// Reads (generic over Executor so the claim transaction can run them on `tx`)
+// ---------------------------------------------------------------------------
+
+pub async fn event_type_by_slug<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    slug: &str,
+) -> Result<Option<EventTypeRow>> {
+    sqlx::query_as::<_, EventTypeRow>(
+        "SELECT id, slug, title, description, duration_min, slot_increment_min, \
+         buffer_before_min, buffer_after_min, min_notice_min, booking_window_days, \
+         video_mode, jitsi_host, video_url_template, active \
+         FROM event_types WHERE slug = ? AND active = 1",
+    )
+    .bind(slug)
+    .fetch_optional(exec)
+    .await
+    .map_err(DbError::from)
+}
+
+pub async fn booking_by_id<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+    event_type_id: i64,
+) -> Result<Option<BookingRow>> {
+    sqlx::query_as::<_, BookingRow>(
+        "SELECT id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
+         attendee_name, attendee_email, attendees_json, notes, video_url, status, \
+         created_at, cancelled_at \
+         FROM bookings WHERE id = ? AND event_type_id = ?",
+    )
+    .bind(booking_id)
+    .bind(event_type_id)
+    .fetch_optional(exec)
+    .await
+    .map_err(DbError::from)
+}
+
+/// Global weekly rules (event_type_id IS NULL; per-event hours are inert
+/// until Phase 2).
+pub async fn weekly_rules<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+) -> Result<Vec<WeeklyRuleRow>> {
+    sqlx::query_as::<_, WeeklyRuleRow>(
+        "SELECT id, event_type_id, day_of_week, start_hhmm, end_hhmm \
+         FROM availability_rules WHERE event_type_id IS NULL \
+         ORDER BY day_of_week, start_hhmm",
+    )
+    .fetch_all(exec)
+    .await
+    .map_err(DbError::from)
+}
+
+pub async fn date_overrides_all<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+) -> Result<Vec<DateOverrideRow>> {
+    sqlx::query_as::<_, DateOverrideRow>(
+        "SELECT id, event_type_id, date, kind, start_hhmm, end_hhmm \
+         FROM date_overrides WHERE event_type_id IS NULL ORDER BY date",
+    )
+    .fetch_all(exec)
+    .await
+    .map_err(DbError::from)
+}
+
+/// Active bookings whose derived UTC range overlaps `[from, to)` — the busy
+/// input for the slot page (cross-event-type: one host, one calendar).
+pub async fn active_bookings_between<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    from_utc: &str,
+    to_utc: &str,
+) -> Result<Vec<BookingRow>> {
+    sqlx::query_as::<_, BookingRow>(
+        "SELECT id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
+         attendee_name, attendee_email, attendees_json, notes, video_url, status, \
+         created_at, cancelled_at \
+         FROM bookings \
+         WHERE status IN ('pending', 'confirmed') AND utc_start < ? AND utc_end > ?",
+    )
+    .bind(to_utc)
+    .bind(from_utc)
+    .fetch_all(exec)
+    .await
+    .map_err(DbError::from)
+}
+
+/// Cross-event-type overlap re-check (ARCHITECTURE Pattern 2): any active
+/// booking whose local range overlaps `[local_start, local_end)`. Runs inside
+/// the claim transaction, where SQLite's single-writer lock makes it race-free.
+pub async fn overlap_exists<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    local_start: &str,
+    local_end: &str,
+) -> Result<bool> {
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT 1 FROM bookings \
+         WHERE status IN ('pending', 'confirmed') AND local_start < ? AND local_end > ? \
+         LIMIT 1",
+    )
+    .bind(local_end)
+    .bind(local_start)
+    .fetch_optional(exec)
+    .await
+    .map_err(DbError::from)?;
+    Ok(row.is_some())
+}
+
+// ---------------------------------------------------------------------------
+// Idempotent seeders (config is the source of truth in Phase 1; warn-don't-
+// abort at the call site in boot_open)
+// ---------------------------------------------------------------------------
+
+/// SELECT-then-INSERT/UPDATE per slug (MoriNet `ensure_admin` idiom): re-runs
+/// are safe and keep row ids (and booking FKs) stable.
+pub async fn seed_event_types(pool: &SqlitePool, defs: &[EventTypeDef]) -> Result<()> {
+    for et in defs {
+        let existing: Option<(i64,)> = sqlx::query_as("SELECT id FROM event_types WHERE slug = ?")
+            .bind(&et.slug)
+            .fetch_optional(pool)
+            .await?;
+        match existing {
+            Some((id,)) => {
+                sqlx::query(
+                    "UPDATE event_types SET title = ?1, description = ?2, duration_min = ?3, \
+                     slot_increment_min = ?4, buffer_before_min = ?5, buffer_after_min = ?6, \
+                     min_notice_min = ?7, booking_window_days = ?8, video_mode = ?9, \
+                     jitsi_host = ?10, video_url_template = ?11, active = 1 \
+                     WHERE id = ?12",
+                )
+                .bind(&et.title)
+                .bind(&et.description)
+                .bind(et.duration_min as i64)
+                .bind(et.slot_increment_min as i64)
+                .bind(et.buffer_before_min as i64)
+                .bind(et.buffer_after_min as i64)
+                .bind(et.min_notice_min as i64)
+                .bind(et.booking_window_days as i64)
+                .bind(&et.video)
+                .bind(et.jitsi_host.as_deref())
+                .bind(et.video_url_template.as_deref())
+                .bind(id)
+                .execute(pool)
+                .await?;
+            }
+            None => {
+                sqlx::query(
+                    "INSERT INTO event_types (slug, title, description, duration_min, \
+                     slot_increment_min, buffer_before_min, buffer_after_min, min_notice_min, \
+                     booking_window_days, video_mode, jitsi_host, video_url_template) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(&et.slug)
+                .bind(&et.title)
+                .bind(&et.description)
+                .bind(et.duration_min as i64)
+                .bind(et.slot_increment_min as i64)
+                .bind(et.buffer_before_min as i64)
+                .bind(et.buffer_after_min as i64)
+                .bind(et.min_notice_min as i64)
+                .bind(et.booking_window_days as i64)
+                .bind(&et.video)
+                .bind(et.jitsi_host.as_deref())
+                .bind(et.video_url_template.as_deref())
+                .execute(pool)
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Global weekly rules are fully derived from config: replace the global set
+/// in one pass (idempotent by construction; per-event rules from Phase 2 are
+/// untouched because they carry a non-NULL event_type_id).
+pub async fn seed_availability(pool: &SqlitePool, weekly: &[WeeklyHours]) -> Result<()> {
+    sqlx::query("DELETE FROM availability_rules WHERE event_type_id IS NULL")
+        .execute(pool)
+        .await?;
+    for w in weekly {
+        sqlx::query(
+            "INSERT INTO availability_rules (event_type_id, day_of_week, start_hhmm, end_hhmm) \
+             VALUES (NULL, ?, ?, ?)",
+        )
+        .bind(w.day_of_week as i64)
+        .bind(hhmm(w.start_min))
+        .bind(hhmm(w.end_min))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn seed_date_overrides(pool: &SqlitePool, overrides: &[DateOverride]) -> Result<()> {
+    sqlx::query("DELETE FROM date_overrides WHERE event_type_id IS NULL")
+        .execute(pool)
+        .await?;
+    for o in overrides {
+        let kind = match o.kind {
+            OverrideKind::Blocked => "blocked",
+            OverrideKind::Custom => "custom",
+        };
+        sqlx::query(
+            "INSERT INTO date_overrides (event_type_id, date, kind, start_hhmm, end_hhmm) \
+             VALUES (NULL, ?, ?, ?, ?)",
+        )
+        .bind(o.date.format("%Y-%m-%d").to_string())
+        .bind(kind)
+        .bind(o.start_min.map(hhmm))
+        .bind(o.end_min.map(hhmm))
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Insert one booking inside the claim transaction; returns the full row.
+/// `utc_*` are DERIVED columns — the caller computes them via tz::local_to_utc
+/// (TIME-01: local + zone is the source of truth).
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_booking<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    event_type_id: i64,
+    local_start: &str,
+    local_end: &str,
+    zone_id: &str,
+    utc_start: &str,
+    utc_end: &str,
+    attendee_name: &str,
+    attendee_email: &str,
+    notes: &str,
+    video_url: Option<&str>,
+) -> Result<BookingRow> {
+    sqlx::query_as::<_, BookingRow>(
+        "INSERT INTO bookings (event_type_id, local_start, local_end, zone_id, utc_start, \
+         utc_end, attendee_name, attendee_email, notes, video_url) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         RETURNING id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
+         attendee_name, attendee_email, attendees_json, notes, video_url, status, \
+         created_at, cancelled_at",
+    )
+    .bind(event_type_id)
+    .bind(local_start)
+    .bind(local_end)
+    .bind(zone_id)
+    .bind(utc_start)
+    .bind(utc_end)
+    .bind(attendee_name)
+    .bind(attendee_email)
+    .bind(notes)
+    .bind(video_url)
+    .fetch_one(exec)
+    .await
+    .map_err(DbError::from)
+}
+
+/// True when a sqlx error is a SQLite UNIQUE constraint violation
+/// (SQLITE_CONSTRAINT_UNIQUE = 2067; some builds report the parent code 19
+/// with a "UNIQUE constraint failed" message).
+pub fn is_unique_violation(err: &sqlx::Error) -> bool {
+    match err {
+        sqlx::Error::Database(db) => {
+            let code_hit = db.code().is_some_and(|c| c == "2067" || c == "19");
+            code_hit || db.message().contains("UNIQUE constraint failed")
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unique_violation_detection_matches_index_error() {
+        let store = crate::db::Store::connect_memory().await.unwrap();
+        seed_event_types(
+            store.pool(),
+            &[EventTypeDef {
+                slug: "t".into(),
+                title: "T".into(),
+                ..Default::default()
+            }],
+        )
+        .await
+        .unwrap();
+        let first = insert_booking(
+            store.pool(),
+            1,
+            "2026-12-07T09:00:00",
+            "2026-12-07T09:30:00",
+            "UTC",
+            "2026-12-07T09:00:00",
+            "2026-12-07T09:30:00",
+            "A",
+            "a@x.com",
+            "",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, "confirmed");
+        let dup = insert_booking(
+            store.pool(),
+            1,
+            "2026-12-07T09:00:00",
+            "2026-12-07T09:30:00",
+            "UTC",
+            "2026-12-07T09:00:00",
+            "2026-12-07T09:30:00",
+            "B",
+            "b@x.com",
+            "",
+            None,
+        )
+        .await
+        .expect_err("partial unique index must reject the duplicate active slot");
+        let sqlx_err = match &dup {
+            DbError::Sqlx(e) => e,
+            other => panic!("expected sqlx error, got {other}"),
+        };
+        assert!(
+            is_unique_violation(sqlx_err),
+            "expected UNIQUE violation, got: {dup}"
+        );
+    }
+}

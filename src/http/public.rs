@@ -1,0 +1,418 @@
+//! Public handlers: slot page, book POST (PRG), confirmation, .ics, 404.
+//! Slug params are validated against ^[a-z0-9-]{1,64}$ BEFORE any DB lookup
+//! (TM-P1-04). Logging carries method/path/status only — never bodies or PII.
+
+use askama::Template;
+use axum::Form;
+use axum::extract::{Path, State};
+use axum::http::{StatusCode, header::CONTENT_TYPE};
+use axum::response::{IntoResponse, Redirect, Response};
+use chrono::{Duration, NaiveDateTime, NaiveTime, TimeZone};
+use serde::Deserialize;
+use validator::Validate;
+
+use crate::availability::engine::{SlotSpec, compute_slots};
+use crate::booking::error::BookingError;
+use crate::booking::service::{self, NewBooking};
+use crate::calendar::Interval;
+use crate::config::valid_slug;
+use crate::db::Result as DbResult;
+use crate::db::models::{self, BookingRow, DATETIME_FMT, EventTypeRow};
+use crate::ics::build_ics;
+
+use super::AppState;
+use super::templates::HtmlTemplate;
+
+// UI-SPEC copy strings (verbatim, Copywriting Contract).
+pub const SLOT_TAKEN_COPY: &str =
+    "That slot was just booked by someone else. Pick another time — the list is up to date.";
+pub const GENERIC_SUBMIT_COPY: &str = "Something went wrong and your booking wasn't saved. \
+    Try again — if it keeps happening, let the host know.";
+pub const SERVER_ERROR_COPY: &str = "The server hit an unexpected error. Try again in a moment.";
+const EMPTY_HEADING_COPY: &str = "No times left";
+const EMPTY_BODY_COPY: &str = "Every slot in this window is booked or closed. Try another day — \
+    or check back soon.";
+// (the empty-state copy renders in slot.html verbatim per the UI-SPEC table)
+const _: (&str, &str) = (EMPTY_HEADING_COPY, EMPTY_BODY_COPY);
+
+/// Booking form (BOOK-02: name/email/notes; attendees arrive with 01-03).
+#[derive(Debug, Deserialize, Validate)]
+pub struct BookForm {
+    pub slot: String,
+    #[validate(length(min = 1, message = "Please tell us your name."))]
+    pub name: String,
+    #[validate(email(message = "That doesn't look like an email address."))]
+    pub email: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Template)]
+#[template(path = "slot.html")]
+pub struct SlotPageView {
+    pub host_slug: String,
+    pub event_slug: String,
+    pub event_title: String,
+    pub event_description: String,
+    pub duration_min: i64,
+    pub host_name: String,
+    pub zone_label: String,
+    pub days: Vec<DayView>,
+    pub any_slots: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DayView {
+    pub label: String,
+    pub slots: Vec<SlotView>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SlotView {
+    /// Hidden-field value: naive local ISO ('YYYY-MM-DDTHH:MM:SS').
+    pub value: String,
+    pub time: String,
+}
+
+#[derive(Template)]
+#[template(path = "confirmation.html")]
+pub struct ConfirmationView {
+    pub host_name: String,
+    pub event_title: String,
+    pub when: String,
+    pub you: String,
+    pub video: Option<String>,
+    pub notes: Option<String>,
+    pub ics_url: String,
+    pub back_url: String,
+    pub email: String,
+}
+
+#[derive(Template)]
+#[template(path = "error_404.html")]
+pub struct NotFoundView {}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+/// GET /h/{host_slug}/{event_slug} — server-rendered slot page.
+pub async fn slot_page(
+    State(state): State<AppState>,
+    Path((host_slug, event_slug)): Path<(String, String)>,
+) -> Response {
+    let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
+        return not_found_response();
+    };
+    match render_slot(&state, &et, None).await {
+        Ok(view) => HtmlTemplate(view).into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "slot page query failed");
+            server_error_response()
+        }
+    }
+}
+
+/// POST /h/{host_slug}/{event_slug}/book — claim + PRG redirect to the
+/// confirmation page; SlotTaken re-renders the slot page with the inline
+/// 409 copy (UI-SPEC), validation errors re-render with inline field copy.
+pub async fn book(
+    State(state): State<AppState>,
+    Path((host_slug, event_slug)): Path<(String, String)>,
+    Form(form): Form<BookForm>,
+) -> Response {
+    let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
+        return not_found_response();
+    };
+    // Server-side validation (no JS validation in Phase 1).
+    if let Err(errs) = form.validate() {
+        let msg = errs
+            .errors()
+            .values()
+            .find_map(|kind| match kind {
+                validator::ValidationErrorsKind::Field(field_errs) => {
+                    field_errs.first().and_then(|e| e.message.clone())
+                }
+                _ => None,
+            })
+            .map(|m| m.to_string())
+            .unwrap_or_else(|| GENERIC_SUBMIT_COPY.to_string());
+        return with_status(
+            render_slot(&state, &et, Some(msg)).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        );
+    }
+    let Ok(local_start) = NaiveDateTime::parse_from_str(&form.slot, DATETIME_FMT) else {
+        return with_status(
+            render_slot(&state, &et, Some(GENERIC_SUBMIT_COPY.to_string())).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        );
+    };
+    let now = (state.clock)();
+    let req = NewBooking {
+        event_type: &et,
+        local_start,
+        attendee_name: form.name,
+        attendee_email: form.email,
+        notes: form.notes,
+    };
+    match service::book(state.store.pool(), req, &state.cfg.host.timezone, now).await {
+        Ok(row) => Redirect::to(&format!(
+            "/h/{}/{}/book/{}",
+            state.cfg.host.slug, event_slug, row.id
+        ))
+        .into_response(),
+        Err(BookingError::SlotTaken) => with_status(
+            render_slot(&state, &et, Some(SLOT_TAKEN_COPY.to_string())).await,
+            StatusCode::CONFLICT,
+        ),
+        Err(BookingError::UnknownEvent) => not_found_response(),
+        Err(BookingError::InvalidSlot | BookingError::OutsideWindow) => with_status(
+            render_slot(&state, &et, Some(GENERIC_SUBMIT_COPY.to_string())).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        Err(BookingError::Db(e)) => {
+            tracing::error!(error = %e, "booking write failed");
+            with_status(
+                render_slot(&state, &et, Some(GENERIC_SUBMIT_COPY.to_string())).await,
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        }
+    }
+}
+
+/// GET /h/{host}/{event}/book/{booking_id} — confirmation page.
+pub async fn confirmation(
+    State(state): State<AppState>,
+    Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
+) -> Response {
+    let Some(view) = confirmation_view(&state, &host_slug, &event_slug, &booking_id).await else {
+        return not_found_response();
+    };
+    HtmlTemplate(view).into_response()
+}
+
+/// GET …/book/{booking_id}/calendar.ics — TZID-qualified VEVENT (never Z).
+pub async fn calendar_ics(
+    State(state): State<AppState>,
+    Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
+) -> Response {
+    let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
+        return not_found_response();
+    };
+    let Some(booking_id) = booking_id.parse::<i64>().ok() else {
+        return not_found_response();
+    };
+    let booking = match models::booking_by_id(state.store.pool(), booking_id, et.id).await {
+        Ok(Some(b)) => b,
+        Ok(None) => return not_found_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "booking lookup failed");
+            return server_error_response();
+        }
+    };
+    let ics = build_ics(&booking, &et.title, &state.cfg.host.display_name);
+    ([(CONTENT_TYPE, "text/calendar; charset=utf-8")], ics).into_response()
+}
+
+/// Fallback for every unmatched path (and every rejected slug).
+pub async fn not_found() -> Response {
+    not_found_response()
+}
+
+pub fn not_found_response() -> Response {
+    let mut resp = HtmlTemplate(NotFoundView {}).into_response();
+    *resp.status_mut() = StatusCode::NOT_FOUND;
+    resp
+}
+
+fn server_error_response() -> Response {
+    (StatusCode::INTERNAL_SERVER_ERROR, SERVER_ERROR_COPY).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Internals
+// ---------------------------------------------------------------------------
+
+/// Slug-shape validation + host match + seeded event lookup. Any miss is the
+/// 404 page; invalid slugs never reach the DB (TM-P1-04).
+async fn resolve_event(
+    state: &AppState,
+    host_slug: &str,
+    event_slug: &str,
+) -> Option<EventTypeRow> {
+    if !valid_slug(host_slug) || !valid_slug(event_slug) {
+        return None;
+    }
+    if host_slug != state.cfg.host.slug {
+        return None;
+    }
+    models::event_type_by_slug(state.store.pool(), event_slug)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Build the slot page view: today..today+13 days of engine-generated slots,
+/// busy = calendar provider + already-taken bookings (same engine call for
+/// display and submit re-validation — PITFALLS 3, one availability fn).
+async fn render_slot(
+    state: &AppState,
+    et: &EventTypeRow,
+    error: Option<String>,
+) -> DbResult<SlotPageView> {
+    let now = (state.clock)();
+    let zone = state.cfg.host.timezone;
+    let pool = state.store.pool();
+
+    let rules: Vec<_> = models::weekly_rules(pool)
+        .await?
+        .iter()
+        .filter_map(|r| r.to_hours())
+        .collect();
+    let overrides: Vec<_> = models::date_overrides_all(pool)
+        .await?
+        .iter()
+        .filter_map(|o| o.to_override())
+        .collect();
+
+    let today = now.with_timezone(&zone).date_naive();
+    let window_end = today + Duration::days(13);
+    let win_from = day_start_utc(&zone, today);
+    let win_to = day_start_utc(&zone, window_end + Duration::days(1));
+
+    // Taken slots are busy intervals (cross-event-type: one host, one diary).
+    let taken = models::active_bookings_between(
+        pool,
+        &win_from.format(DATETIME_FMT).to_string(),
+        &win_to.format(DATETIME_FMT).to_string(),
+    )
+    .await?;
+    let mut busy: Vec<Interval> = taken
+        .iter()
+        .filter_map(|b| {
+            let s = NaiveDateTime::parse_from_str(&b.utc_start, DATETIME_FMT).ok()?;
+            let e = NaiveDateTime::parse_from_str(&b.utc_end, DATETIME_FMT).ok()?;
+            Some(Interval::new(
+                chrono::DateTime::from_naive_utc_and_offset(s, chrono::Utc),
+                chrono::DateTime::from_naive_utc_and_offset(e, chrono::Utc),
+            ))
+        })
+        .collect();
+    // Calendar provider (NoopProvider in Phase 1; fail-closed posture lands
+    // with the Phase 2 CalDAV implementation).
+    busy.extend(state.calendar.busy_intervals(win_from, win_to).await);
+
+    let spec = SlotSpec {
+        duration_min: et.duration_min as u32,
+        slot_increment_min: et.slot_increment_min as u32,
+    };
+    let mut days = Vec::new();
+    for i in 0..=13 {
+        let day = today + Duration::days(i);
+        let slots = compute_slots(&spec, &rules, &overrides, &busy, day, &zone, now)
+            .into_iter()
+            .map(|s| SlotView {
+                value: s.local_start.format(DATETIME_FMT).to_string(),
+                time: s.local_start.format("%H:%M").to_string(),
+            })
+            .collect();
+        days.push(DayView {
+            label: day.format("%a %-d %b").to_string(),
+            slots,
+        });
+    }
+    let any_slots = days.iter().any(|d| !d.slots.is_empty());
+
+    Ok(SlotPageView {
+        host_slug: state.cfg.host.slug.clone(),
+        event_slug: et.slug.clone(),
+        event_title: et.title.clone(),
+        event_description: et.description.clone(),
+        duration_min: et.duration_min,
+        host_name: state.cfg.host.display_name.clone(),
+        zone_label: zone.name().to_string(),
+        days,
+        any_slots,
+        error,
+    })
+}
+
+/// Shared lookup for confirmation + .ics: slug checks, event, booking scoped
+/// to that event (a booking id from another event is a 404, not a leak).
+async fn confirmation_view(
+    state: &AppState,
+    host_slug: &str,
+    event_slug: &str,
+    booking_id: &str,
+) -> Option<ConfirmationView> {
+    let et = resolve_event(state, host_slug, event_slug).await?;
+    let booking_id = booking_id.parse::<i64>().ok()?;
+    let booking = models::booking_by_id(state.store.pool(), booking_id, et.id)
+        .await
+        .ok()??;
+    let when = format_when(&booking);
+    Some(ConfirmationView {
+        host_name: state.cfg.host.display_name.clone(),
+        event_title: et.title.clone(),
+        when,
+        you: format!("{} <{}>", booking.attendee_name, booking.attendee_email),
+        video: booking.video_url.clone(),
+        notes: {
+            let n = booking.notes.trim();
+            if n.is_empty() {
+                None
+            } else {
+                Some(booking.notes.clone())
+            }
+        },
+        ics_url: format!(
+            "/h/{}/{}/book/{}/calendar.ics",
+            state.cfg.host.slug, event_slug, booking.id
+        ),
+        back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
+        email: booking.attendee_email.clone(),
+    })
+}
+
+/// "Mon 7 Dec 2026, 09:00–09:30 (Europe/Paris)" — host wall-clock + zone
+/// (D-08 visitor-zone display arrives with 01-02/01-03).
+fn format_when(booking: &BookingRow) -> String {
+    let parse = |s: &str| NaiveDateTime::parse_from_str(s, DATETIME_FMT);
+    match (parse(&booking.local_start), parse(&booking.local_end)) {
+        (Ok(s), Ok(e)) => format!(
+            "{}, {}–{} ({})",
+            s.format("%a %-d %b %Y"),
+            s.format("%H:%M"),
+            e.format("%H:%M"),
+            booking.zone_id
+        ),
+        _ => format!("{} ({})", booking.local_start, booking.zone_id),
+    }
+}
+
+/// Start of a host-zone day as a UTC instant — computed in the HOST zone,
+/// never server-local or UTC midnight (PITFALLS 3).
+fn day_start_utc(zone: &chrono_tz::Tz, day: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    zone.from_local_datetime(&day.and_time(NaiveTime::MIN))
+        .earliest()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|| {
+            chrono::DateTime::from_naive_utc_and_offset(day.and_time(NaiveTime::MIN), chrono::Utc)
+        })
+}
+
+fn with_status(view: DbResult<SlotPageView>, status: StatusCode) -> Response {
+    match view {
+        Ok(view) => {
+            let mut resp = HtmlTemplate(view).into_response();
+            *resp.status_mut() = status;
+            resp
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "slot re-render failed");
+            (status, SERVER_ERROR_COPY).into_response()
+        }
+    }
+}

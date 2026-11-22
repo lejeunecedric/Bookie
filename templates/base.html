@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Bookie{% endblock %}</title>
+<style>
+/* Minimal UI-SPEC token subset for 01-01; the full embedded stylesheet
+   (rust-embed, dark mode, components) arrives in 01-03. */
+:root {
+  --bg: #fafafa; --surface: #ffffff; --surface-2: #f0f1f4;
+  --text: #16181d; --text-muted: #5b6169;
+  --accent: #2563eb; --accent-contrast: #ffffff; --danger: #dc2626;
+  --sp-sm: 8px; --sp-md: 16px; --sp-lg: 24px;
+  --fs-body: 16px; --fs-label: 14px; --fs-heading: 20px;
+  --fs-display: 28px; --fs-small: 13px; --fs-slot: 15px;
+  --r-sm: 6px; --r-md: 8px; --r-lg: 12px;
+  --border: 1px solid #e4e6ea;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101216; --surface: #1a1e24; --surface-2: #22272e;
+    --text: #e6e8ec; --text-muted: #9aa1ac; --border: 1px solid #2a2f38;
+    --accent: #60a5fa; --accent-contrast: #0b0d10; --danger: #f87171;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 400 var(--fs-body)/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+}
+.container { max-width: 640px; margin: 0 auto; padding: var(--sp-lg) var(--sp-md); }
+.card {
+  background: var(--surface); border: var(--border); border-radius: var(--r-lg);
+  padding: var(--sp-lg);
+}
+h1 { font-size: var(--fs-display); line-height: 1.2; margin: 0 0 var(--sp-sm); }
+h2 { font-size: var(--fs-label); text-transform: uppercase; letter-spacing: 0.06em;
+     color: var(--text-muted); margin: var(--sp-lg) 0 var(--sp-sm); }
+.meta, .muted { color: var(--text-muted); font-size: var(--fs-small); }
+.error { color: var(--danger); font-size: var(--fs-small); }
+.slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: var(--sp-sm); }
+.slot {
+  display: block; background: var(--surface); border: var(--border);
+  border-radius: var(--r-md); padding: var(--sp-sm); font-size: var(--fs-slot);
+  font-weight: 600; text-align: center; cursor: pointer;
+}
+.slot input { position: absolute; opacity: 0; }
+.slot:has(input:checked) { background: var(--accent); color: var(--accent-contrast); }
+.slot:has(input:focus-visible) { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+label.field { display: block; margin: var(--sp-md) 0 var(--sp-sm); font-size: var(--fs-label); font-weight: 600; }
+input[type="text"], input[type="email"], textarea {
+  display: block; width: 100%; margin-top: var(--sp-xs, 4px); padding: var(--sp-sm);
+  border: var(--border); border-radius: var(--r-sm); background: var(--surface); color: var(--text);
+}
+.btn {
+  display: inline-block; margin-top: var(--sp-md); padding: var(--sp-sm) var(--sp-lg);
+  background: var(--accent); color: var(--accent-contrast); border: none;
+  border-radius: var(--r-md); font-size: var(--fs-body); cursor: pointer;
+}
+a { color: var(--accent); }
+dl { display: grid; grid-template-columns: 80px 1fr; gap: var(--sp-sm); }
+dt { font-size: var(--fs-label); font-weight: 600; }
+dd { margin: 0; }
+footer { text-align: center; color: var(--text-muted); font-size: var(--fs-small); padding: var(--sp-lg); }
+</style>
+</head>
+<body>
+<main class="container">
+{% block content %}{% endblock %}
+</main>
+<footer>Booked with Bookie · self-hosted</footer>
+</body>
+</html>

@@ -88,8 +88,52 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     let rt_cfg = bookie::config::resolve(file_cfg).context("validating config")?;
     init_tracing();
     tracing::info!(bind_addr = %rt_cfg.server.bind_addr, "config resolved");
-    // Task 2 (01-01) wires boot_open + the axum router + graceful shutdown here.
-    anyhow::bail!("HTTP serving is wired in plan 01-01 task 2");
+
+    // The exact production sequence the acceptance tests drive.
+    let (store, rt_cfg) = bookie::boot_open(rt_cfg).await.context("boot")?;
+    let bind_addr = rt_cfg.server.bind_addr.clone();
+    let state = bookie::http::AppState {
+        store: std::sync::Arc::new(store),
+        cfg: std::sync::Arc::new(rt_cfg),
+        calendar: std::sync::Arc::new(bookie::calendar::NoopProvider),
+        clock: || chrono::Utc::now(),
+    };
+    let app = bookie::http::build_router(state);
+
+    let listener = tokio::net::TcpListener::bind(&bind_addr)
+        .await
+        .context("binding listener")?;
+    let addr = listener.local_addr().context("listener address")?;
+    tracing::info!(addr = %addr, version = env!("CARGO_PKG_VERSION"), "bookie serving");
+    // Graceful shutdown: SIGTERM (systemd stop) or Ctrl-C drains in-flight
+    // requests, then the process exits 0 ("copy one file, run anywhere").
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .context("serving")?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await.ok();
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => tracing::info!("SIGINT received, draining"),
+        _ = terminate => tracing::info!("SIGTERM received, draining"),
+    }
 }
 
 fn init_tracing() {
