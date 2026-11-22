@@ -6,23 +6,35 @@
   <h1>{{ event_title }}</h1>
   <p class="meta">{{ duration_min }} min · with {{ host_name }}</p>
   {% if !event_description.is_empty() %}<p>{{ event_description }}</p>{% endif %}
-  <p class="meta">Showing times in {{ zone_label }}</p>
+  {# UI-SPEC Copy table: timezone line; "change" is a plain anchor until 01-03's selector #}
+  <p class="meta">Showing times in {{ zone_label }} — <a class="tz-change" href="?tz=">change</a></p>
 
   {% if let Some(err) = error %}
   <p class="error" role="alert">{{ err }}</p>
   {% endif %}
 
   {% if any_slots %}
+  <nav class="day-strip" aria-label="Choose a day">
+    {% for d in days %}
+    {% if d.disabled %}
+    <span class="day is-disabled" aria-disabled="true" tabindex="-1">{{ d.label }}</span>
+    {% elif d.selected %}
+    <a class="day is-selected" aria-pressed="true" href="{{ d.href }}">{{ d.label }}</a>
+    {% else %}
+    <a class="day" href="{{ d.href }}">{{ d.label }}</a>
+    {% endif %}
+    {% endfor %}
+  </nav>
+
+  {% if let Some(panel) = panel %}
   <form method="post" action="/h/{{ host_slug }}/{{ event_slug }}/book">
-    {% for day in days %}
-    {% if !day.slots.is_empty() %}
-    <h2>{{ day.label }}</h2>
-    <div class="slots">
-      {% for s in day.slots %}
+    {% for g in panel.groups %}
+    <h2 class="group">{{ g.name }}</h2>
+    <div class="slots" role="group" aria-label="{{ g.name }}">
+      {% for s in g.slots %}
       <label class="slot"><input type="radio" name="slot" value="{{ s.value }}" required>{{ s.time }}</label>
       {% endfor %}
     </div>
-    {% endif %}
     {% endfor %}
 
     <h2>Your details</h2>
@@ -38,6 +50,11 @@
     <button class="btn" type="submit">Confirm booking</button>
   </form>
   {% else %}
+  {# UI-SPEC Copy table: empty state — single day empty #}
+  <p>Nothing open on {{ empty_day_label }}. Try another day.</p>
+  {% endif %}
+  {% else %}
+  {# UI-SPEC Copy table: empty state — window exhausted #}
   <h2>No times left</h2>
   <p>Every slot in this window is booked or closed. Try another day — or check back soon.</p>
   {% endif %}

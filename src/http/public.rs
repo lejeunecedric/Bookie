@@ -4,14 +4,20 @@
 
 use askama::Template;
 use axum::Form;
-use axum::extract::{Path, State};
-use axum::http::{StatusCode, header::CONTENT_TYPE};
+use axum::extract::{Path, Query, State};
+use axum::http::{
+    HeaderMap, HeaderValue, StatusCode,
+    header::{CONTENT_TYPE, SET_COOKIE},
+};
 use axum::response::{IntoResponse, Redirect, Response};
-use chrono::{Duration, NaiveDateTime, NaiveTime, TimeZone};
+use chrono::{Duration, NaiveDate, NaiveDateTime};
+use chrono_tz::Tz;
 use serde::Deserialize;
+use std::collections::HashMap;
 use validator::Validate;
 
-use crate::availability::engine::{SlotSpec, compute_slots};
+use crate::availability::engine::{OpenSlot, SlotSpec, compute_slots, group_by_day_part};
+use crate::availability::tz::{day_boundaries_in_zone, visitor_zone_or_default};
 use crate::booking::error::BookingError;
 use crate::booking::service::{self, NewBooking};
 use crate::calendar::Interval;
@@ -35,6 +41,22 @@ const EMPTY_BODY_COPY: &str = "Every slot in this window is booked or closed. Tr
 // (the empty-state copy renders in slot.html verbatim per the UI-SPEC table)
 const _: (&str, &str) = (EMPTY_HEADING_COPY, EMPTY_BODY_COPY);
 
+/// Visitor-timezone cookie name (D-04). Deliberately NOT HttpOnly — see
+/// `slot_page`'s Set-Cookie construction.
+pub const TZ_COOKIE: &str = "bookie_tz";
+
+/// Read one cookie value from the request's `Cookie` header(s).
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let prefix = format!("{name}=");
+    headers.get_all("cookie").iter().find_map(|h| {
+        h.to_str()
+            .ok()?
+            .split(';')
+            .map(str::trim)
+            .find_map(|c| c.strip_prefix(prefix.as_str()))
+    })
+}
+
 /// Booking form (BOOK-02: name/email/notes; attendees arrive with 01-03).
 #[derive(Debug, Deserialize, Validate)]
 pub struct BookForm {
@@ -56,22 +78,47 @@ pub struct SlotPageView {
     pub event_description: String,
     pub duration_min: i64,
     pub host_name: String,
+    /// The VISITOR's active zone (D-08); host zone is the fallback.
     pub zone_label: String,
+    /// The 14-day day strip (visitor-zone calendar days, D-08).
     pub days: Vec<DayView>,
+    /// Slots of the selected day, grouped Morning/Afternoon/Evening.
+    /// `None` = selected day has zero slots (UI-SPEC single-day empty copy).
+    pub panel: Option<DayPanelView>,
+    /// Display label of the selected day (for the single-day empty copy).
+    pub empty_day_label: String,
     pub any_slots: bool,
     pub error: Option<String>,
 }
 
+/// One day chip in the strip: plain anchor until 01-03's htmx enhancement.
 #[derive(Debug, Clone)]
 pub struct DayView {
     pub label: String,
+    pub href: String,
+    /// Zero-slot days are dimmed and not clickable (UI-SPEC State Matrix).
+    pub disabled: bool,
+    pub selected: bool,
+}
+
+/// One Morning/Afternoon/Evening group on the selected day.
+#[derive(Debug, Clone)]
+pub struct DayPanelView {
+    pub groups: Vec<SlotGroupView>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SlotGroupView {
+    pub name: String,
     pub slots: Vec<SlotView>,
 }
 
 #[derive(Debug, Clone)]
 pub struct SlotView {
-    /// Hidden-field value: naive local ISO ('YYYY-MM-DDTHH:MM:SS').
+    /// Hidden-field value: host-local naive ISO ('YYYY-MM-DDTHH:MM:SS') —
+    /// the submit contract is host wall-clock regardless of display zone.
     pub value: String,
+    /// Display label: HH:MM in the VISITOR zone (D-08).
     pub time: String,
 }
 
@@ -98,15 +145,46 @@ pub struct NotFoundView {}
 // ---------------------------------------------------------------------------
 
 /// GET /h/{host_slug}/{event_slug} — server-rendered slot page.
+/// Visitor zone resolution (D-04): `?tz=` query wins over the `bookie_tz`
+/// cookie; both are validated against chrono-tz, unknown values fall back to
+/// the host zone (TM-P1-04: the value never reaches SQL or any path surface).
 pub async fn slot_page(
     State(state): State<AppState>,
     Path((host_slug, event_slug)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
         return not_found_response();
     };
-    match render_slot(&state, &et, None).await {
-        Ok(view) => HtmlTemplate(view).into_response(),
+    let tz_query = params.get("tz").map(String::as_str);
+    let visitor = visitor_zone_or_default(
+        tz_query.or_else(|| cookie_value(&headers, TZ_COOKIE)),
+        state.cfg.host.timezone,
+    );
+    // `day` is parsed as a strict YYYY-MM-DD NaiveDate or ignored (TM-P1-04).
+    let selected = params
+        .get("day")
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    match render_slot(&state, &et, None, visitor, selected).await {
+        Ok(view) => {
+            let mut resp = HtmlTemplate(view).into_response();
+            if tz_query.is_some() {
+                // D-04 / PATTERNS: the tz cookie is DELIBERATELY NOT HttpOnly
+                // — the inline `Intl` snippet (01-03) must be able to set it
+                // from JS, unlike MoriNet's HttpOnly session cookie
+                // (server.rs:472). Same construction minus HttpOnly.
+                // Only the VALIDATED zone is ever stored.
+                let value = format!(
+                    "{TZ_COOKIE}={}; Max-Age=31536000; Path=/; SameSite=Lax",
+                    visitor.name()
+                );
+                if let Ok(v) = HeaderValue::from_str(&value) {
+                    resp.headers_mut().append(SET_COOKIE, v);
+                }
+            }
+            resp
+        }
         Err(e) => {
             tracing::error!(error = %e, "slot page query failed");
             server_error_response()
@@ -120,11 +198,16 @@ pub async fn slot_page(
 pub async fn book(
     State(state): State<AppState>,
     Path((host_slug, event_slug)): Path<(String, String)>,
+    headers: HeaderMap,
     Form(form): Form<BookForm>,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
         return not_found_response();
     };
+    // Re-renders keep the visitor's zone (cookie only — a POST carries no
+    // ?tz= query; the form action is zone-agnostic by design).
+    let visitor =
+        visitor_zone_or_default(cookie_value(&headers, TZ_COOKIE), state.cfg.host.timezone);
     // Server-side validation (no JS validation in Phase 1).
     if let Err(errs) = form.validate() {
         let msg = errs
@@ -139,13 +222,20 @@ pub async fn book(
             .map(|m| m.to_string())
             .unwrap_or_else(|| GENERIC_SUBMIT_COPY.to_string());
         return with_status(
-            render_slot(&state, &et, Some(msg)).await,
+            render_slot(&state, &et, Some(msg), visitor, None).await,
             StatusCode::UNPROCESSABLE_ENTITY,
         );
     }
     let Ok(local_start) = NaiveDateTime::parse_from_str(&form.slot, DATETIME_FMT) else {
         return with_status(
-            render_slot(&state, &et, Some(GENERIC_SUBMIT_COPY.to_string())).await,
+            render_slot(
+                &state,
+                &et,
+                Some(GENERIC_SUBMIT_COPY.to_string()),
+                visitor,
+                None,
+            )
+            .await,
             StatusCode::UNPROCESSABLE_ENTITY,
         );
     };
@@ -164,18 +254,39 @@ pub async fn book(
         ))
         .into_response(),
         Err(BookingError::SlotTaken) => with_status(
-            render_slot(&state, &et, Some(SLOT_TAKEN_COPY.to_string())).await,
+            render_slot(
+                &state,
+                &et,
+                Some(SLOT_TAKEN_COPY.to_string()),
+                visitor,
+                None,
+            )
+            .await,
             StatusCode::CONFLICT,
         ),
         Err(BookingError::UnknownEvent) => not_found_response(),
         Err(BookingError::InvalidSlot | BookingError::OutsideWindow) => with_status(
-            render_slot(&state, &et, Some(GENERIC_SUBMIT_COPY.to_string())).await,
+            render_slot(
+                &state,
+                &et,
+                Some(GENERIC_SUBMIT_COPY.to_string()),
+                visitor,
+                None,
+            )
+            .await,
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         Err(BookingError::Db(e)) => {
             tracing::error!(error = %e, "booking write failed");
             with_status(
-                render_slot(&state, &et, Some(GENERIC_SUBMIT_COPY.to_string())).await,
+                render_slot(
+                    &state,
+                    &et,
+                    Some(GENERIC_SUBMIT_COPY.to_string()),
+                    visitor,
+                    None,
+                )
+                .await,
                 StatusCode::INTERNAL_SERVER_ERROR,
             )
         }
@@ -254,16 +365,19 @@ async fn resolve_event(
         .flatten()
 }
 
-/// Build the slot page view: today..today+13 days of engine-generated slots,
-/// busy = calendar provider + already-taken bookings (same engine call for
-/// display and submit re-validation — PITFALLS 3, one availability fn).
+/// Build the slot page view: a 14-day window starting at TODAY IN THE
+/// VISITOR ZONE (D-08), engine-generated slots per host-zone day (the SAME
+/// `compute_slots` the claim tx re-runs — PITFALLS 3, one availability fn),
+/// rendered in the visitor zone. busy = calendar provider + taken bookings.
 async fn render_slot(
     state: &AppState,
     et: &EventTypeRow,
     error: Option<String>,
+    visitor: Tz,
+    selected: Option<NaiveDate>,
 ) -> DbResult<SlotPageView> {
     let now = (state.clock)();
-    let zone = state.cfg.host.timezone;
+    let host_zone = state.cfg.host.timezone;
     let pool = state.store.pool();
 
     let rules: Vec<_> = models::weekly_rules(pool)
@@ -277,10 +391,13 @@ async fn render_slot(
         .filter_map(|o| o.to_override())
         .collect();
 
-    let today = now.with_timezone(&zone).date_naive();
-    let window_end = today + Duration::days(13);
-    let win_from = day_start_utc(&zone, today);
-    let win_to = day_start_utc(&zone, window_end + Duration::days(1));
+    // D-08: the day strip's calendar-day boundaries are visitor-zone days;
+    // the busy-query window edges are HOST-zone day boundaries (PITFALLS 3)
+    // because slots are generated per host-zone day.
+    let today = now.with_timezone(&visitor).date_naive();
+    let last = today + Duration::days(13);
+    let win_from = day_boundaries_in_zone(today, &host_zone).0;
+    let win_to = day_boundaries_in_zone(last + Duration::days(1), &host_zone).0;
 
     // Taken slots are busy intervals (cross-event-type: one host, one diary).
     let taken = models::active_bookings_between(
@@ -308,22 +425,66 @@ async fn render_slot(
         duration_min: et.duration_min as u32,
         slot_increment_min: et.slot_increment_min as u32,
     };
-    let mut days = Vec::new();
-    for i in 0..=13 {
-        let day = today + Duration::days(i);
-        let slots = compute_slots(&spec, &rules, &overrides, &busy, day, &zone, now)
+    let per_day: Vec<Vec<OpenSlot>> = (0..=13)
+        .map(|i| {
+            let day = today + Duration::days(i);
+            compute_slots(&spec, &rules, &overrides, &busy, day, &host_zone, now)
+        })
+        .collect();
+    let any_slots = per_day.iter().any(|s| !s.is_empty());
+
+    // Selected day: ?day= when inside the window; otherwise the first day
+    // that has slots (the default page shows something bookable); otherwise
+    // day 0 with the single-day empty copy.
+    let sel_idx = selected
+        .filter(|d| *d >= today && *d <= last)
+        .map(|d| d.signed_duration_since(today).num_days() as usize)
+        .or_else(|| per_day.iter().position(|s| !s.is_empty()))
+        .unwrap_or(0);
+
+    // Plain anchors until 01-03's htmx enhancement (full-page loads).
+    let tz_suffix = if visitor != host_zone {
+        format!("&tz={}", visitor.name().replace('/', "%2F"))
+    } else {
+        String::new()
+    };
+    let days: Vec<DayView> = per_day
+        .iter()
+        .enumerate()
+        .map(|(i, slots)| {
+            let day = today + Duration::days(i as i64);
+            DayView {
+                label: day.format("%a %-d %b").to_string(),
+                href: format!("?day={}{}", day.format("%Y-%m-%d"), tz_suffix),
+                disabled: slots.is_empty(),
+                selected: i == sel_idx,
+            }
+        })
+        .collect();
+
+    let sel_slots = &per_day[sel_idx];
+    let empty_day_label = days[sel_idx].label.clone();
+    let panel = (!sel_slots.is_empty()).then(|| DayPanelView {
+        groups: group_by_day_part(sel_slots)
             .into_iter()
-            .map(|s| SlotView {
-                value: s.local_start.format(DATETIME_FMT).to_string(),
-                time: s.local_start.format("%H:%M").to_string(),
+            .map(|(part, ss)| SlotGroupView {
+                name: part.label().to_string(),
+                slots: ss
+                    .iter()
+                    .map(|s| SlotView {
+                        // Submit contract: host wall-clock, unchanged.
+                        value: s.local_start.format(DATETIME_FMT).to_string(),
+                        // D-08: the DISPLAY label is the visitor-zone time.
+                        time: s
+                            .utc_start
+                            .with_timezone(&visitor)
+                            .format("%H:%M")
+                            .to_string(),
+                    })
+                    .collect(),
             })
-            .collect();
-        days.push(DayView {
-            label: day.format("%a %-d %b").to_string(),
-            slots,
-        });
-    }
-    let any_slots = days.iter().any(|d| !d.slots.is_empty());
+            .collect(),
+    });
 
     Ok(SlotPageView {
         host_slug: state.cfg.host.slug.clone(),
@@ -332,8 +493,10 @@ async fn render_slot(
         event_description: et.description.clone(),
         duration_min: et.duration_min,
         host_name: state.cfg.host.display_name.clone(),
-        zone_label: zone.name().to_string(),
+        zone_label: visitor.name().to_string(),
         days,
+        panel,
+        empty_day_label,
         any_slots,
         error,
     })
@@ -377,7 +540,8 @@ async fn confirmation_view(
 }
 
 /// "Mon 7 Dec 2026, 09:00–09:30 (Europe/Paris)" — host wall-clock + zone
-/// (D-08 visitor-zone display arrives with 01-02/01-03).
+/// (the confirmation page shows the host promise; visitor-zone rendering
+/// of confirmations is 01-03 UI work).
 fn format_when(booking: &BookingRow) -> String {
     let parse = |s: &str| NaiveDateTime::parse_from_str(s, DATETIME_FMT);
     match (parse(&booking.local_start), parse(&booking.local_end)) {
@@ -390,17 +554,6 @@ fn format_when(booking: &BookingRow) -> String {
         ),
         _ => format!("{} ({})", booking.local_start, booking.zone_id),
     }
-}
-
-/// Start of a host-zone day as a UTC instant — computed in the HOST zone,
-/// never server-local or UTC midnight (PITFALLS 3).
-fn day_start_utc(zone: &chrono_tz::Tz, day: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
-    zone.from_local_datetime(&day.and_time(NaiveTime::MIN))
-        .earliest()
-        .map(|dt| dt.with_timezone(&chrono::Utc))
-        .unwrap_or_else(|| {
-            chrono::DateTime::from_naive_utc_and_offset(day.and_time(NaiveTime::MIN), chrono::Utc)
-        })
 }
 
 fn with_status(view: DbResult<SlotPageView>, status: StatusCode) -> Response {

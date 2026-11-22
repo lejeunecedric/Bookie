@@ -3,7 +3,15 @@
 
 mod common;
 
+use axum::body::Body;
+use axum::http::Request;
+use axum::response::Response;
+use bookie::calendar::NoopProvider;
+use bookie::http::AppState;
+use chrono::TimeZone;
 use common::*;
+use std::sync::Arc;
+use tower::ServiceExt;
 
 /// (a) All 9 v1 tables exist and the double-booking partial unique index is
 /// present with its WHERE clause (TM-P1-01 proof).
@@ -191,4 +199,173 @@ async fn unknown_event_returns_404() {
     // invalid slug characters never reach the DB
     let (status, _) = get(&app, "/h/host/..%2F..").await;
     assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+}
+
+// ---------------------------------------------------------------------------
+// 01-02: visitor-timezone display + visitor-zone day boundaries (D-04, D-08)
+// ---------------------------------------------------------------------------
+
+/// GET with explicit headers (cookie assertions); returns the full response.
+async fn get_full(app: &axum::Router, uri: &str, headers: &[(&str, String)]) -> Response {
+    let mut builder = Request::builder().uri(uri);
+    for (k, v) in headers {
+        builder = builder.header(*k, v.clone());
+    }
+    let req = builder.body(Body::empty()).unwrap();
+    app.clone().oneshot(req).await.unwrap()
+}
+
+/// TIME-01 + TIME-03: a visitor in America/New_York books a Europe/Paris
+/// host. The page renders the slot label in New York time, but the stored
+/// row keeps the HOST wall-clock promise unchanged with utc_* derived from
+/// local_start + zone_id (never the reverse).
+#[tokio::test]
+async fn cross_zone_booking_stores_host_wall_clock() {
+    let cfg = test_runtime_config(); // host Europe/Paris
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    // fixed clock: Mon 2026-12-07 08:00 UTC = 09:00 Paris = 03:00 New York.
+    let (status, body) = get(&app, "/h/host/30min?tz=America%2FNew_York").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        body.contains("Showing times in America/New_York"),
+        "tz line must show the visitor zone; body:\n{body}"
+    );
+    assert!(
+        body.contains(">03:00<"),
+        "09:00 Paris slot must render as 03:00 New York"
+    );
+    // The submitted value stays the host wall-clock (form contract unchanged).
+    assert!(
+        body.contains("2026-12-07T09:00:00"),
+        "hidden slot value is host-local"
+    );
+
+    // The cookie alone (no query) must drive the same rendering.
+    let resp = get_full(
+        &app,
+        "/h/host/30min",
+        &[("cookie", "bookie_tz=America/New_York".to_string())],
+    )
+    .await;
+    let bytes = axum::body::to_bytes(resp.into_body(), 32 * 1024 * 1024)
+        .await
+        .unwrap();
+    let body = String::from_utf8_lossy(&bytes).to_string();
+    assert!(
+        body.contains("Showing times in America/New_York"),
+        "bookie_tz cookie drives the zone"
+    );
+
+    // Book the 09:00 Paris slot.
+    let (status, _, location) = post_form(
+        &app,
+        "/h/host/30min/book",
+        "slot=2026-12-07T09%3A00%3A00&name=NY+Visitor&email=ny%40example.com&notes=",
+    )
+    .await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::SEE_OTHER,
+        "cross-zone booking accepted"
+    );
+    assert!(location.is_some());
+
+    let (local_start, zone_id, utc_start): (String, String, String) =
+        sqlx::query_as("SELECT local_start, zone_id, utc_start FROM bookings")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        local_start, "2026-12-07T09:00:00",
+        "host wall-clock promise stored unchanged (TIME-01)"
+    );
+    assert_eq!(zone_id, "Europe/Paris", "zone_id is the host zone");
+    assert_eq!(
+        utc_start, "2026-12-07T08:00:00",
+        "utc_start derived from local_start + zone_id via tz.rs"
+    );
+}
+
+/// TIME-03 / D-08: the 14-day day strip starts at TODAY IN THE VISITOR ZONE.
+/// Clock near UTC midnight: Paris is already Mon 7 Dec 05:30 while New York
+/// is still Sun 6 Dec 23:30 — the strips must differ accordingly.
+#[tokio::test]
+async fn visitor_day_boundaries() {
+    fn late_clock() -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc.with_ymd_and_hms(2026, 12, 7, 4, 30, 0).unwrap()
+    }
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let app = bookie::http::build_router(AppState {
+        store: Arc::new(store),
+        cfg: Arc::new(cfg),
+        calendar: Arc::new(NoopProvider),
+        clock: late_clock,
+    });
+
+    // Visitor in New York: today there is Sun 6 Dec — it must be day 0.
+    let (status, body) = get(&app, "/h/host/30min?tz=America%2FNew_York").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        body.contains("Sun 6 Dec"),
+        "day strip must start at today-in-New-York"
+    );
+
+    // Host-zone default: today in Paris is Mon 7 Dec — Sun 6 Dec is past.
+    let (status, body) = get(&app, "/h/host/30min").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        body.contains("Mon 7 Dec"),
+        "host window starts today-in-Paris"
+    );
+    assert!(
+        !body.contains("Sun 6 Dec"),
+        "host-zone window must not include the visitor-zone yesterday"
+    );
+}
+
+/// D-04 / PATTERNS: `?tz=` sets the bookie_tz cookie — Max-Age one year,
+/// SameSite=Lax, deliberately NOT HttpOnly (the inline Intl script in 01-03
+/// must be able to set it).
+#[tokio::test]
+async fn tz_cookie_set_on_query() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store, cfg);
+
+    let resp = get_full(&app, "/h/host/30min?tz=Asia%2FKolkata", &[]).await;
+    let cookies: Vec<String> = resp
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect();
+    let cookie = cookies
+        .iter()
+        .find(|c| c.starts_with("bookie_tz=Asia/Kolkata"))
+        .unwrap_or_else(|| panic!("bookie_tz cookie missing from {cookies:?}"));
+    assert!(
+        cookie.contains("Max-Age=31536000"),
+        "one-year Max-Age: {cookie}"
+    );
+    assert!(cookie.contains("SameSite=Lax"), "SameSite=Lax: {cookie}");
+    assert!(
+        !cookie.contains("HttpOnly"),
+        "tz cookie is deliberately NOT HttpOnly (D-04): {cookie}"
+    );
+
+    // Unknown zones must NOT poison the cookie — falls back to host zone.
+    let resp = get_full(&app, "/h/host/30min?tz=Mars%2FOlympus_Mons", &[]).await;
+    let cookies: Vec<String> = resp
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .collect();
+    assert!(
+        !cookies.iter().any(|c| c.contains("Mars")),
+        "invalid tz must not be stored: {cookies:?}"
+    );
 }
