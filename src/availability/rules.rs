@@ -18,9 +18,6 @@ pub use crate::config::{DateOverride, OverrideKind};
 /// day; `Custom` replaces that day's weekly hours (engine's `windows_for_day`
 /// is the application point — this helper exists for callers that need to
 /// inspect the override, e.g. admin surfaces).
-pub fn override_for<'a>(
-    overrides: &'a [DateOverride],
-    day: chrono::NaiveDate,
-) -> Option<&'a DateOverride> {
+pub fn override_for(overrides: &[DateOverride], day: chrono::NaiveDate) -> Option<&DateOverride> {
     overrides.iter().find(|o| o.date == day)
 }
