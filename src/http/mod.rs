@@ -15,6 +15,7 @@ use crate::calendar::CalendarProvider;
 use crate::config::RuntimeConfig;
 use crate::db::Store;
 
+pub mod assets;
 pub mod public;
 pub mod templates;
 
@@ -28,11 +29,25 @@ pub struct AppState {
     pub clock: fn() -> DateTime<Utc>,
 }
 
-/// Assemble the public router (slot page, book POST, confirmation, .ics)
-/// plus the 404 fallback.
+/// Assemble the public router (slot page, book POST, confirmation, .ics,
+/// htmx fragments, embedded assets) plus the 404 fallback. Everything
+/// public lives in this single Router — 01-04 wraps it with the per-IP
+/// limiter, so no route may escape it (TM-P1-02).
 pub fn build_router(state: AppState) -> Router {
     Router::new()
+        // Embedded assets: two FIXED routes, exact-key lookup only
+        // (TM-P1-04 — no path-parameter route under /static).
+        .route("/static/css/app.css", get(assets::app_css))
+        .route("/static/js/htmx.min.js", get(assets::htmx_js))
         .route("/h/{host_slug}/{event_slug}", get(public::slot_page))
+        .route(
+            "/h/{host_slug}/{event_slug}/slots",
+            get(public::slots_fragment),
+        )
+        .route(
+            "/h/{host_slug}/{event_slug}/form",
+            get(public::form_fragment),
+        )
         .route("/h/{host_slug}/{event_slug}/book", post(public::book))
         .route(
             "/h/{host_slug}/{event_slug}/book/{booking_id}",

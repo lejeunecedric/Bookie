@@ -15,12 +15,7 @@ fn manifest_dir() -> &'static str {
 }
 
 /// POST a form with extra headers (HX-Request simulation).
-async fn post_form_hx(
-    app: &axum::Router,
-    uri: &str,
-    form: &str,
-    hx: bool,
-) -> (StatusCode, String) {
+async fn post_form_hx(app: &axum::Router, uri: &str, form: &str, hx: bool) -> (StatusCode, String) {
     let mut builder = Request::builder()
         .method("POST")
         .uri(uri)
@@ -134,7 +129,7 @@ async fn slot_page_day_strip_contract() {
     assert_eq!(status, StatusCode::OK);
 
     // 14 day chips (fixed clock Mon 2026-12-07 → 14 days).
-    let chips = body.matches("class=\"day").count();
+    let chips = body.matches("class=\"day ").count() + body.matches("class=\"day\"").count();
     assert_eq!(chips, 14, "exactly 14 day chips; body:\n{body}");
 
     // Zero-slot days (Sat 12 / Sun 13 Dec) are aria-disabled + not focusable.
@@ -255,14 +250,20 @@ async fn base_page_contract() {
         body.contains("--accent:") && body.contains("--accent-contrast:"),
         "inline accent :root block"
     );
-    assert!(body.contains("--accent-soft:"), "accent-soft 12% alpha token");
+    assert!(
+        body.contains("--accent-soft:"),
+        "accent-soft 12% alpha token"
+    );
     // Copy table footer.
     assert!(
         body.contains("Booked with Bookie · self-hosted"),
         "footer copy"
     );
     // Copy table header/meta.
-    assert!(body.contains("Book time with Test Host"), "page header copy");
+    assert!(
+        body.contains("Book time with Test Host"),
+        "page header copy"
+    );
     assert!(
         body.contains("30 min · with Test Host"),
         "event meta line copy"
@@ -288,10 +289,7 @@ async fn slots_fragment_returns_for_day_and_tz() {
     let (status, body) = get(&app, "/h/host/30min/slots?day=2026-12-08").await;
     assert_eq!(status, StatusCode::OK, "slots fragment for ?day=");
     assert!(body.contains("Morning"), "fragment carries group headings");
-    assert!(
-        !body.contains("<html"),
-        "fragment only — no full page"
-    );
+    assert!(!body.contains("<html"), "fragment only — no full page");
 
     // ?tz= switch: 09:00 Paris renders as 13:30 Kolkata.
     let (status, body) = get(&app, "/h/host/30min/slots?tz=Asia%2FKolkata").await;
@@ -308,11 +306,7 @@ async fn form_fragment_renders_with_selection_echo() {
     let store = memory_store_seeded(&cfg).await;
     let app = router_for(store, cfg);
 
-    let (status, body) = get(
-        &app,
-        "/h/host/30min/form?slot=2026-12-07T09%3A00%3A00",
-    )
-    .await;
+    let (status, body) = get(&app, "/h/host/30min/form?slot=2026-12-07T09%3A00%3A00").await;
     assert_eq!(status, StatusCode::OK, "form fragment");
 
     // Copy table: selection echo "Booked: {Tue 24 Nov, 14:00–14:30} ({zone})".
@@ -372,8 +366,9 @@ async fn hx_invalid_submit_returns_form_partial_with_errors() {
         "name error copy; body:\n{body}"
     );
     assert!(
-        body.contains("That doesn't look like an email address."),
-        "email error copy"
+        // askama escapes the apostrophe in the Copy-table string.
+        body.contains("That doesn&#39;t look like an email address."),
+        "email error copy; body:\n{body}"
     );
     assert!(
         body.contains("aria-describedby="),
@@ -432,5 +427,8 @@ fn templates_never_use_safe_filters() {
         );
         checked += 1;
     }
-    assert!(checked >= 6, "expected the full template set, got {checked}");
+    assert!(
+        checked >= 6,
+        "expected the full template set, got {checked}"
+    );
 }

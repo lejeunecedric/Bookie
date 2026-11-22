@@ -1,0 +1,205 @@
+/* Bookie — embedded stylesheet (UI-SPEC 01-UI-SPEC.md, D-06).
+   Section order: :root tokens → reset → layout primitives → components →
+   states → dark overrides. Hand-written, no build step, < 12 KB.
+   The server emits a small inline :root block overriding --accent,
+   --accent-contrast and --accent-soft from [server] accent_color (D-06). */
+
+:root {
+  /* color (light base values — dark block below overrides) */
+  --bg: #fafafa; --surface: #ffffff; --surface-2: #f0f1f4;
+  --text: #16181d; --text-muted: #5b6169;
+  --accent: #2563eb; --accent-contrast: #ffffff; --danger: #dc2626;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+
+  /* spacing (multiples of 4) */
+  --sp-xs: 4px;  --sp-sm: 8px;  --sp-md: 16px; --sp-lg: 24px;
+  --sp-xl: 32px; --sp-2xl: 48px; --sp-3xl: 64px;
+
+  /* type */
+  --fs-body: 16px; --fs-label: 14px; --fs-heading: 20px;
+  --fs-display: 28px; --fs-small: 13px; --fs-slot: 15px;
+
+  /* radii */
+  --r-sm: 6px;    /* inputs, day chips */
+  --r-md: 8px;    /* slot buttons, buttons */
+  --r-lg: 12px;   /* cards */
+  --r-pill: 999px;/* unused in Phase 1 */
+
+  /* shadows (whisper-quiet flat design) */
+  --sh-card: 0 1px 2px rgba(16, 18, 22, 0.06), 0 1px 4px rgba(16, 18, 22, 0.04);
+  --sh-pop:  0 4px 12px rgba(16, 18, 22, 0.10); /* htmx panels, tz popover */
+
+  /* focus ring — applied via box-shadow on :focus-visible to ALL interactive elements */
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+
+  /* borders */
+  --border: 1px solid #e4e6ea;
+
+  /* system font stack (D-06, no webfonts) */
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+}
+
+/* reset (~15 lines) */
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 400 var(--fs-body)/1.5 var(--font);
+}
+h1, h2, h3, p, dl, dd, figure { margin: 0; }
+button { font: inherit; color: inherit; }
+input, textarea, select { font: inherit; color: inherit; }
+img, svg { display: block; max-width: 100%; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--r-sm); }
+
+/* layout primitives */
+.container { max-width: 640px; margin: 0 auto; padding: var(--sp-lg) var(--sp-md); }
+.card {
+  background: var(--surface); border: var(--border); border-radius: var(--r-lg);
+  padding: var(--sp-md); box-shadow: var(--sh-card);
+}
+.stack-xs > * + * { margin-top: var(--sp-xs); }
+.stack-sm > * + * { margin-top: var(--sp-sm); }
+.stack-md > * + * { margin-top: var(--sp-md); }
+.stack-lg > * + * { margin-top: var(--sp-lg); }
+.stack-xl > * + * { margin-top: var(--sp-xl); }
+.muted { color: var(--text-muted); }
+.meta { color: var(--text-muted); font-size: var(--fs-small); }
+.small { font-size: var(--fs-small); }
+footer {
+  text-align: center; color: var(--text-muted);
+  font-size: var(--fs-small); padding: var(--sp-lg);
+}
+
+/* components — page header */
+.page-header { color: var(--text-muted); font-size: var(--fs-small); }
+.event-title { font-size: var(--fs-display); font-weight: 700; line-height: 1.2; }
+.section-gap { margin-top: var(--sp-2xl); }
+
+/* tz line + popover (D-04) */
+.tz-line { font-size: var(--fs-small); position: relative; }
+.tz-pop {
+  position: absolute; z-index: 10; margin-top: var(--sp-xs);
+  background: var(--surface); border: var(--border); border-radius: var(--r-sm);
+  box-shadow: var(--sh-pop); padding: var(--sp-sm);
+}
+.tz-pop select { min-width: 220px; }
+
+/* day strip: horizontal scroll, 12px gutter (UI-SPEC spacing exception) */
+.day-strip {
+  display: flex; gap: 12px; overflow-x: auto;
+  padding: var(--sp-xs) 12px var(--sp-sm);
+  background: var(--surface); border: var(--border); border-radius: var(--r-lg);
+  margin-top: var(--sp-md);
+}
+.day {
+  flex: 0 0 auto; padding: var(--sp-sm) var(--sp-md);
+  background: var(--surface); color: var(--text);
+  border: var(--border); border-radius: var(--r-sm);
+  font-size: var(--fs-label); font-weight: 600; white-space: nowrap;
+}
+.day:hover { background: var(--surface-2); text-decoration: none; }
+.day.is-selected {
+  background: var(--accent); color: var(--accent-contrast);
+  border-color: var(--accent);
+}
+.day.is-selected:hover { background: var(--accent); }
+.day.is-disabled {
+  color: var(--text-muted); border-color: transparent; background: transparent;
+  opacity: 0.45; cursor: not-allowed;
+}
+
+/* slot groups + grid */
+.group {
+  font-size: var(--fs-small); font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.06em; color: var(--text-muted);
+  margin: var(--sp-lg) 0 var(--sp-sm);
+}
+.group:focus-visible { box-shadow: var(--focus-ring); }
+.slots {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: var(--sp-sm);
+}
+.slot {
+  background: var(--surface); border: var(--border); border-radius: var(--r-md);
+  padding: var(--sp-sm); font-size: var(--fs-slot); font-weight: 600;
+  text-align: center; cursor: pointer; line-height: 1.2;
+}
+.slot:hover { border-color: var(--accent); color: var(--accent); }
+.slot.is-selected {
+  background: var(--accent); color: var(--accent-contrast);
+  border-color: var(--accent); box-shadow: var(--sh-pop);
+}
+
+/* booking form */
+.field {
+  display: block; font-size: var(--fs-label); font-weight: 600;
+  margin: var(--sp-md) 0 var(--sp-xs);
+}
+input[type="text"], input[type="email"], textarea, select {
+  display: block; width: 100%; padding: var(--sp-sm);
+  background: var(--surface); border: var(--border); border-radius: var(--r-sm);
+}
+input:hover, textarea:hover { border-color: var(--text-muted); }
+input:focus-visible, textarea:focus-visible, select:focus-visible {
+  border-color: var(--accent);
+}
+input:disabled, textarea:disabled { background: var(--surface-2); opacity: 0.6; }
+input.is-invalid, textarea.is-invalid { border-color: var(--danger); }
+.error { color: var(--danger); font-size: var(--fs-small); }
+.helper { color: var(--text-muted); font-size: var(--fs-small); }
+.echo { font-size: var(--fs-small); color: var(--text-muted); }
+
+/* buttons */
+.btn {
+  display: inline-block; margin-top: var(--sp-md);
+  padding: var(--sp-sm) var(--sp-lg);
+  background: var(--accent); color: var(--accent-contrast);
+  border: none; border-radius: var(--r-md);
+  font-size: var(--fs-body); font-weight: 600; cursor: pointer;
+  box-shadow: var(--sh-card);
+}
+.btn:hover { filter: brightness(0.92); text-decoration: none; color: var(--accent-contrast); }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn-soft { background: var(--accent-soft); color: var(--accent); }
+
+/* confirmation page */
+.confirm-heading {
+  font-size: var(--fs-display); font-weight: 700; line-height: 1.2;
+  display: flex; align-items: center; gap: var(--sp-sm);
+}
+.confirm-heading svg { color: var(--accent); flex: 0 0 auto; }
+dl.detail { display: grid; grid-template-columns: 88px 1fr; gap: var(--sp-sm); }
+dl.detail dt { font-size: var(--fs-label); font-weight: 600; line-height: 1.4; }
+dl.detail dd { margin: 0; font-size: var(--fs-body); }
+
+/* states */
+.is-loading { opacity: 0.55; cursor: progress; transition: opacity 120ms; }
+/* htmx in-flight affordance: the requesting chip/button dims (UI-SPEC 120ms). */
+.day.htmx-request, .slot.htmx-request { opacity: 0.55; cursor: progress; transition: opacity 120ms; }
+#slots-panel.htmx-request, #booking-panel.htmx-request {
+  opacity: 0.55; cursor: progress; transition: opacity 120ms;
+}
+:disabled { opacity: 0.45; }
+[hidden] { display: none !important; }
+
+/* desktop: card gains --sp-lg padding (single column stays, UI-SPEC Page 1) */
+@media (min-width: 768px) {
+  .card { padding: var(--sp-lg); }
+}
+
+/* dark theme token overrides (D-06) */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101216; --surface: #1a1e24; --surface-2: #22272e;
+    --text: #e6e8ec; --text-muted: #9aa1ac;
+    --border: 1px solid #2a2f38;
+    --accent: #60a5fa; --accent-contrast: #0b0d10;
+    --accent-soft: rgba(96, 165, 250, 0.12);
+    --sh-card: none; --sh-pop: none;
+    --danger: #f87171;
+  }
+}

@@ -6,7 +6,7 @@ use askama::Template;
 use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::{
-    HeaderMap, HeaderValue, StatusCode,
+    HeaderMap, HeaderName, HeaderValue, StatusCode,
     header::{CONTENT_TYPE, SET_COOKIE},
 };
 use axum::response::{IntoResponse, Redirect, Response};
@@ -14,10 +14,10 @@ use chrono::{Duration, NaiveDate, NaiveDateTime};
 use chrono_tz::Tz;
 use serde::Deserialize;
 use std::collections::HashMap;
-use validator::Validate;
+use validator::{Validate, ValidateEmail};
 
 use crate::availability::engine::{OpenSlot, SlotSpec, compute_slots, group_by_day_part};
-use crate::availability::tz::{day_boundaries_in_zone, visitor_zone_or_default};
+use crate::availability::tz::{day_boundaries_in_zone, local_to_utc, visitor_zone_or_default};
 use crate::booking::error::BookingError;
 use crate::booking::service::{self, NewBooking};
 use crate::calendar::Interval;
@@ -27,7 +27,7 @@ use crate::db::models::{self, BookingRow, DATETIME_FMT, EventTypeRow};
 use crate::ics::build_ics;
 
 use super::AppState;
-use super::templates::HtmlTemplate;
+use super::templates::{HtmlTemplate, accent_css};
 
 // UI-SPEC copy strings (verbatim, Copywriting Contract).
 pub const SLOT_TAKEN_COPY: &str =
@@ -57,7 +57,7 @@ fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     })
 }
 
-/// Booking form (BOOK-02: name/email/notes; attendees arrive with 01-03).
+/// Booking form (BOOK-02: name/email/notes + additional attendees).
 #[derive(Debug, Deserialize, Validate)]
 pub struct BookForm {
     pub slot: String,
@@ -67,6 +67,131 @@ pub struct BookForm {
     pub email: String,
     #[serde(default)]
     pub notes: String,
+    /// Comma-separated additional attendee emails (parsed + validated
+    /// separately, stored as a JSON array on the booking row).
+    #[serde(default)]
+    pub attendees: String,
+}
+
+/// One option in the tz selector (curated ~40 zones + current/detected).
+#[derive(Debug, Clone)]
+pub struct TzOption {
+    pub name: String,
+    pub selected: bool,
+}
+
+/// Booking form state for the booking_panel partial: submit values echoed
+/// back on re-render, per-field Copy-table errors, selection echo.
+#[derive(Debug, Clone)]
+pub struct FormState {
+    pub slot: String,
+    /// "Mon 7 Dec, 09:00–09:30 (Europe/Paris)" — rendered after "Booked: ".
+    pub echo: Option<String>,
+    pub name: String,
+    pub email: String,
+    pub notes: String,
+    pub attendees: String,
+    pub name_err: Option<String>,
+    pub email_err: Option<String>,
+    pub attendees_err: Option<String>,
+    /// Panel-level error (409 race, generic submit failure).
+    pub form_error: Option<String>,
+}
+
+/// Slots panel fragment view (hx-get day/tz switches). Fields must stay a
+/// subset of `SlotPageView` — slot.html includes the same partial template.
+#[derive(Template)]
+#[template(path = "slots_panel.html")]
+pub struct SlotsPanelView {
+    pub host_slug: String,
+    pub event_slug: String,
+    pub panel: Option<DayPanelView>,
+    pub empty_day_label: String,
+    pub any_slots: bool,
+}
+
+/// Booking form fragment view (slot select + error re-renders).
+#[derive(Template)]
+#[template(path = "booking_panel.html")]
+pub struct BookingPanelView {
+    pub host_slug: String,
+    pub event_slug: String,
+    pub form: Option<FormState>,
+}
+
+/// Curated common IANA zones for the native select popover (UI-SPEC D-04
+/// "curated ~40 common zones"; the visitor's detected/current zone is
+/// appended by the server or the inline script when missing).
+pub const COMMON_ZONES: &[&str] = &[
+    "UTC",
+    "Africa/Cairo",
+    "Africa/Johannesburg",
+    "Africa/Lagos",
+    "Africa/Nairobi",
+    "America/Argentina/Buenos_Aires",
+    "America/Bogota",
+    "America/Chicago",
+    "America/Denver",
+    "America/Lima",
+    "America/Los_Angeles",
+    "America/Mexico_City",
+    "America/New_York",
+    "America/Sao_Paulo",
+    "America/Toronto",
+    "America/Vancouver",
+    "Asia/Bangkok",
+    "Asia/Dhaka",
+    "Asia/Dubai",
+    "Asia/Hong_Kong",
+    "Asia/Jakarta",
+    "Asia/Karachi",
+    "Asia/Kolkata",
+    "Asia/Manila",
+    "Asia/Seoul",
+    "Asia/Shanghai",
+    "Asia/Singapore",
+    "Asia/Tokyo",
+    "Atlantic/Reykjavik",
+    "Australia/Melbourne",
+    "Australia/Perth",
+    "Australia/Sydney",
+    "Europe/Athens",
+    "Europe/Berlin",
+    "Europe/Brussels",
+    "Europe/Copenhagen",
+    "Europe/Dublin",
+    "Europe/Helsinki",
+    "Europe/Istanbul",
+    "Europe/Kyiv",
+    "Europe/Lisbon",
+    "Europe/London",
+    "Europe/Madrid",
+    "Europe/Moscow",
+    "Europe/Oslo",
+    "Europe/Paris",
+    "Europe/Prague",
+    "Europe/Rome",
+    "Europe/Stockholm",
+    "Europe/Vienna",
+    "Europe/Warsaw",
+    "Europe/Zurich",
+    "Pacific/Auckland",
+];
+
+fn tz_options(visitor: Tz, host: Tz) -> Vec<TzOption> {
+    let mut names: Vec<&str> = COMMON_ZONES.to_vec();
+    for extra in [visitor.name(), host.name()] {
+        if !names.contains(&extra) {
+            names.push(extra);
+        }
+    }
+    names
+        .iter()
+        .map(|n| TzOption {
+            name: (*n).to_string(),
+            selected: *n == visitor.name(),
+        })
+        .collect()
 }
 
 #[derive(Template)]
@@ -80,6 +205,10 @@ pub struct SlotPageView {
     pub host_name: String,
     /// The VISITOR's active zone (D-08); host zone is the fallback.
     pub zone_label: String,
+    /// Host zone IANA name — the inline Intl snippet compares against it.
+    pub host_zone: String,
+    /// Options for the native tz select popover (D-04).
+    pub tz_options: Vec<TzOption>,
     /// The 14-day day strip (visitor-zone calendar days, D-08).
     pub days: Vec<DayView>,
     /// Slots of the selected day, grouped Morning/Afternoon/Evening.
@@ -89,6 +218,11 @@ pub struct SlotPageView {
     pub empty_day_label: String,
     pub any_slots: bool,
     pub error: Option<String>,
+    /// Booking form state (`None` until a slot is selected — the form is
+    /// revealed by the htmx swap into #booking-panel).
+    pub form: Option<FormState>,
+    /// D-06 inline accent :root block (computed in Rust at render time).
+    pub accent_css: String,
 }
 
 /// One day chip in the strip: plain anchor until 01-03's htmx enhancement.
@@ -134,15 +268,35 @@ pub struct ConfirmationView {
     pub ics_url: String,
     pub back_url: String,
     pub email: String,
+    pub accent_css: String,
 }
 
 #[derive(Template)]
 #[template(path = "error_404.html")]
-pub struct NotFoundView {}
+pub struct NotFoundView {
+    pub accent_css: String,
+}
 
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
+
+/// Build the D-04 tz cookie header value (validated zone only).
+/// Deliberately NOT HttpOnly — the inline `Intl` snippet must be able to
+/// set it from JS, unlike MoriNet's HttpOnly session cookie
+/// (server.rs:472). Same construction minus HttpOnly.
+fn tz_cookie_value(visitor: Tz) -> String {
+    format!(
+        "{TZ_COOKIE}={}; Max-Age=31536000; Path=/; SameSite=Lax",
+        visitor.name()
+    )
+}
+
+fn push_tz_cookie(resp: &mut Response, visitor: Tz) {
+    if let Ok(v) = HeaderValue::from_str(&tz_cookie_value(visitor)) {
+        resp.headers_mut().append(SET_COOKIE, v);
+    }
+}
 
 /// GET /h/{host_slug}/{event_slug} — server-rendered slot page.
 /// Visitor zone resolution (D-04): `?tz=` query wins over the `bookie_tz`
@@ -155,7 +309,7 @@ pub async fn slot_page(
     headers: HeaderMap,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
-        return not_found_response();
+        return not_found_view(&state);
     };
     let tz_query = params.get("tz").map(String::as_str);
     let visitor = visitor_zone_or_default(
@@ -170,18 +324,7 @@ pub async fn slot_page(
         Ok(view) => {
             let mut resp = HtmlTemplate(view).into_response();
             if tz_query.is_some() {
-                // D-04 / PATTERNS: the tz cookie is DELIBERATELY NOT HttpOnly
-                // — the inline `Intl` snippet (01-03) must be able to set it
-                // from JS, unlike MoriNet's HttpOnly session cookie
-                // (server.rs:472). Same construction minus HttpOnly.
-                // Only the VALIDATED zone is ever stored.
-                let value = format!(
-                    "{TZ_COOKIE}={}; Max-Age=31536000; Path=/; SameSite=Lax",
-                    visitor.name()
-                );
-                if let Ok(v) = HeaderValue::from_str(&value) {
-                    resp.headers_mut().append(SET_COOKIE, v);
-                }
+                push_tz_cookie(&mut resp, visitor);
             }
             resp
         }
@@ -192,9 +335,196 @@ pub async fn slot_page(
     }
 }
 
+/// GET …/slots — slots panel fragment for htmx day/tz switches
+/// (`hx-get hx-target="#slots-panel"`). HX-Request is optional, not
+/// required: the same fragment serves any fragment caller. Lives inside
+/// the same public Router group so 01-04's limiter covers it (TM-P1-02).
+pub async fn slots_fragment(
+    State(state): State<AppState>,
+    Path((host_slug, event_slug)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
+        return not_found_view(&state);
+    };
+    let tz_query = params.get("tz").map(String::as_str);
+    let visitor = visitor_zone_or_default(
+        tz_query.or_else(|| cookie_value(&headers, TZ_COOKIE)),
+        state.cfg.host.timezone,
+    );
+    let selected = params
+        .get("day")
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    match render_slot(&state, &et, None, visitor, selected).await {
+        Ok(view) => {
+            let frag = SlotsPanelView {
+                host_slug: view.host_slug,
+                event_slug: view.event_slug,
+                panel: view.panel,
+                empty_day_label: view.empty_day_label,
+                any_slots: view.any_slots,
+            };
+            let mut resp = HtmlTemplate(frag).into_response();
+            if tz_query.is_some() {
+                push_tz_cookie(&mut resp, visitor);
+            }
+            resp
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "slots fragment query failed");
+            server_error_response()
+        }
+    }
+}
+
+/// GET …/form?slot=YYYY-MM-DDTHH:MM:SS — booking form fragment revealed
+/// on slot select (UI-SPEC "Slot selection → form reveal"). The slot is
+/// host wall-clock (submit contract); the echo renders in visitor zone.
+pub async fn form_fragment(
+    State(state): State<AppState>,
+    Path((host_slug, event_slug)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
+        return not_found_view(&state);
+    };
+    let visitor = visitor_zone_or_default(
+        params
+            .get("tz")
+            .map(String::as_str)
+            .or_else(|| cookie_value(&headers, TZ_COOKIE)),
+        state.cfg.host.timezone,
+    );
+    // Strict parse only — an off-contract slot value is a 404, never SQL.
+    let Some(raw) = params.get("slot") else {
+        return not_found_view(&state);
+    };
+    let Ok(local_start) = NaiveDateTime::parse_from_str(raw, DATETIME_FMT) else {
+        return not_found_view(&state);
+    };
+    let echo = selection_echo(&et, local_start, state.cfg.host.timezone, visitor);
+    let view = BookingPanelView {
+        host_slug: state.cfg.host.slug.clone(),
+        event_slug: et.slug.clone(),
+        form: Some(FormState {
+            slot: raw.clone(),
+            echo: Some(echo),
+            name: String::new(),
+            email: String::new(),
+            notes: String::new(),
+            attendees: String::new(),
+            name_err: None,
+            email_err: None,
+            attendees_err: None,
+            form_error: None,
+        }),
+    };
+    HtmlTemplate(view).into_response()
+}
+
+/// "Mon 7 Dec, 09:00–09:30 (Europe/Paris)" — Copy-table selection echo.
+/// The submitted slot value is HOST wall-clock (submit contract); the echo
+/// displays it in the visitor zone (D-08) and labels that zone.
+fn selection_echo(et: &EventTypeRow, local_start: NaiveDateTime, host: Tz, visitor: Tz) -> String {
+    let mins = Duration::minutes(et.duration_min);
+    // Gap fallback (shouldn't happen — the grid excludes gap slots): show
+    // the raw wall clock rather than nothing.
+    let (s, e) = match local_to_utc(local_start, &host) {
+        Some(utc) => (
+            utc.with_timezone(&visitor),
+            (utc + mins).with_timezone(&visitor),
+        ),
+        None => (
+            local_start.and_utc().with_timezone(&visitor),
+            (local_start + mins).and_utc().with_timezone(&visitor),
+        ),
+    };
+    format!(
+        "{}, {}–{} ({})",
+        s.format("%a %-d %b"),
+        s.format("%H:%M"),
+        e.format("%H:%M"),
+        visitor.name()
+    )
+}
+
+/// True when the request carries htmx's `HX-Request: true` marker.
+fn is_htmx(headers: &HeaderMap) -> bool {
+    headers
+        .get("hx-request")
+        .is_some_and(|v| v.to_str().is_ok_and(|s| s.eq_ignore_ascii_case("true")))
+}
+
+/// Parse the comma-separated additional-attendees field into validated
+/// emails. `Err(())` when any entry is not an email (Copy-table email error
+/// is shown on the attendees field). Empty entries are ignored.
+fn parse_attendees(raw: &str) -> Result<Vec<String>, ()> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if !p.validate_email() {
+            return Err(());
+        }
+        out.push(p.to_string());
+    }
+    Ok(out)
+}
+
+/// Per-field Copy-table error messages from validator (name, email).
+fn field_errors(form: &BookForm) -> (Option<String>, Option<String>) {
+    let Err(errs) = form.validate() else {
+        return (None, None);
+    };
+    let msg = |field: &str| match errs.errors().get(field) {
+        Some(validator::ValidationErrorsKind::Field(kinds)) => kinds
+            .first()
+            .and_then(|e| e.message.clone())
+            .map(|m| m.to_string()),
+        _ => None,
+    };
+    (msg("name"), msg("email"))
+}
+
+/// Render the booking panel partial with the submitted values echoed back.
+fn panel_html(
+    state: &AppState,
+    event_slug: &str,
+    form: &BookForm,
+    errors: (Option<String>, Option<String>, Option<String>),
+    form_error: Option<String>,
+    echo: Option<String>,
+) -> String {
+    let view = BookingPanelView {
+        host_slug: state.cfg.host.slug.clone(),
+        event_slug: event_slug.to_string(),
+        form: Some(FormState {
+            slot: form.slot.clone(),
+            echo,
+            name: form.name.clone(),
+            email: form.email.clone(),
+            notes: form.notes.clone(),
+            attendees: form.attendees.clone(),
+            name_err: errors.0,
+            email_err: errors.1,
+            attendees_err: errors.2,
+            form_error,
+        }),
+    };
+    view.render().unwrap_or_default()
+}
+
 /// POST /h/{host_slug}/{event_slug}/book — claim + PRG redirect to the
-/// confirmation page; SlotTaken re-renders the slot page with the inline
-/// 409 copy (UI-SPEC), validation errors re-render with inline field copy.
+/// confirmation page. Plain (no-JS) POSTs keep full-page semantics: SlotTaken
+/// re-renders the slot page with the inline 409 copy, validation errors
+/// re-render with inline field copy. htmx POSTs get partials: HX-Redirect on
+/// success, the form partial with per-field errors on 422, and on 409 the
+/// form swaps to the danger copy while the slot grid re-renders without the
+/// taken slot via out-of-band swap (UI-SPEC race contract, TM-P1-01).
 pub async fn book(
     State(state): State<AppState>,
     Path((host_slug, event_slug)): Path<(String, String)>,
@@ -202,24 +532,43 @@ pub async fn book(
     Form(form): Form<BookForm>,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
-        return not_found_response();
+        return not_found_view(&state);
     };
+    let is_hx = is_htmx(&headers);
     // Re-renders keep the visitor's zone (cookie only — a POST carries no
     // ?tz= query; the form action is zone-agnostic by design).
     let visitor =
         visitor_zone_or_default(cookie_value(&headers, TZ_COOKIE), state.cfg.host.timezone);
+    let echo = NaiveDateTime::parse_from_str(&form.slot, DATETIME_FMT)
+        .ok()
+        .map(|ls| selection_echo(&et, ls, state.cfg.host.timezone, visitor));
+
     // Server-side validation (no JS validation in Phase 1).
-    if let Err(errs) = form.validate() {
-        let msg = errs
-            .errors()
-            .values()
-            .find_map(|kind| match kind {
-                validator::ValidationErrorsKind::Field(field_errs) => {
-                    field_errs.first().and_then(|e| e.message.clone())
-                }
-                _ => None,
-            })
-            .map(|m| m.to_string())
+    let (name_err, email_err) = field_errors(&form);
+    let attendees_err = match parse_attendees(&form.attendees) {
+        Ok(_) => None,
+        Err(()) => Some("That doesn't look like an email address.".to_string()),
+    };
+    if name_err.is_some() || email_err.is_some() || attendees_err.is_some() {
+        if is_hx {
+            let html = panel_html(
+                &state,
+                &event_slug,
+                &form,
+                (name_err, email_err, attendees_err),
+                None,
+                echo,
+            );
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                [(CONTENT_TYPE, "text/html; charset=utf-8")],
+                html,
+            )
+                .into_response();
+        }
+        let msg = name_err
+            .or(email_err)
+            .or(attendees_err)
             .unwrap_or_else(|| GENERIC_SUBMIT_COPY.to_string());
         return with_status(
             render_slot(&state, &et, Some(msg), visitor, None).await,
@@ -227,6 +576,22 @@ pub async fn book(
         );
     }
     let Ok(local_start) = NaiveDateTime::parse_from_str(&form.slot, DATETIME_FMT) else {
+        if is_hx {
+            let html = panel_html(
+                &state,
+                &event_slug,
+                &form,
+                (None, None, None),
+                Some(GENERIC_SUBMIT_COPY.to_string()),
+                None,
+            );
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                [(CONTENT_TYPE, "text/html; charset=utf-8")],
+                html,
+            )
+                .into_response();
+        }
         return with_status(
             render_slot(
                 &state,
@@ -243,41 +608,129 @@ pub async fn book(
     let req = NewBooking {
         event_type: &et,
         local_start,
-        attendee_name: form.name,
-        attendee_email: form.email,
-        notes: form.notes,
+        attendee_name: form.name.clone(),
+        attendee_email: form.email.clone(),
+        notes: form.notes.clone(),
     };
+    let redirect = format!("/h/{}/{}/book/{}", state.cfg.host.slug, event_slug, "{id}");
     match service::book(state.store.pool(), req, &state.cfg.host.timezone, now).await {
-        Ok(row) => Redirect::to(&format!(
-            "/h/{}/{}/book/{}",
-            state.cfg.host.slug, event_slug, row.id
-        ))
-        .into_response(),
-        Err(BookingError::SlotTaken) => with_status(
-            render_slot(
-                &state,
-                &et,
-                Some(SLOT_TAKEN_COPY.to_string()),
-                visitor,
-                None,
+        Ok(row) => {
+            let location = redirect.replace("{id}", &row.id.to_string());
+            if is_hx {
+                // htmx navigates on HX-Redirect; 204 keeps noSwap semantics.
+                return (
+                    StatusCode::NO_CONTENT,
+                    [(HeaderName::from_static("hx-redirect"), location)],
+                )
+                    .into_response();
+            }
+            Redirect::to(&location).into_response()
+        }
+        Err(BookingError::SlotTaken) => {
+            if is_hx {
+                // Race contract: form area swaps to the danger copy and the
+                // slot grid re-renders without the taken slot (OOB swap).
+                let panel = panel_html(
+                    &state,
+                    &event_slug,
+                    &form,
+                    (None, None, None),
+                    Some(SLOT_TAKEN_COPY.to_string()),
+                    echo,
+                );
+                let oob = match render_slot(&state, &et, None, visitor, Some(local_start.date()))
+                    .await
+                {
+                    Ok(view) => {
+                        let frag = SlotsPanelView {
+                            host_slug: view.host_slug,
+                            event_slug: view.event_slug,
+                            panel: view.panel,
+                            empty_day_label: view.empty_day_label,
+                            any_slots: view.any_slots,
+                        };
+                        match frag.render() {
+                            Ok(html) => format!(
+                                "<div id=\"slots-panel\" class=\"stack-xs\" aria-live=\"polite\" hx-swap-oob=\"true\">{html}</div>"
+                            ),
+                            Err(e) => {
+                                tracing::error!(error = %e, "409 oob render failed");
+                                String::new()
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "409 slot re-render failed");
+                        String::new()
+                    }
+                };
+                return (
+                    StatusCode::CONFLICT,
+                    [(CONTENT_TYPE, "text/html; charset=utf-8")],
+                    format!("{panel}{oob}"),
+                )
+                    .into_response();
+            }
+            with_status(
+                render_slot(
+                    &state,
+                    &et,
+                    Some(SLOT_TAKEN_COPY.to_string()),
+                    visitor,
+                    None,
+                )
+                .await,
+                StatusCode::CONFLICT,
             )
-            .await,
-            StatusCode::CONFLICT,
-        ),
-        Err(BookingError::UnknownEvent) => not_found_response(),
-        Err(BookingError::InvalidSlot | BookingError::OutsideWindow) => with_status(
-            render_slot(
-                &state,
-                &et,
-                Some(GENERIC_SUBMIT_COPY.to_string()),
-                visitor,
-                None,
+        }
+        Err(BookingError::UnknownEvent) => not_found_view(&state),
+        Err(BookingError::InvalidSlot | BookingError::OutsideWindow) => {
+            if is_hx {
+                let html = panel_html(
+                    &state,
+                    &event_slug,
+                    &form,
+                    (None, None, None),
+                    Some(GENERIC_SUBMIT_COPY.to_string()),
+                    echo,
+                );
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    [(CONTENT_TYPE, "text/html; charset=utf-8")],
+                    html,
+                )
+                    .into_response();
+            }
+            with_status(
+                render_slot(
+                    &state,
+                    &et,
+                    Some(GENERIC_SUBMIT_COPY.to_string()),
+                    visitor,
+                    None,
+                )
+                .await,
+                StatusCode::UNPROCESSABLE_ENTITY,
             )
-            .await,
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ),
+        }
         Err(BookingError::Db(e)) => {
             tracing::error!(error = %e, "booking write failed");
+            if is_hx {
+                let html = panel_html(
+                    &state,
+                    &event_slug,
+                    &form,
+                    (None, None, None),
+                    Some(GENERIC_SUBMIT_COPY.to_string()),
+                    echo,
+                );
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    [(CONTENT_TYPE, "text/html; charset=utf-8")],
+                    html,
+                )
+                    .into_response();
+            }
             with_status(
                 render_slot(
                     &state,
@@ -328,12 +781,26 @@ pub async fn calendar_ics(
 }
 
 /// Fallback for every unmatched path (and every rejected slug).
-pub async fn not_found() -> Response {
-    not_found_response()
+pub async fn not_found(State(state): State<AppState>) -> Response {
+    not_found_view(&state)
 }
 
+/// 404 page carrying the host's accent tokens (D-06).
+pub fn not_found_view(state: &AppState) -> Response {
+    let mut resp = HtmlTemplate(NotFoundView {
+        accent_css: accent_css(&state.cfg.server.accent_color),
+    })
+    .into_response();
+    *resp.status_mut() = StatusCode::NOT_FOUND;
+    resp
+}
+
+/// 404 page without app state (UI-SPEC Page 3 copy; default accent).
 pub fn not_found_response() -> Response {
-    let mut resp = HtmlTemplate(NotFoundView {}).into_response();
+    let mut resp = HtmlTemplate(NotFoundView {
+        accent_css: accent_css("#2563eb"),
+    })
+    .into_response();
     *resp.status_mut() = StatusCode::NOT_FOUND;
     resp
 }
@@ -494,11 +961,15 @@ async fn render_slot(
         duration_min: et.duration_min,
         host_name: state.cfg.host.display_name.clone(),
         zone_label: visitor.name().to_string(),
+        host_zone: host_zone.name().to_string(),
+        tz_options: tz_options(visitor, host_zone),
         days,
         panel,
         empty_day_label,
         any_slots,
         error,
+        form: None,
+        accent_css: accent_css(&state.cfg.server.accent_color),
     })
 }
 
@@ -536,6 +1007,7 @@ async fn confirmation_view(
         ),
         back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
         email: booking.attendee_email.clone(),
+        accent_css: accent_css(&state.cfg.server.accent_color),
     })
 }
 

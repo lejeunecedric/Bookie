@@ -1,62 +1,89 @@
 {% extends "base.html" %}
 {% block title %}{{ event_title }} · {{ host_name }}{% endblock %}
 {% block content %}
-<div class="card">
-  <p class="muted">Book time with {{ host_name }}</p>
-  <h1>{{ event_title }}</h1>
-  <p class="meta">{{ duration_min }} min · with {{ host_name }}</p>
-  {% if !event_description.is_empty() %}<p>{{ event_description }}</p>{% endif %}
-  {# UI-SPEC Copy table: timezone line; "change" is a plain anchor until 01-03's selector #}
-  <p class="meta">Showing times in {{ zone_label }} — <a class="tz-change" href="?tz=">change</a></p>
+<div class="card stack-md">
+  <header class="stack-xs">
+    <p class="page-header">Book time with {{ host_name }}</p>
+    <h1 class="event-title">{{ event_title }}</h1>
+    <p class="meta">{{ duration_min }} min · with {{ host_name }}</p>
+    {% if !event_description.is_empty() %}<p>{{ event_description }}</p>{% endif %}
+  </header>
+
+  {# UI-SPEC Copy table: timezone line + native select popover (D-04).
+     "change" is a real anchor (no-JS: full page load resetting to host
+     zone); with JS it toggles the popover of curated IANA zones. #}
+  <p class="tz-line meta" id="tz-line">
+    <span id="tz-label">Showing times in {{ zone_label }} — </span><a class="tz-change" href="?tz=" hx-on:click="document.getElementById('tz-pop').hidden = !document.getElementById('tz-pop').hidden; event.preventDefault();">change</a>
+    <span class="tz-pop" id="tz-pop" hidden>
+      <select id="tz-select" aria-label="Choose your timezone" onchange="window.bookieApplyTz(this.value)">
+        {% for z in tz_options %}
+        <option value="{{ z.name }}"{% if z.selected %} selected{% endif %}>{{ z.name }}</option>
+        {% endfor %}
+      </select>
+    </span>
+  </p>
 
   {% if let Some(err) = error %}
   <p class="error" role="alert">{{ err }}</p>
   {% endif %}
 
   {% if any_slots %}
+  {# Day chips: real anchors (no-JS full-page fallback) enhanced with htmx
+     (D-03). hrefs embed &tz= when visitor != host so day switches keep
+     the zone. #}
   <nav class="day-strip" aria-label="Choose a day">
     {% for d in days %}
     {% if d.disabled %}
     <span class="day is-disabled" aria-disabled="true" tabindex="-1">{{ d.label }}</span>
     {% elif d.selected %}
-    <a class="day is-selected" aria-pressed="true" href="{{ d.href }}">{{ d.label }}</a>
+    <a class="day is-selected" aria-pressed="true" href="{{ d.href }}" hx-get="{{ d.href }}" hx-target="#slots-panel" hx-swap="innerHTML" hx-push-url="true">{{ d.label }}</a>
     {% else %}
-    <a class="day" href="{{ d.href }}">{{ d.label }}</a>
+    <a class="day" href="{{ d.href }}" hx-get="{{ d.href }}" hx-target="#slots-panel" hx-swap="innerHTML" hx-push-url="true">{{ d.label }}</a>
     {% endif %}
     {% endfor %}
   </nav>
-
-  {% if let Some(panel) = panel %}
-  <form method="post" action="/h/{{ host_slug }}/{{ event_slug }}/book">
-    {% for g in panel.groups %}
-    <h2 class="group">{{ g.name }}</h2>
-    <div class="slots" role="group" aria-label="{{ g.name }}">
-      {% for s in g.slots %}
-      <label class="slot"><input type="radio" name="slot" value="{{ s.value }}" required>{{ s.time }}</label>
-      {% endfor %}
-    </div>
-    {% endfor %}
-
-    <h2>Your details</h2>
-    <label class="field">Name
-      <input type="text" name="name" required>
-    </label>
-    <label class="field">Email
-      <input type="email" name="email" required>
-    </label>
-    <label class="field">Notes (optional)
-      <textarea name="notes" rows="3"></textarea>
-    </label>
-    <button class="btn" type="submit">Confirm booking</button>
-  </form>
-  {% else %}
-  {# UI-SPEC Copy table: empty state — single day empty #}
-  <p>Nothing open on {{ empty_day_label }}. Try another day.</p>
   {% endif %}
-  {% else %}
-  {# UI-SPEC Copy table: empty state — window exhausted #}
-  <h2>No times left</h2>
-  <p>Every slot in this window is booked or closed. Try another day — or check back soon.</p>
-  {% endif %}
+
+  <div id="slots-panel" class="stack-xs" aria-live="polite">
+    {% include "slots_panel.html" %}
+  </div>
+
+  <div id="booking-panel" class="stack-xs" aria-live="polite">
+    {% include "booking_panel.html" %}
+  </div>
 </div>
+
+<script>
+(function () {
+  var HOST_ZONE = "{{ host_zone }}";
+  // Shared tz switch: persist the cookie (deliberately readable — the
+  // server accepts query + cookie), update the tz line, re-request the
+  // slots fragment via htmx (D-04).
+  window.bookieApplyTz = function (z) {
+    document.cookie = "***" + z + "; max-age=31536000; path=/; samesite=lax";
+    var lbl = document.getElementById("tz-label");
+    if (lbl) lbl.textContent = "Showing times in " + (z || HOST_ZONE) + " — ";
+    var sel = document.getElementById("tz-select");
+    if (sel && z) { if (sel.querySelector('option[value="' + z + '"]') === null) { var o = document.createElement("option"); o.textContent = z; sel.appendChild(o); } sel.value = z; }
+    var pop = document.getElementById("tz-pop");
+    if (pop) pop.hidden = true;
+    htmx.ajax("GET", z ? "?tz=" + encodeURIComponent(z) : "?tz=", { target: "#slots-panel", swap: "innerHTML" });
+  };
+  // D-04 one-shot Intl auto-detect: fires once on load when the detected
+  // zone differs from the host zone and the visitor has no bookie_tz yet.
+  if (!/(?:^|; )bookie_tz=/.test(document.cookie)) {
+    var tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz && tz !== HOST_ZONE) window.bookieApplyTz(tz);
+  }
+  // htmx affordance (UI-SPEC): after a swap, keyboard users land in the
+  // panel — focus moves to the panel heading (tabindex=-1).
+  document.body.addEventListener("htmx:after:swap", function (e) {
+    var t = e.detail && e.detail.target;
+    if (t && t.id === "slots-panel") {
+      var h = t.querySelector("h2");
+      if (h) h.focus();
+    }
+  });
+})();
+</script>
 {% endblock %}
