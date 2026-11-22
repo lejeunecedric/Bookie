@@ -1,6 +1,8 @@
 ---
 phase: 01-walking-skeleton-end-to-end-booking
 plan: 01
+one_liner: "Walking skeleton green: boot → TOML/env config → self-migrating SQLite WAL (full v1 schema) → real booking via claim tx → read-back on slot page; 31 tests"
+requirements_completed: [AVAIL-01, AVAIL-03, BOOK-01, BOOK-02, TIME-01]
 subsystem: booking-core
 tags: [rust, axum, sqlx, sqlite, askama, chrono-tz, icalendar]
 

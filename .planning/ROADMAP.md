@@ -37,7 +37,7 @@ UI hint: yes
   4. Bookings are stored as local wall-clock + IANA zone_id (UTC derived, never the reverse); DST gap/ambiguous local times are excluded from slot generation, locked by tests covering EU/US transitions and Asia/Kolkata.
   5. Public booking routes are rate-limited (burst traffic is rejected with 429 before touching the booking path).
 **Plans**:
-- [ ] 01-01-PLAN.md — Walking skeleton: boot → config → full-schema self-migration → real booking → read-back (wave 1)
+- [x] 01-01-PLAN.md — Walking skeleton: boot → config → full-schema self-migration → real booking → read-back (wave 1)
 - [ ] 01-02-PLAN.md — DST-safe time model + pure availability engine, surfaced in the visitor's timezone (wave 2)
 - [ ] 01-03-PLAN.md — UI-SPEC contract: day strip + htmx, tz selector, confirmation + .ics, video links (wave 3)
 - [ ] 01-04-PLAN.md — Per-IP rate limiting (SEC-03) + phase acceptance hardening (wave 4)
@@ -125,7 +125,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Walking Skeleton — End-to-End Booking | 0/? | Not started | - |
+| 1. Walking Skeleton — End-to-End Booking | 1/4 | In Progress|  |
 | 2. Real Availability — CalDAV Busy Read + Rules Engine | 0/? | Not started | - |
 | 3. Race-Proof Booking + Tokenized Self-Service | 0/? | Not started | - |
 | 4. Email & Durable Outbox | 0/? | Not started | - |

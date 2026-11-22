@@ -83,11 +83,11 @@ tests/walking_skeleton.rs       # acceptance suite
 tests/rate_limit.rs             # SEC-03 suite
 ```
 
-### sqlx 0.9 pins (verified against the published 0.9.1 crate manifest, 2026-11-20)
-- `sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "chrono", "migrate"] }`.
-  **STACK.md's `runtime-tokio-rustls` does not exist in 0.9.1** — TLS features are separate (`tls-rustls*`) and irrelevant to SQLite. Omitting `macros` makes the macro-free rule compile-enforced.
+### sqlx 0.9 pins (verified against the published 0.9.1 crate manifest, 2026-11-20; amended 2026-11-22 by 01-01 execution)
+- `sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "chrono", "migrate", "macros"] }`.
+  **STACK.md's `runtime-tokio-rustls` does not exist in 0.9.1** — TLS features are separate (`tls-rustls*`) and irrelevant to SQLite. **Amendment (01-01):** `macros` must stay ON — in 0.9.1 `sqlx::migrate!` lives behind it (and `FromRow` derive ships in the same crate). The macro-free rule (no `query!`/`query_as!`) is therefore enforced by the plans' negative-grep acceptance, not by feature omission.
 - **Macro-free:** runtime `sqlx::query` / `query_as` only; no `query!`/`query_as!`, no `sqlx.toml`, no `cargo sqlx prepare`. Never interpolate user data into SQL text (bind-only; static literals only in query strings — sqlx 0.9 SqlSafeStr rule satisfied by construction).
-- **BEGIN IMMEDIATE:** `pool.begin_immediate()` is NOT a verified sqlx 0.9 API. Primary: `conn.begin_with_options(TransactionOptions { sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate), ..Default::default() })` (verified in use against sqlx 0.9 in the wild). Fallback: `pool.begin()` on a checked-out connection then `conn.begin_with("BEGIN IMMEDIATE")` (exists in 0.9 per transact-rs/sqlx#4434). Executor verifies against docs.rs at execution time and records which surface was used.
+- **BEGIN IMMEDIATE (verified at execution, 01-01):** `SqliteTransactionMode`/`begin_with_options` do NOT exist in sqlx 0.9.1 (docs.rs 404). The used surface is `Connection::begin_with("BEGIN IMMEDIATE")` on a checked-out connection (see `src/booking/service.rs` rationale comment).
 - Migrations: `sqlx::migrate!("./migrations")` (single crate → root-relative path); test asserts every v1 table exists so a wrong path can never silently embed nothing.
 - Test pools: `sqlite::memory:` pinned to `max_connections(1)` regardless of 0.9 shared-cache behavior (version-proof).
 
