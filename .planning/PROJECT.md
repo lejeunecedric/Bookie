@@ -16,7 +16,9 @@ A visitor can book a real slot that respects the host's actual calendar (via Cal
 
 <!-- Shipped and confirmed valuable. -->
 
-(None yet — ship to validate)
+- [x] Global weekly availability + timezone — Phase 1 (config-seeded, DST-safe engine, 2026-11-22)
+- [x] Booking form: name, email, attendees, notes, video link choice — Phase 1 (2026-11-22)
+- [x] Configurable video links (Jitsi / Google Meet / Microsoft Teams / custom URL) — no API-created meetings — Phase 1 as jitsi/custom/none presets per D-09 (Meet/Teams realized as custom templates) (2026-11-22)
 
 ### Active
 
@@ -25,11 +27,8 @@ A visitor can book a real slot that respects the host's actual calendar (via Cal
 - [ ] Public booking page showing real availability from the host's CalDAV calendars
 - [ ] Booked events written into the host's CalDAV calendar (with video link + attendee info)
 - [ ] Busy/free reading from CalDAV so existing events block slots
-- [ ] Multiple event types (e.g. 30 min, 1 h) with per-event rules: buffer, minimum notice, booking window, custom weekly hours
-- [ ] Global weekly availability + timezone
-- [ ] Booking form: name, email, attendees, notes, video link choice
+- [ ] Multiple event types (e.g. 30 min, 1 h) with per-event rules: buffer, minimum notice, booking window, custom weekly hours *(event types + duration/slug/video ship via config since Phase 1; per-event rule enforcement lands Phase 2)*
 - [ ] Confirmation / cancellation / reschedule / reminder emails over plain SMTP
-- [ ] Configurable video links (Jitsi / Google Meet / Microsoft Teams / custom URL) — no API-created meetings
 - [ ] Host dashboard to manage event types, availability, calendars, emails, profile
 - [ ] Single admin login (password from config); OIDC SSO deferred
 - [ ] Single static binary + SQLite; no external services required
@@ -96,4 +95,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-11-20 after initialization*
+*Last updated: 2026-11-22 after Phase 1 (Walking Skeleton) completion*

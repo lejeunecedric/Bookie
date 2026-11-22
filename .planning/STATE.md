@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: executing
-stopped_at: Phase 1 UI-SPEC approved
-last_updated: "2026-11-20T19:03:45.357Z"
-last_activity: 2026-11-20 -- Phase 1 planning complete
+status: ready_to_plan
+stopped_at: Phase 1 complete (4/4) — ready to discuss Phase 2
+last_updated: 2026-11-22T20:44:59.789Z
+last_activity: 2026-11-22 — Phase 1 complete (4/4 plans, 80 tests, verification passed 5/5)
 progress:
   total_phases: 7
-  completed_phases: 0
+  completed_phases: 1
   total_plans: 4
-  completed_plans: 0
-  percent: 0
+  completed_plans: 4
+  percent: 14
 ---
 
 # Project State
@@ -21,14 +21,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** A visitor can book a real slot that respects the host's actual calendar (via CalDAV) and availability rules, and the event appears on the host's calendar — deployed by copying one binary to any machine.
-**Current focus:** Phase 1 — Walking Skeleton (End-to-End Booking)
+**Current focus:** Phase 2 — real availability — caldav busy read + rules engine
 
 ## Current Position
 
-Phase: 1 of 7 (Walking Skeleton — End-to-End Booking)
-Plan: none yet in current phase
-Status: Ready to execute
-Last activity: 2026-11-20 -- Phase 1 planning complete
+Phase: 2 of 7 (real availability — caldav busy read + rules engine)
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-11-22
 
 Progress: [░░░░░░░░░░] 0%
 
@@ -36,7 +36,7 @@ Progress: [░░░░░░░░░░] 0%
 
 **Velocity:**
 
-- Total plans completed: 0
+- Total plans completed: 4
 - Average duration: - min
 - Total execution time: 0.0 hours
 
@@ -44,7 +44,7 @@ Progress: [░░░░░░░░░░] 0%
 
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
-| - | - | - | - |
+| 1 | 4 | - | - |
 
 **Recent Trend:**
 
@@ -86,6 +86,6 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-11-20T16:18:10.740Z
-Stopped at: Phase 1 UI-SPEC approved
-Resume file: .planning/phases/01-walking-skeleton-end-to-end-booking/01-UI-SPEC.md
+Last session: 2026-11-22T21:45:00Z
+Stopped at: Phase 1 complete (4/4, verification passed) — ready to discuss Phase 2
+Resume file: .planning/phases/01-walking-skeleton-end-to-end-booking/01-VERIFICATION.md

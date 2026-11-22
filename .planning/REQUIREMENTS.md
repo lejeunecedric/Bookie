@@ -14,15 +14,15 @@
 
 ### Event Types & Availability (AVAIL)
 
-- [ ] **AVAIL-01**: Host can create multiple event types (slug, title, duration, description, video link: Jitsi / Google Meet / Microsoft Teams / custom URL)
+- [x] **AVAIL-01**: Host can create multiple event types (slug, title, duration, description, video link: Jitsi / Google Meet / Microsoft Teams / custom URL)
 - [ ] **AVAIL-02**: Host can set per-event-type rules: buffer before/after, minimum notice, booking window, custom weekly hours
-- [ ] **AVAIL-03**: Host can set global weekly availability and timezone
+- [x] **AVAIL-03**: Host can set global weekly availability and timezone
 - [ ] **AVAIL-04**: Host can set date overrides (blocked days or special hours)
 
 ### Booking (BOOK)
 
-- [ ] **BOOK-01**: Visitor can open `/h/{host-slug}/{event-slug}` and see open slots, with visitor timezone auto-detected and a visible manual override
-- [ ] **BOOK-02**: Visitor can book a slot providing name, email, notes, and optional extra attendees
+- [x] **BOOK-01**: Visitor can open `/h/{host-slug}/{event-slug}` and see open slots, with visitor timezone auto-detected and a visible manual override
+- [x] **BOOK-02**: Visitor can book a slot providing name, email, notes, and optional extra attendees
 - [ ] **BOOK-03**: Two visitors can never hold the same slot — DB partial unique index inside the claim transaction is the arbiter (proven by a 20-way parallel booking test asserting exactly one winner)
 - [ ] **BOOK-04**: Visitor can reschedule a booking via a tokenized link from the confirmation email
 - [ ] **BOOK-05**: Booking can be cancelled via tokenized link (visitor) or dashboard (host)
@@ -40,9 +40,9 @@
 
 ### Time Correctness (TIME)
 
-- [ ] **TIME-01**: Bookings are stored as local wall-clock + IANA zone_id (UTC derived, never the reverse)
-- [ ] **TIME-02**: DST gap/ambiguous local times are excluded from slot generation per written policy, locked by tests covering EU/US transitions and a half-hour-offset zone (Asia/Kolkata)
-- [ ] **TIME-03**: Slots are computed in the host timezone and displayed in the visitor's timezone
+- [x] **TIME-01**: Bookings are stored as local wall-clock + IANA zone_id (UTC derived, never the reverse)
+- [x] **TIME-02**: DST gap/ambiguous local times are excluded from slot generation per written policy, locked by tests covering EU/US transitions and a half-hour-offset zone (Asia/Kolkata)
+- [x] **TIME-03**: Slots are computed in the host timezone and displayed in the visitor's timezone
 
 ### Email (MAIL)
 
@@ -70,7 +70,7 @@
 
 - [ ] **SEC-01**: Reschedule/cancel tokens are ≥128-bit, scoped, expiring, single-use
 - [ ] **SEC-02**: SSRF guard on admin-supplied CalDAV URLs — private ranges blocked by default with an explicit opt-in flag for LAN calendars
-- [ ] **SEC-03**: Public booking routes are rate-limited
+- [x] **SEC-03**: Public booking routes are rate-limited
 - [ ] **SEC-04**: CalDAV/SMTP secrets are stored in opaque byte columns, file perms 0600, never logged
 
 ## v2 Requirements (Deferred)
@@ -105,12 +105,12 @@
 |-------------|-------|--------|
 | AUTH-01 | Phase 6 | Pending |
 | AUTH-02 | Phase 6 | Pending |
-| AVAIL-01 | Phase 1 | Pending |
+| AVAIL-01 | Phase 1 | Complete |
 | AVAIL-02 | Phase 2 | Pending |
-| AVAIL-03 | Phase 1 | Pending |
+| AVAIL-03 | Phase 1 | Complete |
 | AVAIL-04 | Phase 2 | Pending |
-| BOOK-01 | Phase 1 | Pending |
-| BOOK-02 | Phase 1 | Pending |
+| BOOK-01 | Phase 1 | Complete |
+| BOOK-02 | Phase 1 | Complete |
 | BOOK-03 | Phase 3 | Pending |
 | BOOK-04 | Phase 3 | Pending |
 | BOOK-05 | Phase 3 | Pending |
@@ -122,9 +122,9 @@
 | CAL-05 | Phase 5 | Pending |
 | CAL-06 | Phase 5 | Pending |
 | CAL-07 | Phase 2 | Pending |
-| TIME-01 | Phase 1 | Pending |
-| TIME-02 | Phase 1 | Pending |
-| TIME-03 | Phase 1 | Pending |
+| TIME-01 | Phase 1 | Complete |
+| TIME-02 | Phase 1 | Complete |
+| TIME-03 | Phase 1 | Complete |
 | MAIL-01 | Phase 4 | Pending |
 | MAIL-02 | Phase 4 | Pending |
 | MAIL-03 | Phase 4 | Pending |
@@ -140,7 +140,7 @@
 | DEPLOY-05 | Phase 4 | Pending |
 | SEC-01 | Phase 3 | Pending |
 | SEC-02 | Phase 2 | Pending |
-| SEC-03 | Phase 1 | Pending |
+| SEC-03 | Phase 1 | Complete |
 | SEC-04 | Phase 2 | Pending |
 
 ---
