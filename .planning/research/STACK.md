@@ -28,7 +28,7 @@ Go remains the right answer only if the owner stops wanting Rust — see Alterna
 | tower-http | 0.7.1 | Middleware: trace, static files, security headers, timeout, CORS | Standard companion to axum. [crates.io](https://crates.io/crates/tower-http) — HIGH |
 | sqlx | 0.9.1 | SQLite driver + query builder + migrations | Owner-proven pattern. **0.9 is a real breaking release** (2026-05-06, 0.9.1 on 2026-11-18): new `sqlx.toml` config, `SqlSafeStr` query args, `Migrate` trait changes, repo moved to `transact-rs`. Greenfield project should adopt 0.9 directly. Bundles SQLite statically by default. [CHANGELOG](https://docs.rs/crate/sqlx/latest/source/CHANGELOG.md) — HIGH |
 | icalendar | 0.17.17 (2026-10-26) | Parse/serialize VCALENDAR/VEVENT/VTIMEZONE | The maintained RFC 5545 crate; `chrono-tz` feature for VTIMEZONE→IANA mapping, `recurrence` feature pulls `rrule` (useful even if v1 books single events — reading existing recurring events from the host calendar still needs RRULE expansion). [crates.io](https://crates.io/crates/icalendar) — HIGH |
-| reqwest | 0.13.5 | HTTP client for CalDAV (PROPFIND/REPORT/GET/PUT) | Mature, rustls-capable, supports custom methods (PROPFIND etc.) via `Method::from_bytes`/`Client::request`. Use `default-features = false, features = ["rustls-tls"]`. [crates.io](https://crates.io/crates/reqwest) — HIGH |
+| reqwest | 0.13.5 | HTTP client for CalDAV (PROPFIND/REPORT/GET/PUT) | Mature, rustls-capable, supports custom methods (PROPFIND etc.) via `Method::from_bytes`/`Client::request`. Use `default-features = false, features = ["rustls"]` *(corrected 2026-12-14: feature renamed rustls-tls→rustls in v0.13.0 — verified against the 0.13.5 manifest; default crypto provider aws-lc-rs = musl build risk, escape hatch rustls-no-provider+ring)*. [crates.io](https://crates.io/crates/reqwest) — HIGH |
 | quick-xml | 0.42.0 | Parse/serialize CalDAV XML (PROPFIND/REPORT bodies) | Fast, streaming-capable; hand-rolling the small DAV XML surface is easier with this than fighting a 0.x DAV crate. [crates.io](https://crates.io/crates/quick-xml) — HIGH |
 | lettre | 0.11.24 (2026-11-17) | SMTP client (confirmation/cancel/reminder emails) | The standard Rust mail crate; `tokio1-rustls-tls` feature fits the all-rustls static build; `builder` feature for MIME. [crates.io](https://crates.io/crates/lettre) — HIGH |
 | askama | 0.16.1 | Server-rendered HTML templates (booking page + dashboard) | Compile-time templates → zero runtime template deps, fits single-binary goal. 0.16 is current major (macros split into `askama_macros`). [crates.io](https://crates.io/crates/askama) — HIGH |
@@ -93,7 +93,7 @@ cargo add sqlx@0.9 --no-default-features --features sqlite,runtime-tokio,chrono,
 # split (`runtime-tokio`; TLS is per-database/not applicable to SQLite). Default
 # features include `macros` — kept OFF (macro-free convention, no sqlx.toml needed).
 cargo add icalendar@0.17 --features chrono-tz,recurrence
-cargo add reqwest@0.13 --no-default-features --features rustls-tls,http2
+cargo add reqwest@0.13 --no-default-features --features rustls,http2   # feature renamed in 0.13 (verified 2026-12-14)
 cargo add quick-xml@0.42
 cargo add lettre@0.11 --no-default-features --features tokio1-rustls-tls,builder,smtp-transport,pool
 cargo add askama@0.16 rust-embed@8 --features rust-embed/axum-ex

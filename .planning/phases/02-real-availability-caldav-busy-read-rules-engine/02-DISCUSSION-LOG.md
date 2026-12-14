@@ -85,3 +85,29 @@ flow patterns* — the three BOOK-06 no-slot states and fail-closed semantics
 A full visual overhaul of the Phase 1 page toward Kairntech's look is NOT
 implied: the askama + htmx stack and the CloudMeet-derived identity
 (D-03/D-06) remain. Any full redesign would be a separate scope decision.
+
+---
+
+## Research-pass corrections (2026-12-14)
+
+The Phase 2 researcher (02-RESEARCH.md §9, corrections C1–C9) verified claims
+against live code and crates on 2026-12-14. Applied to planning docs before
+the planner spawns:
+
+- 02-CONTEXT.md canonical refs: PITFALLS numbering fixed (6 = rate limits,
+  8 = recurrence expansion — was swapped).
+- 02-CONTEXT.md code context: the "behind the same trait" claim corrected —
+  the CalendarProvider signature must evolve to carry an error/health
+  channel (Result-style BusyRead) or BOOK-06/D-13 are not expressible;
+  required deviation, research §4.3.
+- STACK.md: reqwest feature string fixed (rustls-tls → rustls, verified
+  against the 0.13.5 manifest; aws-lc-rs default crypto = musl risk,
+  rustls-no-provider+ring escape hatch).
+- Carried into the planner prompt (no doc edit): icalendar needs the
+  `recurrence` feature (Cargo.toml:43 lacks it); busy_cache needs a
+  uniqueness migration (0005) or delete-then-insert; Store::connect must set
+  DB 0600 (SEC-04 gap, src/db/mod.rs:41-64); quick-xml 0.42 is a breaking
+  String-Ergonomics release (Cow events, decoder() removed); SSRF guard =
+  hand-rolled CIDR table (ipaddr crate dead, std predicates insufficient on
+  rustc 1.99.1) or ipnetwork 0.21.1.
+- No locked decision (D-10..D-14) was disproved.

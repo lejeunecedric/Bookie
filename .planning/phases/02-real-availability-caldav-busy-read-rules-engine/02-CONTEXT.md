@@ -118,7 +118,7 @@ CRUD + admin auth (Phase 6), packaging proof (Phase 7). CalDAV here is
 
 ### Research (phase-relevant sections)
 - `.planning/research/ARCHITECTURE.md` — CalendarProvider trait seam, busy-cache Pattern 3, fail-closed semantics, folder sketch
-- `.planning/research/PITFALLS.md` — Pitfalls 4 (free-busy-query variance), 5 (Google auth), 6 (recurrence expansion on read), 8 (rate limits), 11 (discovery/proxy traps)
+- `.planning/research/PITFALLS.md` — Pitfalls 4 (free-busy-query variance), 5 (Google auth), 6 (rate limits), 8 (recurrence expansion on read), 11 (discovery/proxy traps) *(numbering corrected 2026-12-14 — research §9 C9)*
 - `.planning/research/STACK.md` — reqwest 0.13 (rustls), quick-xml 0.42, icalendar 0.17 (+chrono-tz, +recurrence features), wiremock 0.6.5
 - `.planning/research/BOOKING-FLOW-REFERENCE.md` — §3a Infomaniak CalDAV facts (sync.infomaniak.com, app passwords), §2/§4 production patterns (503/409 handling), §5 phase mapping
 
@@ -134,7 +134,7 @@ No SPEC.md exists for this phase.
 ## Existing Code Insights
 
 ### Reusable Assets
-- `src/calendar/mod.rs` — `CalendarProvider` trait (`busy_intervals(from, to) -> Vec<Interval>`) + fail-closed doc contract + `NoopProvider` stub; Phase 2 replaces the stub with a real CalDAV impl behind the same trait
+- `src/calendar/mod.rs` — `CalendarProvider` trait (`busy_intervals(from, to) -> Vec<Interval>`) + fail-closed doc contract + `NoopProvider` stub; Phase 2 replaces the stub with a real CalDAV impl. **Correction (research §9 C3, 2026-12-14):** the seam stays but the signature MUST evolve — `Vec<Interval>` has no error/health channel, so BOOK-06's three states and D-13 fail-closed are not expressible; research §4.3 proposes `Result<BusyRead, ProviderError>`
 - `src/availability/` — pure engine (engine.rs, rules.rs, tz.rs): weekly-hours grid, DST-safe wall-clock math; busy intervals plug in without reshaping
 - `src/config.rs` — `CaldavSection { url, username, password: SecretString }` already parsed (Vec = multi-connection ready), env overrides `BOOKIE__CALDAV__*`
 - `src/secrets.rs` — `SecretString` Debug/Display-safe newtype (SEC-04 logging guarantee)
