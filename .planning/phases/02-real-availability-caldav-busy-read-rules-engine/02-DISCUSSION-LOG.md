@@ -67,3 +67,21 @@ Key rationale recorded for each default:
 - kMeet video preset — backlog 999.1 (captured 2026-12-14)
 - Per-calendar busy toggling UI — Phase 6
 - Encrypted-at-rest credentials — V2-07
+
+---
+
+## Correction note (2026-12-14, plan-phase gates)
+
+At the plan-phase gates the user answered: (1) research gate → **research
+first**; (2) UI gate → *"pour l'UI reprend celle du site checké aujourd'hui"*
+(the Kairntech site analyzed 2026-12-14 becomes the UI design reference).
+Recorded as **D-14** in CONTEXT.md (appended — ids stay stable) and
+contracted in `02-UI-SPEC.md`; the former "No-slots UX rendering" discretion
+item is superseded by the locked decision.
+
+Interpretation note (user may veto): Kairntech grounds Phase 2's *state and
+flow patterns* — the three BOOK-06 no-slot states and fail-closed semantics
+(503-style "temporarily unavailable" vs "fully booked" vs "no availability").
+A full visual overhaul of the Phase 1 page toward Kairntech's look is NOT
+implied: the askama + htmx stack and the CloudMeet-derived identity
+(D-03/D-06) remain. Any full redesign would be a separate scope decision.

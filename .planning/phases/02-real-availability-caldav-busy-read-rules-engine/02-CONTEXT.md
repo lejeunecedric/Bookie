@@ -69,6 +69,15 @@ CRUD + admin auth (Phase 6), packaging proof (Phase 7). CalDAV here is
   absorbs transient provider outages. The page distinguishes the three
   BOOK-06 states: calendar-unreachable vs fully-booked vs rules-exclude.
 
+### UI design reference
+- **D-14 (user locked 2026-12-14):** Phase 2 UI takes the Kairntech booking
+  site (meeting.kairntech.com, analyzed live 2026-12-14) as its design
+  reference: the three BOOK-06 no-slot states follow its production-validated
+  patterns (distinct "calendar temporarily unavailable" state vs
+  fully-booked vs rules-exclude; 409 → reload on conflict). Stack unchanged:
+  askama server-rendered + htmx (D-03/D-06) — no SPA rewrite. Contract:
+  `02-UI-SPEC.md`.
+
 ### Carried forward (locked earlier, not re-discussed)
 - Google = bridge-only (CAL-07 / D-01-era decision): vdirsyncer/DavX5
   bridge, stated up front in README, no XOAUTH2 in v1.
@@ -83,10 +92,9 @@ CRUD + admin auth (Phase 6), packaging proof (Phase 7). CalDAV here is
   `busy_cache` rows, refresh-on-stale at pageview, live re-check of the
   exact target window inside the Phase 3 claim path. TTL defaults chosen
   during planning (iCloud ~1 req/s constraint respected).
-- **No-slots UX rendering (area presented, not selected):** three distinct
-  states on the existing day-strip page (askama + htmx); Kairntech
-  reference (BOOKING-FLOW-REFERENCE.md §2/§4) confirms production patterns:
-  calendar-down banner vs empty-state copy vs per-day "no slots".
+- **No-slots UX rendering:** locked as D-14 (user, 2026-12-14) — Kairntech
+  booking site as design reference; contract in `02-UI-SPEC.md`. No longer
+  Claude's discretion.
 - SSRF guard shape (SEC-02): private ranges blocked by default, explicit
   opt-in flag for LAN calendars — parameter names/layout at planning.
 - RRULE expansion details (DTSTART-anchored, EXDATE value-form matching,
