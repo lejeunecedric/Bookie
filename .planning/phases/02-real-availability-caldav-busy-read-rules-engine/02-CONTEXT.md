@@ -134,7 +134,7 @@ No SPEC.md exists for this phase.
 ## Existing Code Insights
 
 ### Reusable Assets
-- `src/calendar/mod.rs` — `CalendarProvider` trait (`busy_intervals(from, to) -> Vec<Interval>`) + fail-closed doc contract + `NoopProvider` stub; Phase 2 replaces the stub with a real CalDAV impl. **Correction (research §9 C3, 2026-12-14):** the seam stays but the signature MUST evolve — `Vec<Interval>` has no error/health channel, so BOOK-06's three states and D-13 fail-closed are not expressible; research §4.3 proposes `Result<BusyRead, ProviderError>`
+- `src/calendar/mod.rs` — `CalendarProvider` trait (`busy_intervals(from, to) -> Vec<Interval>`) + fail-closed doc contract + `NoopProvider` stub; Phase 2 replaces the stub with a real CalDAV impl. **Correction (research §9 C5, 2026-12-14):** the seam stays but the signature MUST evolve — `Vec<Interval>` has no error/health channel, so BOOK-06's three states and D-13 fail-closed are not expressible; research §4.3 proposes `Result<BusyRead, ProviderError>`
 - `src/availability/` — pure engine (engine.rs, rules.rs, tz.rs): weekly-hours grid, DST-safe wall-clock math; busy intervals plug in without reshaping
 - `src/config.rs` — `CaldavSection { url, username, password: SecretString }` already parsed (Vec = multi-connection ready), env overrides `BOOKIE__CALDAV__*`
 - `src/secrets.rs` — `SecretString` Debug/Display-safe newtype (SEC-04 logging guarantee)
