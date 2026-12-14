@@ -1,0 +1,69 @@
+# Phase 2: Real Availability — CalDAV Busy Read + Rules Engine - Discussion Log
+
+> **Audit trail only.** Do not use as input to planning, research, or execution agents.
+> Decisions are captured in CONTEXT.md — this log preserves the alternatives considered.
+
+**Date:** 2026-12-14
+**Phase:** 2-Real Availability — CalDAV Busy Read + Rules Engine
+**Areas discussed:** Connexion CalDAV & « test button » (selected); Fraîcheur du busy cache + UX « aucun créneau » (presented, not selected → handled as defaults under Claude's discretion)
+
+---
+
+## Area selection
+
+The user selected one area via the multi-select form: **"Connexion CalDAV &
+« test button »"**. The two remaining areas (busy-cache freshness, no-slots
+UX) were presented but not selected.
+
+## Connexion CalDAV & test button
+
+A 4-question deep-dive form was presented (2026-12-14):
+
+| Question | Options | Selected |
+|----------|---------|----------|
+| Q1 — Connection/test surface | CLI `bookie caldav-test` (recommended) / minimal web page / Claude decides | — (form timed out) |
+| Q2 — Credential storage & encryption | Config→DB seeding at boot with deferred encryption (recommended) / encrypt now (XChaCha20-Poly1305, env master key) / config-only | — (form timed out) |
+| Q3 — Which calendars count as busy | All + config exclusion list (recommended) / explicit opt-in list / Claude decides | — (form timed out) |
+| Q4 — Failure semantics | Strict global fail-closed (recommended) / per-calendar degradation | — (form timed out) |
+
+**User's choice:** none — the clarify form timed out unanswered (2026-12-14).
+**Notes:** Following the Phase 1 precedent (same timeout pattern, defaults
+later locked by the user at the plan-phase gate), Claude-recommended defaults
+were applied and are marked as such in CONTEXT.md. The user may override any
+of D-10…D-13 before or during planning.
+
+Key rationale recorded for each default:
+- **D-10:** Dashboard auth is Phase 6 (AUTH-01/02) — a credentials web page
+  in Phase 2 would either pull that work forward or expose an unauthenticated
+  form. CLI follows the `bookie hash-password` precedent (D-02); CAL-01's
+  step-level test is fully satisfiable from the CLI.
+- **D-11:** REQUIREMENTS V2-07 already defines the interim posture (opaque
+  columns + 0600, encryption deferred); migration-0004's "Phase 2 crypto
+  layer" comment read as forward-compat wording. Config→DB seeding matches
+  the Phase 1 event-types pattern.
+- **D-12:** `calendars.check_busy` flag exists since Phase 1; multi-connection
+  config (Vec) already parsed. Exclusion list covers the "Holidays" case
+  without per-calendar UI.
+- **D-13:** "Never offer a clashing slot" is the stated product promise
+  (REQUIREMENTS Notes: fail-closed rule); per-calendar degradation could
+  silently offer slots conflicting with the blind calendar.
+
+## Unselected areas (defaults under Claude's discretion)
+
+- **Busy-cache freshness:** research D2 recommendation carried forward
+  (calrs-style cache-with-staleness; TTL defaults at planning; iCloud
+  ~1 req/s respected).
+- **No-slots UX (BOOK-06):** three distinct states on the existing
+  day-strip page; Kairntech production reference (BOOKING-FLOW-REFERENCE.md)
+  confirms the banner-vs-empty-state vocabulary.
+
+## Claude's Discretion
+
+- SSRF guard parameter layout (SEC-02), RRULE expansion specifics (Pitfall 6),
+  cache TTL values, Infomaniak matrix entry details.
+
+## Deferred Ideas
+
+- kMeet video preset — backlog 999.1 (captured 2026-12-14)
+- Per-calendar busy toggling UI — Phase 6
+- Encrypted-at-rest credentials — V2-07
