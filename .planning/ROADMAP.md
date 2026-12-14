@@ -132,3 +132,14 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | 5. Calendar Write-Back Saga | 0/? | Not started | - |
 | 6. Host Dashboard & Admin Auth | 0/? | Not started | - |
 | 7. Packaging & Deploy Proof | 0/? | Not started | - |
+
+## Backlog
+
+### Phase 999.1: kMeet video preset — zero-API room URLs (BACKLOG)
+
+**Goal:** Add a `kmeet` video preset to the D-09 video system so Infomaniak hosts get first-class kMeet links: generate `https://{kmeet_host}/{prefix}-{slug}-{code}` at booking time with a configurable host (default `kmeet.infomaniak.com`), no API calls — kMeet rooms materialize lazily on join, per Infomaniak's developer docs. Currently expressible via `custom` templates; the preset makes it discoverable and validated. Rationale and evidence: `.planning/research/BOOKING-FLOW-REFERENCE.md` §3b.
+**Requirements:** TBD
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (promote with /gsd:review-backlog when ready)
