@@ -13,7 +13,10 @@
 //! research pitfall C4 — mapped addresses are unwrapped and re-checked as v4
 //! before classification instead.
 
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::time::Duration;
+
+use reqwest::Url;
 
 use crate::config::Cidr;
 
@@ -217,6 +220,80 @@ pub fn url_host(url: &str) -> Option<&str> {
     if host.is_empty() { None } else { Some(host) }
 }
 
+/// Per-step default timeouts (research §1.1 "timeouts per step"). `connect`
+/// bounds TCP+TLS establishment; `read` is the total per-request budget —
+/// reqwest exposes no separate read deadline, so `.timeout()` serves as it.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Resolve-then-pin HTTP client factory (PD-6, TM-P2-05).
+///
+/// Resolves `base`'s host, rejects it when ANY resolved IP falls in the
+/// default-deny blocklist (unless the per-connection `allow_private` opt-in
+/// is set), then builds a [`reqwest::Client`] whose DNS is **pinned** to the
+/// vetted IPs — the connect target is therefore exactly the checked target,
+/// closing the DNS-rebinding TOCTOU a check-then-connect would leave open.
+///
+/// Redirects are NOT followed by the client (`Policy::none()`): the discovery
+/// module ([`super::discovery`]) enforces the same-host-only, re-pinned
+/// redirect policy itself (TM-P2-07), so credentials never reach a cross-host
+/// Location. Timeouts use the [`DEFAULT_CONNECT_TIMEOUT`] /
+/// [`DEFAULT_READ_TIMEOUT`] constants.
+pub fn pinned_client(base: &Url, allow_private: bool) -> Result<reqwest::Client, SsrfBlock> {
+    pinned_client_with_timeouts(
+        base,
+        allow_private,
+        DEFAULT_CONNECT_TIMEOUT,
+        DEFAULT_READ_TIMEOUT,
+    )
+}
+
+/// [`pinned_client`] with explicit connect/read timeouts. Production uses the
+/// defaults via [`pinned_client`]; the discovery chain exposes a
+/// `discover_with_timeouts` seam so tests inject short deadlines and exercise
+/// the [`StepStatus::Timeout`](crate::calendar::discovery::StepStatus::Timeout)
+/// path without waiting 30s.
+pub fn pinned_client_with_timeouts(
+    base: &Url,
+    allow_private: bool,
+    connect: Duration,
+    read: Duration,
+) -> Result<reqwest::Client, SsrfBlock> {
+    let host = base.host_str().ok_or_else(|| SsrfBlock::Unresolvable {
+        host: String::new(),
+    })?;
+    // Resolve + blocklist check FIRST; only vetted IPs may be pinned (PD-6).
+    let ips = resolve_and_check(host, allow_private)?;
+    let port = base
+        .port_or_known_default()
+        .ok_or_else(|| SsrfBlock::Unresolvable {
+            host: host.to_string(),
+        })?;
+    let addrs: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+    // The builder only ever receives a vetted, non-empty IP list, a valid
+    // port, and fixed TLS/redirect config — a build failure here would be a
+    // programming error, not a runtime condition.
+    let client = reqwest::Client::builder()
+        .resolve_to_addrs(host, &addrs)
+        .connect_timeout(connect)
+        .timeout(read)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("reqwest client builder misconfigured");
+    Ok(client)
+}
+
+/// The single vetted IP for `host` (first resolved address after the
+/// blocklist check) for simple flows that do not need a full client.
+pub fn pin_for(host: &str, allow_private: bool) -> Result<IpAddr, SsrfBlock> {
+    resolve_and_check(host, allow_private)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| SsrfBlock::Unresolvable {
+            host: host.to_string(),
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +321,24 @@ mod tests {
         assert_eq!(
             url_host("https://caldav.example.com"),
             Some("caldav.example.com")
+        );
+    }
+
+    /// 02-02 Task 1: the request-time resolve-then-pin factory (PD-6) must
+    /// reject a loopback host unless the per-connection `allow_private` opt-in
+    /// is set (TM-P2-05). `https://127.0.0.1/` resolves into the blocklist.
+    #[test]
+    fn pinned_client_rejects_blocked_host() {
+        let url = reqwest::Url::parse("https://127.0.0.1/").unwrap();
+        // Default-deny: 127.0.0.1 is blocked → Err without the opt-in.
+        assert!(
+            matches!(pinned_client(&url, false), Err(SsrfBlock::Blocked { .. })),
+            "pinned_client must reject a loopback host unless allow_private"
+        );
+        // allow_private is the only escape → a vetted client is built.
+        assert!(
+            pinned_client(&url, true).is_ok(),
+            "allow_private must permit the loopback host"
         );
     }
 }
