@@ -508,6 +508,69 @@ pub async fn busy_calendars(pool: &SqlitePool) -> Result<Vec<BusyCalendarRow>> {
     .map_err(DbError::from)
 }
 
+/// 02-04 (PD-14/PD-15): the persisted resilience state of one connection —
+/// the migration-0005 columns 02-01 owns and this plan consumes (no new
+/// migration). `backoff_until`: RFC 3339 UTC deadline, `None` = no backoff.
+/// `free_busy_supported`: tri-state probe result (NULL = unprobed).
+#[derive(Debug, Clone, FromRow)]
+pub struct ConnectionResilience {
+    pub backoff_until: Option<String>,
+    pub consecutive_failures: i64,
+    pub free_busy_supported: Option<bool>,
+}
+
+/// 02-04: read the persisted backoff/capability state (one static statement).
+pub async fn connection_resilience(
+    pool: &SqlitePool,
+    id: i64,
+) -> Result<Option<ConnectionResilience>> {
+    sqlx::query_as::<_, ConnectionResilience>(
+        "SELECT backoff_until, consecutive_failures, free_busy_supported \
+         FROM calendar_connections WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(DbError::from)
+}
+
+/// 02-04 (PD-14): persist the backoff deadline (RFC 3339 UTC; `None` clears)
+/// and the consecutive-failure counter — one static statement. A restart
+/// neither re-ramps instantly nor resets the count.
+pub async fn set_connection_backoff(
+    pool: &SqlitePool,
+    id: i64,
+    backoff_until: Option<&str>,
+    consecutive_failures: i64,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE calendar_connections SET backoff_until = ?, consecutive_failures = ? \
+         WHERE id = ?",
+    )
+    .bind(backoff_until)
+    .bind(consecutive_failures)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 02-04 (PD-15): persist the free-busy capability flag (sticky tri-state:
+/// `None` = unprobed, `Some(true)` = VFREEBUSY trusted, `Some(false)` =
+/// fall back to calendar-query permanently for this connection).
+pub async fn set_free_busy_supported(
+    pool: &SqlitePool,
+    id: i64,
+    supported: Option<bool>,
+) -> Result<()> {
+    sqlx::query("UPDATE calendar_connections SET free_busy_supported = ? WHERE id = ?")
+        .bind(supported)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Insert one booking inside the claim transaction; returns the full row.
 /// `utc_*` are DERIVED columns — the caller computes them via tz::local_to_utc
 /// (TIME-01: local + zone is the source of truth).
