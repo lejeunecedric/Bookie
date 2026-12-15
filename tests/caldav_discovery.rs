@@ -310,6 +310,31 @@ async fn auth_401_at_principal_maps_to_auth_failed() {
 }
 
 #[tokio::test]
+async fn server_quirk_405_at_principal_maps_to_server_quirk() {
+    let server = MockServer::start().await;
+    let base = format!("http://127.0.0.1:{}/", server.address().port());
+    Mock::given(method("GET"))
+        .and(path("/.well-known/caldav"))
+        .respond_with(ResponseTemplate::new(301).insert_header("location", "/remote.php/dav/"))
+        .mount(&server)
+        .await;
+    Mock::given(method("PROPFIND"))
+        .and(path("/remote.php/dav/"))
+        .respond_with(ResponseTemplate::new(405))
+        .mount(&server)
+        .await;
+    let results = discover(&base, USER, &secret(), true).await;
+    let principal = step(&results, "principal");
+    assert_eq!(
+        principal.status,
+        StepStatus::ServerQuirk,
+        "405 at principal must map to ServerQuirk, got {:?}: {}",
+        principal.status,
+        principal.detail
+    );
+}
+
+#[tokio::test]
 async fn forbidden_at_home_maps_to_forbidden() {
     let server = MockServer::start().await;
     let base = format!("http://127.0.0.1:{}/", server.address().port());
