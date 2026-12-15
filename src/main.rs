@@ -32,6 +32,12 @@ enum Command {
         #[arg(long)]
         password: Option<String>,
     },
+    /// Test CalDAV connectivity: walk the discovery chain and report each step
+    CaldavTest {
+        /// Path to config.toml (default search: ./config.toml then /etc/bookie/config.toml)
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -44,6 +50,12 @@ fn main() -> Result<()> {
                 .block_on(serve(config))?;
         }
         Some(Command::HashPassword { password }) => hash_password(password)?,
+        Some(Command::CaldavTest { config }) => {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?
+                .block_on(caldav_test(config))?;
+        }
         None => {
             // No subcommand: print help and exit non-zero like a normal CLI.
             use clap::CommandFactory;
@@ -147,4 +159,79 @@ fn init_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
+}
+
+/// `bookie caldav-test`: walk the CalDAV discovery chain for every `[[caldav]]`
+/// entry and print step-level results (step, name, status, detail). Exits 0
+/// only if every step of every account succeeded (CAL-01 / D-10).
+async fn caldav_test(config_path: Option<PathBuf>) -> Result<()> {
+    let file_cfg =
+        bookie::config::load_config_or_default(config_path.as_deref()).context("loading config")?;
+    if file_cfg.caldav.is_empty() {
+        println!("no [[caldav]] entries in config — nothing to test");
+        return Ok(());
+    }
+    let mut any_failed = false;
+    for (i, cal) in file_cfg.caldav.iter().enumerate() {
+        if file_cfg.caldav.len() > 1 {
+            println!("\n=== [[caldav]] #{i}: {} ===", cal.url);
+        }
+        let results = bookie::calendar::discovery::discover(
+            &cal.url,
+            &cal.username,
+            &cal.password,
+            cal.allow_private,
+        )
+        .await;
+        for r in &results {
+            println!(
+                "step {}/{}: {} — {}",
+                r.step,
+                r.name,
+                status_label(r.status),
+                r.detail
+            );
+        }
+        if results
+            .iter()
+            .any(|r| r.status != bookie::calendar::discovery::StepStatus::Ok)
+        {
+            any_failed = true;
+        }
+        // PD-7: Google retired app passwords, so a 401 on a google host means
+        // the account must be bridged via OAuth2. One line, no lecture.
+        let auth_failed = results
+            .iter()
+            .any(|r| r.status == bookie::calendar::discovery::StepStatus::AuthFailed);
+        if auth_failed
+            && let Some(host) = bookie::calendar::ssrf::url_host(&cal.url)
+            && host.to_ascii_lowercase().contains("google")
+        {
+            println!(
+                "hint: Google CalDAV requires OAuth2 — sync via vdirsyncer/DavX5 into a local password-protected calendar (see README)"
+            );
+        }
+    }
+    // Flush before process::exit (which does not run Rust stdout destructors).
+    io::stdout().flush().ok();
+    if any_failed {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn status_label(status: bookie::calendar::discovery::StepStatus) -> &'static str {
+    use bookie::calendar::discovery::StepStatus as S;
+    match status {
+        S::Ok => "ok",
+        S::Unresolvable => "unresolvable",
+        S::Connect => "connect-error",
+        S::Timeout => "timeout",
+        S::Blocked => "blocked",
+        S::AuthFailed => "auth-failed",
+        S::Forbidden => "forbidden",
+        S::NotFound => "not-found",
+        S::ProxyTrap => "proxy-trap",
+        S::ServerQuirk => "server-quirk",
+    }
 }

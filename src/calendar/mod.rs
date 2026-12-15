@@ -8,6 +8,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
+pub mod discovery;
 pub mod ssrf;
 
 /// A busy interval on the host's calendar, as UTC instants.
