@@ -60,6 +60,13 @@ impl Store {
             .connect_with(opts)
             .await?;
         run_migrations(&pool).await?;
+        // SEC-04 / TM-P2-04: the DB file can hold opaque CalDAV credential
+        // bytes; lock it to owner-only. A failure on the MAIN file is a boot
+        // error (a fresh world-readable credential store must never run);
+        // the -wal/-shm siblings are best-effort (warn) — they may not exist
+        // yet, and a mid-run recreation falling back to umask perms is the
+        // accepted residual risk (re-asserted at every connect).
+        secure_db_files(db_path)?;
         Ok(Self { pool })
     }
 
@@ -92,4 +99,35 @@ async fn run_migrations(pool: &SqlitePool) -> Result<()> {
         // MigrateError's exact shape changed across sqlx versions (port note
         // #1); stringifying keeps this conversion version-proof.
         .map_err(|e| DbError::Migrate(e.to_string()))
+}
+
+/// Set 0600 on the DB file and, best-effort, on the WAL siblings. Unix only
+/// (Windows has no POSIX mode bits; NTFS ACLs are out of scope for v1).
+#[cfg(unix)]
+fn secure_db_files(db_path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let perms = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(db_path, perms.clone()).map_err(|e| DbError::Io {
+        context: format!("setting 0600 on {}", db_path.display()),
+        source: e,
+    })?;
+    for suffix in ["-wal", "-shm"] {
+        let sibling = format!("{}{}", db_path.display(), suffix);
+        match std::fs::set_permissions(&sibling, perms.clone()) {
+            Ok(()) => {}
+            // Not created yet (or already cleaned up): fine, best-effort.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(
+                error = %e,
+                path = %sibling,
+                "could not set 0600 on WAL sibling — continuing (best-effort, TM-P2-04)"
+            ),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn secure_db_files(_db_path: &Path) -> Result<()> {
+    Ok(())
 }

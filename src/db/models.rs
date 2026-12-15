@@ -5,7 +5,7 @@
 use sqlx::sqlite::SqlitePool;
 use sqlx::{Executor, FromRow, Sqlite};
 
-use crate::config::{DateOverride, EventTypeDef, OverrideKind, WeeklyHours};
+use crate::config::{CaldavSection, DateOverride, EventTypeDef, OverrideKind, WeeklyHours};
 
 use super::{DbError, Result};
 
@@ -322,6 +322,64 @@ pub async fn seed_date_overrides(pool: &SqlitePool, overrides: &[DateOverride]) 
         .await?;
     }
     Ok(())
+}
+
+/// Seed the [[caldav]] config connections into `calendar_connections` (D-11).
+/// Idempotent upsert keyed on `(base_url, username)`: re-runs UPDATE the
+/// existing row (keeping its id) instead of duplicating it. `password_bytes`
+/// is an OPAQUE BLOB (SEC-04): the SecretString's bytes written once via the
+/// named `expose()` path — never plaintext in logs, never in a TEXT column.
+/// Calendars rows are NOT seeded here: discovery (02-02) owns them.
+pub async fn seed_caldav_connections(
+    pool: &SqlitePool,
+    connections: &[CaldavSection],
+) -> Result<()> {
+    for cal in connections {
+        let existing: Option<(i64,)> =
+            sqlx::query_as("SELECT id FROM calendar_connections WHERE base_url = ? AND username = ?")
+                .bind(&cal.url)
+                .bind(&cal.username)
+                .fetch_optional(pool)
+                .await?;
+        match existing {
+            Some((id,)) => {
+                sqlx::query(
+                    "UPDATE calendar_connections SET password_bytes = ?1, allow_private = ?2 WHERE id = ?3",
+                )
+                .bind(cal.password.expose().as_bytes())
+                .bind(cal.allow_private as i64)
+                .bind(id)
+                .execute(pool)
+                .await?;
+            }
+            None => {
+                sqlx::query(
+                    "INSERT INTO calendar_connections (base_url, username, password_bytes, enabled, allow_private) \
+                     VALUES (?, ?, ?, 1, ?)",
+                )
+                .bind(&cal.url)
+                .bind(&cal.username)
+                .bind(cal.password.expose().as_bytes())
+                .bind(cal.allow_private as i64)
+                .execute(pool)
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// D-12 exclusion matching (consumed by 02-02 discovery): an entry excludes
+/// a calendar when it equals the display_name (case-insensitive) or is a
+/// case-insensitive substring of the calendar URL. Pure function — no DB
+/// access — so 02-02 can unit-test the match rules directly.
+pub fn excluded_by_list(cal_url: &str, display_name: &str, excludes: &[String]) -> bool {
+    let url_lc = cal_url.to_lowercase();
+    let name_lc = display_name.to_lowercase();
+    excludes.iter().any(|ex| {
+        let ex_lc = ex.to_lowercase();
+        name_lc == ex_lc || url_lc.contains(&ex_lc)
+    })
 }
 
 /// Insert one booking inside the claim transaction; returns the full row.
