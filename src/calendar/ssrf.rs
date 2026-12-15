@@ -122,9 +122,7 @@ pub enum SsrfBlock {
     /// DNS resolution failed. Boot treats this as a warning and continues
     /// (Phase 1's own test config uses an unresolvable example.com host);
     /// the request-time check fail-closes per D-13 (02-02).
-    Unresolvable {
-        host: String,
-    },
+    Unresolvable { host: String },
 }
 
 /// Unwrap v4-mapped IPv6 (`::ffff:a.b.c.d`) to the plain v4 address.
@@ -216,11 +214,7 @@ pub fn url_host(url: &str) -> Option<&str> {
             _ => authority,
         }
     };
-    if host.is_empty() {
-        None
-    } else {
-        Some(host)
-    }
+    if host.is_empty() { None } else { Some(host) }
 }
 
 #[cfg(test)]
@@ -231,16 +225,25 @@ mod tests {
     fn v4_mapped_unwrap_precedes_classification() {
         // The std trap (research C4): mapped loopback must classify as v4.
         let expected: IpAddr = "127.0.0.1".parse().unwrap();
-        assert_eq!(unwrap_v4_mapped("::ffff:127.0.0.1".parse().unwrap()), expected);
+        assert_eq!(
+            unwrap_v4_mapped("::ffff:127.0.0.1".parse().unwrap()),
+            expected
+        );
         let public: IpAddr = "2001:4860:4860::8888".parse().unwrap();
         assert_eq!(unwrap_v4_mapped(public), public);
     }
 
     #[test]
     fn url_host_strips_userinfo_and_port() {
-        assert_eq!(url_host("https://u:***@caldav.lan:8443/dav"), Some("caldav.lan"));
+        assert_eq!(
+            url_host("https://u:***@caldav.lan:8443/dav"),
+            Some("caldav.lan")
+        );
         assert_eq!(url_host("http://10.0.0.5:8080"), Some("10.0.0.5"));
         assert_eq!(url_host("https://[fd00::1]:443/x?y=1"), Some("fd00::1"));
-        assert_eq!(url_host("https://caldav.example.com"), Some("caldav.example.com"));
+        assert_eq!(
+            url_host("https://caldav.example.com"),
+            Some("caldav.example.com")
+        );
     }
 }

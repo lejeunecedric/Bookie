@@ -27,7 +27,10 @@ fn blocks_rfc1918_and_loopback() {
         "192.168.0.1",
         "192.168.255.255",
     ] {
-        assert!(ssrf::ip_is_blocked(ip(blocked)), "{blocked} must be blocked");
+        assert!(
+            ssrf::ip_is_blocked(ip(blocked)),
+            "{blocked} must be blocked"
+        );
     }
     // Just outside the ranges stays allowed.
     for allowed in [
@@ -65,7 +68,10 @@ fn blocks_linklocal_metadata_and_cgnat() {
         "240.0.0.1",
         "255.255.255.255",
     ] {
-        assert!(ssrf::ip_is_blocked(ip(blocked)), "{blocked} must be blocked");
+        assert!(
+            ssrf::ip_is_blocked(ip(blocked)),
+            "{blocked} must be blocked"
+        );
     }
     for allowed in [
         "8.8.8.8",
@@ -126,9 +132,17 @@ fn blocks_ula_linklocal_multicast_v6() {
         "2001:db8::1",
         "2001:db8:ffff::1",
     ] {
-        assert!(ssrf::ip_is_blocked(ip(blocked)), "{blocked} must be blocked");
+        assert!(
+            ssrf::ip_is_blocked(ip(blocked)),
+            "{blocked} must be blocked"
+        );
     }
-    for allowed in ["2001:4860:4860::8888", "2606:4700:4700::1111", "2001:db9::1", "fe70::1"] {
+    for allowed in [
+        "2001:4860:4860::8888",
+        "2606:4700:4700::1111",
+        "2001:db9::1",
+        "fe70::1",
+    ] {
         assert!(
             !ssrf::ip_is_blocked(ip(allowed)),
             "{allowed} must be allowed"
@@ -184,14 +198,16 @@ fn resolve_and_check_rejects_blocked_host() {
 fn resolve_rejects_blocked_caldav_url() {
     // Behavior contract (plan 02-01 Task 1): resolve() on a config with
     // url = "https://127.0.0.1/dav/" returns Err naming caldav + the range.
-    let mut fc = FileConfig::default();
-    fc.caldav = vec![CaldavSection {
-        url: "https://127.0.0.1/dav/".into(),
-        username: "alice".into(),
-        password: SecretString::new("fixture-not-a-secret".into()),
-        allow_private: false,
-        exclude_calendars: vec![],
-    }];
+    let fc = FileConfig {
+        caldav: vec![CaldavSection {
+            url: "https://127.0.0.1/dav/".into(),
+            username: "alice".into(),
+            password: SecretString::new("fixture-not-a-secret".into()),
+            allow_private: false,
+            exclude_calendars: vec![],
+        }],
+        ..FileConfig::default()
+    };
     let err = resolve(fc).expect_err("blocked caldav URL must abort boot");
     let msg = err.to_string();
     assert!(msg.contains("caldav"), "{msg}");
@@ -200,14 +216,16 @@ fn resolve_rejects_blocked_caldav_url() {
 
 #[test]
 fn resolve_allows_private_for_lan_calendar() {
-    let mut fc = FileConfig::default();
-    fc.caldav = vec![CaldavSection {
-        url: "https://192.168.1.10/dav/".into(),
-        username: "alice".into(),
-        password: SecretString::new("fixture-not-a-secret".into()),
-        allow_private: true,
-        exclude_calendars: vec![],
-    }];
+    let fc = FileConfig {
+        caldav: vec![CaldavSection {
+            url: "https://192.168.1.10/dav/".into(),
+            username: "alice".into(),
+            password: SecretString::new("fixture-not-a-secret".into()),
+            allow_private: true,
+            exclude_calendars: vec![],
+        }],
+        ..FileConfig::default()
+    };
     let rt = resolve(fc).expect("allow_private = true must resolve");
     assert!(rt.caldav[0].allow_private);
     assert!(rt.caldav[0].exclude_calendars.is_empty());
@@ -227,7 +245,10 @@ fn url_host_extracts_host_and_rejects_non_http() {
         ssrf::url_host("https://user:***@caldav.lan:8443"),
         Some("caldav.lan")
     );
-    assert_eq!(ssrf::url_host("https://[fd00::1]:8443/dav"), Some("fd00::1"));
+    assert_eq!(
+        ssrf::url_host("https://[fd00::1]:8443/dav"),
+        Some("fd00::1")
+    );
     assert_eq!(ssrf::url_host("ftp://caldav.example.com/"), None);
     assert_eq!(ssrf::url_host("caldav.example.com/dav"), None);
     assert_eq!(ssrf::url_host("https:///dav"), None);

@@ -335,12 +335,13 @@ pub async fn seed_caldav_connections(
     connections: &[CaldavSection],
 ) -> Result<()> {
     for cal in connections {
-        let existing: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM calendar_connections WHERE base_url = ? AND username = ?")
-                .bind(&cal.url)
-                .bind(&cal.username)
-                .fetch_optional(pool)
-                .await?;
+        let existing: Option<(i64,)> = sqlx::query_as(
+            "SELECT id FROM calendar_connections WHERE base_url = ? AND username = ?",
+        )
+        .bind(&cal.url)
+        .bind(&cal.username)
+        .fetch_optional(pool)
+        .await?;
         match existing {
             Some((id,)) => {
                 sqlx::query(
