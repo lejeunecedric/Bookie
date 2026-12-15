@@ -183,13 +183,20 @@ pub struct SmtpSection {
     pub from: String,
 }
 
-/// Inert in Phase 1 (CalDAV lands Phase 2); parsed so config is schema-ready.
+/// CalDAV connection (Phase 2, D-10): config-driven, seeded into
+/// `calendar_connections` at boot (D-11). `allow_private` opts a LAN
+/// calendar out of the SSRF blocklist (SEC-02); `exclude_calendars` skips
+/// calendars from busy checks, matched case-insensitively against the
+/// discovered display_name (equality) or URL (substring) (D-12).
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct CaldavSection {
     pub url: String,
     pub username: String,
     pub password: SecretString,
+    /// Default false: private/loopback/link-local ranges are blocked (SEC-02).
+    pub allow_private: bool,
+    pub exclude_calendars: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -510,6 +517,39 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
 
     let weekly = parse_weekly(&fc.availability.weekly, "availability.weekly")?;
     let date_overrides = parse_date_overrides(&fc.availability.date_overrides)?;
+
+    // SEC-02 / TM-P2-01: every [[caldav]] URL is SSRF-checked at boot
+    // (D-13). A resolved address inside the default-deny blocklist aborts
+    // startup and names the entry, unless that connection opted into
+    // allow_private. An UNRESOLVABLE host is a warning, not an abort: the
+    // request-time check in 02-02 fail-closes (and Phase 1's own fixtures
+    // use example.com hostnames that do not resolve in CI).
+    for (i, cal) in fc.caldav.iter().enumerate() {
+        let prefix = format!("caldav[{i}]");
+        let Some(host) = crate::calendar::ssrf::url_host(&cal.url) else {
+            return Err(ConfigError::Invalid(format!(
+                "{prefix}.url: must be an http(s) URL: '{}'",
+                cal.url
+            )));
+        };
+        match crate::calendar::ssrf::resolve_and_check(host, cal.allow_private) {
+            Ok(_) => {}
+            Err(crate::calendar::ssrf::SsrfBlock::Blocked { offenders, .. }) => {
+                let ranges: Vec<String> =
+                    offenders.iter().map(|(_, cidr)| cidr.to_string()).collect();
+                return Err(ConfigError::Invalid(format!(
+                    "{prefix}.url resolves to blocked range {} — set allow_private = true only for trusted LAN calendars",
+                    ranges.join(", ")
+                )));
+            }
+            Err(crate::calendar::ssrf::SsrfBlock::Unresolvable { .. }) => {
+                tracing::warn!(
+                    host,
+                    "caldav host did not resolve at boot — continuing; the request-time check fail-closes (D-13)"
+                );
+            }
+        }
+    }
 
     Ok(RuntimeConfig {
         server: ServerConfig {

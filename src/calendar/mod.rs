@@ -8,6 +8,8 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
+pub mod ssrf;
+
 /// A busy interval on the host's calendar, as UTC instants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Interval {
