@@ -62,6 +62,23 @@ pub async fn boot_open(cfg: RuntimeConfig) -> Result<(Store, RuntimeConfig), Boo
     Ok((store, cfg))
 }
 
+/// 02-03 boot swap (D-10/D-11): a configured CalDAV connection gets the
+/// real [`calendar::caldav::CaldavProvider`]; calendar-less installs keep
+/// the Phase 1 [`calendar::NoopProvider`] byte-for-byte (green-state
+/// guarantee — and a CaldavProvider over an empty busy-calendar set is
+/// Healthy/empty at the provider level anyway).
+#[must_use]
+pub fn boot_provider(
+    store: std::sync::Arc<Store>,
+    cfg: std::sync::Arc<RuntimeConfig>,
+) -> std::sync::Arc<dyn calendar::CalendarProvider> {
+    if cfg.caldav.is_empty() {
+        std::sync::Arc::new(calendar::NoopProvider)
+    } else {
+        std::sync::Arc::new(calendar::caldav::CaldavProvider::new(store, cfg))
+    }
+}
+
 /// 02-03 (D-11/D-12): for each configured connection, run the 02-02
 /// discovery chain once — only when the connection has no `calendars` rows
 /// yet (idempotent across restarts) — and seed the discovered VEVENT

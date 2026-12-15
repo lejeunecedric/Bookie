@@ -86,10 +86,20 @@ pub async fn memory_store_seeded(cfg: &RuntimeConfig) -> Store {
 }
 
 pub fn router_for(store: Store, cfg: RuntimeConfig) -> Router {
+    router_with_calendar(Arc::new(store), Arc::new(cfg), Arc::new(NoopProvider))
+}
+
+/// 02-03 seam: the same production router with an injected provider — the
+/// CaldavProvider acceptance tests drive the real provider through it.
+pub fn router_with_calendar(
+    store: Arc<Store>,
+    cfg: Arc<RuntimeConfig>,
+    calendar: Arc<dyn bookie::calendar::CalendarProvider>,
+) -> Router {
     let state = AppState {
-        store: Arc::new(store),
-        cfg: Arc::new(cfg),
-        calendar: Arc::new(NoopProvider),
+        store,
+        cfg,
+        calendar,
         clock: fixed_now,
         rate: Arc::new(RateState::default()),
     };

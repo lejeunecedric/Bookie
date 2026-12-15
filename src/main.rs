@@ -104,10 +104,16 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     // The exact production sequence the acceptance tests drive.
     let (store, rt_cfg) = bookie::boot_open(rt_cfg).await.context("boot")?;
     let bind_addr = rt_cfg.server.bind_addr.clone();
+    // 02-03 boot swap (D-10/D-11): a configured CalDAV connection gets the
+    // real CaldavProvider; calendar-less installs keep the Phase 1
+    // NoopProvider byte-for-byte (green-state guarantee).
+    let store = std::sync::Arc::new(store);
+    let cfg = std::sync::Arc::new(rt_cfg);
+    let calendar = bookie::boot_provider(store.clone(), cfg.clone());
     let state = bookie::http::AppState {
-        store: std::sync::Arc::new(store),
-        cfg: std::sync::Arc::new(rt_cfg),
-        calendar: std::sync::Arc::new(bookie::calendar::NoopProvider),
+        store,
+        cfg,
+        calendar,
         clock: || chrono::Utc::now(),
         rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
     };

@@ -917,7 +917,7 @@ async fn render_slot(
     // the WHOLE page to zero slots — never "assume free", never a stale
     // window. Fresh cache within TTL is the only path that serves intervals
     // while a provider is down (that decision is made inside the provider).
-    let (busy_intervals, calendar_unreachable) = match state
+    let (provider_busy, calendar_unreachable) = match state
         .calendar
         .busy_read(win_from, win_to)
         .await
@@ -949,7 +949,7 @@ async fn render_slot(
         }
     };
     let mut busy = taken_busy;
-    busy.extend(busy_intervals);
+    busy.extend(provider_busy);
 
     let spec = SlotSpec {
         duration_min: et.duration_min as u32,

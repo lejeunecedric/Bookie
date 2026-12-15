@@ -6,7 +6,7 @@
 //! `EmailSender` injection precedent).
 //!
 //! Phase 2 (02-03) evolves the seam per research §4.3 / correction C5: the
-//! Phase 1 `busy_intervals -> Vec<Interval>` signature cannot express the
+//! Phase 1 Vec-returning provider signature cannot express the
 //! BOOK-06 fail-closed states (D-13), so the trait method is now
 //! [`CalendarProvider::busy_read`] returning `Result<BusyRead, ProviderError>`
 //! — intervals plus a [`CalendarHealth`] verdict the call site must honor.
@@ -16,6 +16,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
 pub mod cache;
+pub mod caldav;
 pub mod discovery;
 pub mod ssrf;
 
@@ -104,8 +105,8 @@ pub trait CalendarProvider: Send + Sync {
     ///
     /// Fail-closed contract (D-13 / BOOK-06, ARCHITECTURE Pattern 3): an
     /// `Err` or [`CalendarHealth::Unreachable`] means "show no slots",
-    /// never "assume free". The old Phase 1 `busy_intervals -> Vec<Interval>`
-    /// signature could not express those states (research §4.3 / C5).
+    /// never "assume free". The old Phase 1 Vec-returning signature could
+    /// not express those states (research §4.3 / C5).
     async fn busy_read(
         &self,
         from: DateTime<Utc>,
