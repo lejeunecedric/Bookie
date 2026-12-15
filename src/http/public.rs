@@ -954,6 +954,10 @@ async fn render_slot(
     let spec = SlotSpec {
         duration_min: et.duration_min as u32,
         slot_increment_min: et.slot_increment_min as u32,
+        buffer_before_min: et.buffer_before_min as u32,
+        buffer_after_min: et.buffer_after_min as u32,
+        min_notice_min: et.min_notice_min as u32,
+        booking_window_days: et.booking_window_days as u32,
     };
     let per_day: Vec<Vec<OpenSlot>> = if calendar_unreachable {
         // TM-P2-09: fail-closed applies PAGE-WIDE — zero slots, all 14 days.

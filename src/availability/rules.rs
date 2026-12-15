@@ -4,10 +4,13 @@
 //! resolver and the engine); this module re-exports them under the engine's
 //! names so `availability` stays self-describing without duplicating types.
 //!
-//! Inert until Phase 2 (D-01): the event-type rule fields `buffer_before_min`
-//! / `buffer_after_min` / `min_notice_min` / `booking_window_days` are parsed
-//! and stored but NOT applied by the engine — the engine's only time filters
-//! are DST-gap exclusion, past-slot exclusion, and busy overlap.
+//! Enforced from Phase 2 (AVAIL-02): the event-type rule fields
+//! `buffer_before_min` / `buffer_after_min` / `min_notice_min` /
+//! `booking_window_days` are applied by the engine (`engine::day_outcome` /
+//! `engine::compute_slots`) — buffers expand every busy interval before the
+//! overlap test (PD-17), min-notice and the booking window filter candidate
+//! slots (PD-18), and per-event custom weekly hours take precedence over
+//! the global set (PD-19).
 
 /// Weekly hours in the host zone: `day_of_week` 0 = Monday .. 6 = Sunday,
 /// `start_min`/`end_min` are minutes since midnight (host wall-clock).

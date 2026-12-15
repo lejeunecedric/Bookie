@@ -115,12 +115,13 @@ pub struct EventTypeDef {
     pub video: String,
     pub jitsi_host: Option<String>,
     pub video_url_template: Option<String>,
-    // --- rule fields: parsed now, enforced from Phase 2 (inert, D-01) ---
+    // --- rule fields: parsed since Phase 1 (D-01); enforced by the engine since 02-05 ---
     pub buffer_before_min: u32,
     pub buffer_after_min: u32,
     pub min_notice_min: u32,
     pub booking_window_days: u32,
-    /// Per-event custom weekly hours (inert until Phase 2).
+    /// Per-event custom weekly hours (seeded into availability_rules per event
+    /// id; PD-19).
     pub hours: Vec<WeeklyHoursRaw>,
 }
 
@@ -351,7 +352,7 @@ fn parse_hhmm(s: &str) -> Option<u32> {
 }
 
 /// Weekday name → 0..=6 (Monday = 0). Accepts full and 3-letter names.
-fn parse_day_name(s: &str) -> Option<u32> {
+pub(crate) fn parse_day_name(s: &str) -> Option<u32> {
     match s.trim().to_ascii_lowercase().as_str() {
         "monday" | "mon" => Some(0),
         "tuesday" | "tue" => Some(1),
@@ -511,7 +512,7 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
                 et.video
             )));
         }
-        // custom hours are parsed-but-inert until Phase 2, but still validated
+        // custom hours are parsed and validated here; enforcement lives in the engine (02-05)
         parse_weekly(&et.hours, &format!("{prefix}.hours"))?;
     }
 

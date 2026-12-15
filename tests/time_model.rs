@@ -43,6 +43,11 @@ fn spec(duration: u32, increment: u32) -> SlotSpec {
     SlotSpec {
         duration_min: duration,
         slot_increment_min: increment,
+        // Rule fields 0 = Phase 1 behavior (02-05 Task 1).
+        buffer_before_min: 0,
+        buffer_after_min: 0,
+        min_notice_min: 0,
+        booking_window_days: 0,
     }
 }
 

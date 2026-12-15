@@ -147,8 +147,9 @@ pub async fn booking_by_id<'e, E: Executor<'e, Database = Sqlite>>(
     .map_err(DbError::from)
 }
 
-/// Global weekly rules (event_type_id IS NULL; per-event hours are inert
-/// until Phase 2).
+/// Global weekly rules (event_type_id IS NULL). Per-event custom hours are
+/// seeded per event id by `seed_event_types` and read via
+/// `weekly_rules_for_event` (PD-19).
 pub async fn weekly_rules<'e, E: Executor<'e, Database = Sqlite>>(
     exec: E,
 ) -> Result<Vec<WeeklyRuleRow>> {
@@ -157,6 +158,25 @@ pub async fn weekly_rules<'e, E: Executor<'e, Database = Sqlite>>(
          FROM availability_rules WHERE event_type_id IS NULL \
          ORDER BY day_of_week, start_hhmm",
     )
+    .fetch_all(exec)
+    .await
+    .map_err(DbError::from)
+}
+
+/// Event-scoped weekly rules (PD-19): the `availability_rules` rows carrying
+/// `event_type_id = ?`. The render path AND the booking-submit path use
+/// these when non-empty, else fall back to the global [`weekly_rules`] —
+/// one lookup shape so display and submit never diverge.
+pub async fn weekly_rules_for_event<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    event_type_id: i64,
+) -> Result<Vec<WeeklyRuleRow>> {
+    sqlx::query_as::<_, WeeklyRuleRow>(
+        "SELECT id, event_type_id, day_of_week, start_hhmm, end_hhmm \
+         FROM availability_rules WHERE event_type_id = ? \
+         ORDER BY day_of_week, start_hhmm",
+    )
+    .bind(event_type_id)
     .fetch_all(exec)
     .await
     .map_err(DbError::from)
@@ -222,14 +242,16 @@ pub async fn overlap_exists<'e, E: Executor<'e, Database = Sqlite>>(
 // ---------------------------------------------------------------------------
 
 /// SELECT-then-INSERT/UPDATE per slug (MoriNet `ensure_admin` idiom): re-runs
-/// are safe and keep row ids (and booking FKs) stable.
+/// are safe and keep row ids (and booking FKs) stable. Per-event custom
+/// weekly hours (PD-19) are delete-then-inserted per event id in the same
+/// pass, so re-runs never duplicate them.
 pub async fn seed_event_types(pool: &SqlitePool, defs: &[EventTypeDef]) -> Result<()> {
     for et in defs {
         let existing: Option<(i64,)> = sqlx::query_as("SELECT id FROM event_types WHERE slug = ?")
             .bind(&et.slug)
             .fetch_optional(pool)
             .await?;
-        match existing {
+        let id = match existing {
             Some((id,)) => {
                 sqlx::query(
                     "UPDATE event_types SET title = ?1, description = ?2, duration_min = ?3, \
@@ -252,29 +274,59 @@ pub async fn seed_event_types(pool: &SqlitePool, defs: &[EventTypeDef]) -> Resul
                 .bind(id)
                 .execute(pool)
                 .await?;
+                id
             }
-            None => {
-                sqlx::query(
-                    "INSERT INTO event_types (slug, title, description, duration_min, \
+            None => sqlx::query(
+                "INSERT INTO event_types (slug, title, description, duration_min, \
                      slot_increment_min, buffer_before_min, buffer_after_min, min_notice_min, \
                      booking_window_days, video_mode, jitsi_host, video_url_template) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                )
-                .bind(&et.slug)
-                .bind(&et.title)
-                .bind(&et.description)
-                .bind(et.duration_min as i64)
-                .bind(et.slot_increment_min as i64)
-                .bind(et.buffer_before_min as i64)
-                .bind(et.buffer_after_min as i64)
-                .bind(et.min_notice_min as i64)
-                .bind(et.booking_window_days as i64)
-                .bind(&et.video)
-                .bind(et.jitsi_host.as_deref())
-                .bind(et.video_url_template.as_deref())
-                .execute(pool)
-                .await?;
+            )
+            .bind(&et.slug)
+            .bind(&et.title)
+            .bind(&et.description)
+            .bind(et.duration_min as i64)
+            .bind(et.slot_increment_min as i64)
+            .bind(et.buffer_before_min as i64)
+            .bind(et.buffer_after_min as i64)
+            .bind(et.min_notice_min as i64)
+            .bind(et.booking_window_days as i64)
+            .bind(&et.video)
+            .bind(et.jitsi_host.as_deref())
+            .bind(et.video_url_template.as_deref())
+            .execute(pool)
+            .await?
+            .last_insert_rowid(),
+        };
+        // PD-19: per-event custom weekly hours, delete-then-insert per event
+        // id (idempotent on re-run; global rows carry NULL and are untouched).
+        sqlx::query("DELETE FROM availability_rules WHERE event_type_id = ?")
+            .bind(id)
+            .execute(pool)
+            .await?;
+        for w in &et.hours {
+            // config validation rejects bad day names/times at resolve(), so
+            // the defensive skips here only guard direct seeder callers.
+            let Some(day_of_week) = crate::config::parse_day_name(&w.day) else {
+                continue;
+            };
+            let (Some(start_min), Some(end_min)) = (parse_hhmm(&w.start), parse_hhmm(&w.end))
+            else {
+                continue;
+            };
+            if start_min >= end_min {
+                continue;
             }
+            sqlx::query(
+                "INSERT INTO availability_rules (event_type_id, day_of_week, start_hhmm, end_hhmm) \
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(day_of_week as i64)
+            .bind(hhmm(start_min))
+            .bind(hhmm(end_min))
+            .execute(pool)
+            .await?;
         }
     }
     Ok(())

@@ -413,6 +413,11 @@ fn dst_agreement_utc_busy_equals_local_wall_clock_grid() {
     let spec = SlotSpec {
         duration_min: 30,
         slot_increment_min: 15,
+        // Rule fields 0 = Phase 1 behavior (02-05 Task 1).
+        buffer_before_min: 0,
+        buffer_after_min: 0,
+        min_notice_min: 0,
+        booking_window_days: 0,
     };
     let now = utc("2027-03-01T00:00:00Z");
     for offset in 0..6i64 {
