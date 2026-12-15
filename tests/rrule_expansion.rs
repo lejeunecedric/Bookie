@@ -10,7 +10,7 @@ use bookie::availability::{SlotSpec, compute_slots, local_to_utc};
 use bookie::calendar::Interval;
 use bookie::calendar::rrule::{MAX_OCCURRENCES, expand_calendar_data};
 use bookie::config::WeeklyHours;
-use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Timelike, Utc};
 use chrono_tz::Tz;
 
 const WEEKLY_TUESDAY: &str = include_str!("fixtures/caldav/weekly_tuesday.ics");

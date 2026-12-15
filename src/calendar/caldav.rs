@@ -41,14 +41,17 @@ pub const MAX_CALDAV_BODY_BYTES: usize = 10 * 1024 * 1024;
 const MAX_XML_EVENTS: u64 = 1_000_000;
 
 /// Real provider: reads the host's busy calendars from CalDAV.
+/// PD-16: in-flight refreshes per (connection, window) — the single-flight
+/// dedup map. A type alias keeps the struct field readable (clippy:
+/// `type_complexity`).
+type FlightMap = HashMap<(i64, (String, String)), Arc<tokio::sync::OnceCell<ConnectionRefresh>>>;
+
 pub struct CaldavProvider {
     store: Arc<Store>,
     cfg: Arc<RuntimeConfig>,
     /// PD-16: single-flight dedup — one in-flight refresh per
     /// (connection, window); N concurrent pageviews fire ≤1 REPORT.
-    flights: tokio::sync::Mutex<
-        HashMap<(i64, (String, String)), Arc<tokio::sync::OnceCell<ConnectionRefresh>>>,
-    >,
+    flights: tokio::sync::Mutex<FlightMap>,
     /// PD-14: per-connection last provider-request instant (in-memory, per
     /// boot) — enforces the ≥1 s request floor (iCloud quirk). The persisted
     /// backoff (`backoff_until`) is separate and survives restarts.
@@ -206,6 +209,7 @@ impl CaldavProvider {
     /// (connection, window) key performs `refresh_once`; concurrent callers
     /// await the same shared result. The flight is retired once resolved
     /// (idempotently — only by a caller that still owns the entry).
+    #[allow(clippy::too_many_arguments)]
     async fn refresh_shared(
         &self,
         pool: &sqlx::sqlite::SqlitePool,
@@ -255,6 +259,7 @@ impl CaldavProvider {
     /// then per calendar serve from cache or fetch (free-busy fast path →
     /// calendar-query fallback), upsert the cache, and persist the
     /// resilience state. Single-flight ⇒ exactly one caller runs this.
+    #[allow(clippy::too_many_arguments)]
     async fn refresh_once(
         &self,
         pool: &sqlx::sqlite::SqlitePool,
@@ -272,32 +277,31 @@ impl CaldavProvider {
         // PD-14 gate: while `now < backoff_until`, skip the provider entirely
         // — serve fresh cache or fail closed (D-13). No status write and no
         // counter change: `last_error` stays set for the dashboard.
-        if let Some(until) = resilience.as_ref().and_then(|r| r.backoff_until.as_deref()) {
-            if let Ok(until_dt) = DateTime::parse_from_rfc3339(until) {
-                if until_dt.with_timezone(&Utc) > Utc::now() {
-                    let mut intervals = Vec::new();
-                    let mut failures = 0usize;
-                    for cal in cals {
-                        match cache::cached_busy(
-                            pool,
-                            cal.calendar_id,
-                            range_start,
-                            range_end,
-                            cache::BUSY_CACHE_TTL_SECS,
-                        )
-                        .await
-                        {
-                            Ok(Some(cached)) => intervals.extend(cached),
-                            _ => failures += 1,
-                        }
-                    }
-                    return ConnectionRefresh {
-                        intervals,
-                        failures,
-                        first_error_variant: None,
-                    };
+        if let Some(until) = resilience.as_ref().and_then(|r| r.backoff_until.as_deref())
+            && let Ok(until_dt) = DateTime::parse_from_rfc3339(until)
+            && until_dt.with_timezone(&Utc) > Utc::now()
+        {
+            let mut intervals = Vec::new();
+            let mut failures = 0usize;
+            for cal in cals {
+                match cache::cached_busy(
+                    pool,
+                    cal.calendar_id,
+                    range_start,
+                    range_end,
+                    cache::BUSY_CACHE_TTL_SECS,
+                )
+                .await
+                {
+                    Ok(Some(cached)) => intervals.extend(cached),
+                    _ => failures += 1,
                 }
             }
+            return ConnectionRefresh {
+                intervals,
+                failures,
+                first_error_variant: None,
+            };
         }
         // Normal path: per calendar, cache first (PD-9/PD-10: a fresh cache
         // hit is the ONLY path that serves while a provider is down), then
@@ -798,7 +802,7 @@ fn backoff_delay(consecutive: i64, retry_after: Option<Duration>) -> Duration {
         return ra.min(Duration::from_secs(CAP_SECS));
     }
     let exp = 2u64.saturating_mul(2u64.pow(consecutive.clamp(1, 16) as u32));
-    let capped = exp.min(CAP_SECS).max(1);
+    let capped = exp.clamp(1, CAP_SECS);
     // Full jitter, floored at 1 s: a persisted backoff is always observable
     // and never shorter than the request floor.
     let jittered: u64 = rand::random_range(1..=capped);

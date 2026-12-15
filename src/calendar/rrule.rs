@@ -187,7 +187,7 @@ pub fn expand_calendar_data(
             }
         }
     }
-    for (_uid, (masters, overrides)) in &by_uid {
+    for (masters, overrides) in by_uid.values() {
         let mut group: Vec<Occurrence> = Vec::new();
         for m in masters {
             match expand_series(m, window, host_zone, cap) {
@@ -320,13 +320,13 @@ fn apply_override(
             // override (no matching master instance) is ADDED — conservative:
             // real busy time is never dropped.
             Some(pos) => {
-                group.splice(pos..pos + 1, ov_occs.into_iter());
+                group.splice(pos..pos + 1, ov_occs);
             }
             None => group.extend(ov_occs),
         },
         RidKey::Instant(i) => match group.iter().position(|o| o.start == i) {
             Some(pos) => {
-                group.splice(pos..pos + 1, ov_occs.into_iter());
+                group.splice(pos..pos + 1, ov_occs);
             }
             None => group.extend(ov_occs),
         },
@@ -361,10 +361,7 @@ fn shape_of(event: &Event, start: &DatePerhapsTime, host_zone: &Tz) -> Option<Sh
             let end_utc = match event.get_end() {
                 Some(DatePerhapsTime::DateTime(end_cdt)) => cdt_to_utc(&end_cdt, host_zone)?,
                 // DURATION instead of DTEND.
-                _ => match event.property_value("DURATION") {
-                    Some(raw) => start_utc + parse_iso_duration(raw)?,
-                    None => return None,
-                },
+                _ => start_utc + parse_iso_duration(event.property_value("DURATION")?)?,
             };
             let duration = end_utc - start_utc;
             if duration <= chrono::Duration::zero() {
@@ -489,10 +486,10 @@ fn classify_value(s: &str, tzid: Option<&str>) -> ValueSpec {
         }
         return ValueSpec::Unparseable;
     }
-    if s.len() == 15 {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(s, "%Y%m%dT%H%M%S") {
-            return ValueSpec::LocalNaive(naive, tzid.map(str::to_string));
-        }
+    if s.len() == 15
+        && let Ok(naive) = NaiveDateTime::parse_from_str(s, "%Y%m%dT%H%M%S")
+    {
+        return ValueSpec::LocalNaive(naive, tzid.map(str::to_string));
     }
     ValueSpec::Unparseable
 }
