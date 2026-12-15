@@ -2,14 +2,14 @@
 //!
 //! `busy_read` per calendar: TTL cache read-through ([`super::cache`], PD-10)
 //! → `calendar-query` REPORT via the 02-02 resolve-then-pin client →
-//! 207 multistatus parse (quick-xml 0.42, discovery's idiom) → the
-//! research §1.4 expansion pipeline (drop CANCELLED, drop TRANSPARENT,
-//! DTSTART-anchored RRULE expansion via the icalendar `recurrence` feature,
-//! capped at [`MAX_OCCURRENCES`]) → merged UTC intervals → cache upsert +
-//! connection status write. Failures fail closed (D-13): the health
-//! aggregation decides `Healthy` / `Partial` / `Unreachable` for the render
-//! path, and an unparseable event or unknown TZID blocks the whole window
-//! (PD-12 — "a missing event is time that looks free").
+//! 207 multistatus parse (quick-xml 0.42, discovery's idiom) → the §1.4
+//! expansion pipeline, delegated to the PURE [`super::rrule`] module (02-04:
+//! EXDATE value forms, RECURRENCE-ID/RDATE merge, occurrence caps, DST
+//! anchoring) → merged UTC intervals → cache upsert + connection status
+//! write. Failures fail closed (D-13): the health aggregation decides
+//! `Healthy` / `Partial` / `Unreachable` for the render path, and an
+//! unparseable event or unknown TZID blocks the whole window (PD-12 — "a
+//! missing event is time that looks free").
 //!
 //! Server-side time-range filtering is never trusted (Radicale time-range
 //! bugs, Zoho empty `calendar-data`): every occurrence is re-filtered
@@ -19,14 +19,13 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use icalendar::{CalendarDateTime, Component, DatePerhapsTime};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use crate::calendar::{
-    BusyRead, CalendarHealth, CalendarProvider, Interval, ProviderError, cache, ssrf,
+    BusyRead, CalendarHealth, CalendarProvider, Interval, ProviderError, cache, rrule, ssrf,
 };
 use crate::config::RuntimeConfig;
 use crate::db::{Store, models};
@@ -35,10 +34,6 @@ use crate::db::{Store, models};
 /// error (fail-closed), never a buffer bomb. Content-Length is a hint; the
 /// stream is capped regardless.
 pub const MAX_CALDAV_BODY_BYTES: usize = 10 * 1024 * 1024;
-
-/// PD-12 minimal form: per-event occurrence cap. `limited` beyond the cap
-/// (or a failed expansion) ⇒ the event covers the whole requested window.
-const MAX_OCCURRENCES: u16 = 1000;
 
 /// TM-P2-10: XML event budget on top of the body cap — bounds parse work.
 const MAX_XML_EVENTS: u64 = 1_000_000;
@@ -186,7 +181,7 @@ impl CalendarProvider for CaldavProvider {
             CalendarHealth::Healthy
         };
         Ok(BusyRead {
-            intervals: merge_intervals(all),
+            intervals: rrule::merge_intervals(all),
             health,
         })
     }
@@ -248,9 +243,21 @@ async fn fetch_calendar_busy(
     let xml = String::from_utf8(buf).map_err(|_| ProviderError::Parse)?;
     let mut out = Vec::new();
     for blob in parse_multistatus_calendar_data(&xml)? {
-        out.extend(expand_calendar_data(&blob, from, to, host_zone));
+        // 02-04: the §1.4 expansion pipeline lives in the PURE rrule module;
+        // `failed_events > 0` still yields whole-window coverage via the
+        // outcome — no new health semantics (fail-closed is per-event, the
+        // read itself stays Healthy unless the transport failed).
+        let outcome =
+            rrule::expand_calendar_data(&blob, (from, to), &host_zone, rrule::MAX_OCCURRENCES);
+        if outcome.failed_events > 0 {
+            tracing::warn!(
+                failed_events = outcome.failed_events,
+                "calendar-data expansion failed closed — whole-window busy (PD-12/PD-13)"
+            );
+        }
+        out.extend(outcome.intervals);
     }
-    Ok(merge_intervals(out))
+    Ok(rrule::merge_intervals(out))
 }
 
 /// Map a transport error WITHOUT embedding the reqwest error string (it can
@@ -381,317 +388,12 @@ fn parse_multistatus_calendar_data(xml: &str) -> Result<Vec<String>, ProviderErr
     Ok(blobs)
 }
 
-/// The research §1.4 pipeline (PD-12 minimal form): parse → drop CANCELLED
-/// → drop TRANSPARENT → expand (capped) → filter to `[from, to)` → convert
-/// to UTC → merge. An unparseable blob fails closed as whole-window busy
-/// (PD-12: "a missing event is time that looks free").
-fn expand_calendar_data(
-    ics: &str,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-    host_zone: Tz,
-) -> Vec<Interval> {
-    let Ok(parsed) = icalendar::parser::read_calendar(ics) else {
-        return vec![Interval::new(from, to)];
-    };
-    let calendar: icalendar::Calendar = parsed.into();
-    let mut intervals = Vec::new();
-    for ce in calendar.calendar_events() {
-        let event = ce.event();
-        // §1.4 order: drop CANCELLED and TRANSPARENT before anything else.
-        if matches!(event.get_status(), Some(icalendar::EventStatus::Cancelled)) {
-            continue;
-        }
-        if event
-            .property_value("TRANSP")
-            .is_some_and(|v| v.eq_ignore_ascii_case("transparent"))
-        {
-            continue;
-        }
-        intervals.extend(expand_event(&ce, from, to, host_zone));
-    }
-    intervals
-}
-
-/// The resolved shape + duration of one VEVENT, decided BEFORE expansion so
-/// every fail-closed check happens without iteration.
-enum Shape {
-    /// PD-11: an all-day event blocks full host-zone day(s).
-    AllDay {
-        span_days: i64,
-    },
-    Timed {
-        duration: chrono::Duration,
-    },
-}
-
-/// Expand one VEVENT. Every fail-closed path (PD-12) returns the whole
-/// window: missing DTSTART, unknown TZID, missing end, unparseable series,
-/// or a capped (`limited`) series.
-fn expand_event(
-    ce: &icalendar::CalendarEvent<'_>,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-    host_zone: Tz,
-) -> Vec<Interval> {
-    let whole_window = || vec![Interval::new(from, to)];
-    let Some(start) = ce.get_start() else {
-        return whole_window();
-    };
-
-    let shape = match start {
-        DatePerhapsTime::Date(day) => {
-            let span_days = match ce.get_end() {
-                Some(DatePerhapsTime::Date(end_day)) => {
-                    let n = (end_day - day).num_days();
-                    if n < 1 {
-                        return whole_window(); // DTEND before DTSTART: malformed
-                    }
-                    n
-                }
-                // DATE DTSTART with a DATE-TIME DTEND is a mixed form
-                // (RFC 5545 forbids it) — fail closed.
-                Some(DatePerhapsTime::DateTime(_)) => return whole_window(),
-                // No DTEND: the universal convention is a one-day block.
-                None => 1,
-            };
-            Shape::AllDay { span_days }
-        }
-        DatePerhapsTime::DateTime(start_cdt) => {
-            let Some(start_utc) = cdt_to_utc(&start_cdt, host_zone) else {
-                return whole_window();
-            };
-            let end_utc = match ce.get_end() {
-                Some(DatePerhapsTime::DateTime(end_cdt)) => match cdt_to_utc(&end_cdt, host_zone) {
-                    Some(e) => e,
-                    None => return whole_window(),
-                },
-                // DURATION instead of DTEND (plan Task 2, step 4).
-                _ => match ce.property_value("DURATION") {
-                    Some(raw) => match parse_iso_duration(raw) {
-                        Some(dur) => start_utc + dur,
-                        None => return whole_window(),
-                    },
-                    None => return whole_window(),
-                },
-            };
-            let duration = end_utc - start_utc;
-            if duration <= chrono::Duration::zero() {
-                return whole_window();
-            }
-            Shape::Timed { duration }
-        }
-    };
-
-    // DTSTART-anchored expansion (research §1.4 — the Cal.com #30195
-    // phantom-busy fix): the set is built from the event's OWN
-    // DTSTART/RRULE/RDATE/EXDATE, never from the query range. The cap
-    // bounds the work; `limited` fails closed (PD-12).
-    let Ok(set) = ce.get_recurrence() else {
-        // Unknown TZID / malformed RRULE: fail closed (PD-12, research §8 Q5).
-        return whole_window();
-    };
-    let res = set.all(MAX_OCCURRENCES);
-    if res.limited {
-        // Pathological series (PD-12): the event covers the whole window.
-        return whole_window();
-    }
-
-    let mut out = Vec::new();
-    for occ in &res.dates {
-        let Some((occ_start, occ_end)) = occurrence_interval(occ, &shape, host_zone) else {
-            return whole_window();
-        };
-        // Client-side double filter: server time-range support is not
-        // trusted (Radicale bugs, Zoho empty calendar-data).
-        if occ_start < to && from < occ_end {
-            out.push(Interval::new(occ_start, occ_end));
-        }
-    }
-    out
-}
-
-/// One occurrence → `(start_utc, end_utc)`. All-day events block the full
-/// host-zone day (PD-11); timed events keep their own zone's wall clock
-/// (exact conversion). A midnight that does not exist in the host zone
-/// fails closed for the whole event.
-fn occurrence_interval(
-    occ: &chrono::DateTime<icalendar::Tz>,
-    shape: &Shape,
-    host_zone: Tz,
-) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    match shape {
-        Shape::AllDay { span_days } => {
-            let day = occ.date_naive();
-            let start_utc = host_day_start(day, host_zone)?;
-            let end_utc = host_day_start(day + chrono::Duration::days(*span_days), host_zone)?;
-            Some((start_utc, end_utc))
-        }
-        Shape::Timed { duration } => {
-            // TZID/UTC-anchored occurrences convert exactly; a machine-local
-            // anchor (defensive — the shape step fails closed on Floating
-            // DTSTART) re-anchors the wall clock in the HOST zone, never
-            // the machine zone (D-07/D-08).
-            let start_utc = if occ.timezone().is_local() {
-                local_to_host_utc(&occ.naive_local(), host_zone)?
-            } else {
-                occ.with_timezone(&Utc)
-            };
-            Some((start_utc, start_utc + *duration))
-        }
-    }
-}
-
-/// A DATE-TIME property to a UTC instant. Unknown TZIDs fail closed
-/// (research §8 Q5 — they cannot be resolved); floating values are read in
-/// the HOST zone (the scheduler's reference frame) — never the machine zone.
-fn cdt_to_utc(cdt: &CalendarDateTime, host_zone: Tz) -> Option<DateTime<Utc>> {
-    match cdt {
-        CalendarDateTime::Utc(dt) => Some(*dt),
-        CalendarDateTime::WithTimezone { date_time, tzid } => {
-            let zone: Tz = tzid.parse().ok()?;
-            local_to_host_utc(date_time, zone)
-        }
-        CalendarDateTime::Floating(naive) => local_to_host_utc(naive, host_zone),
-    }
-}
-
-/// Resolve a naive local date-time in a zone to a UTC instant (earliest
-/// offset for ambiguous local times; `None` for nonexistent ones — callers
-/// fail closed).
-fn local_to_host_utc(naive: &chrono::NaiveDateTime, zone: Tz) -> Option<DateTime<Utc>> {
-    zone.from_local_datetime(naive)
-        .earliest()
-        .map(|dt| dt.with_timezone(&Utc))
-}
-
-/// Midnight of a host-zone calendar day as a UTC instant (PD-11).
-fn host_day_start(day: NaiveDate, host_zone: Tz) -> Option<DateTime<Utc>> {
-    local_to_host_utc(&day.and_hms_opt(0, 0, 0)?, host_zone)
-}
-
-/// Minimal RFC 5545 §3.3.6 duration subset: `P(nW)(nD)[T(nH)(nM)(nS)]`,
-/// case-insensitive, no years/months (ambiguous lengths — fail closed).
-fn parse_iso_duration(raw: &str) -> Option<chrono::Duration> {
-    let s = raw.trim();
-    let s = s.strip_prefix(['P', 'p'])?;
-    let (date_side, time_side) = match s.find(['T', 't']) {
-        Some(i) => (&s[..i], &s[i + 1..]),
-        None => (s, ""),
-    };
-    let mut secs: i64 = 0;
-    let mut digits = String::new();
-    for ch in date_side.chars() {
-        if ch.is_ascii_digit() {
-            digits.push(ch);
-        } else if (ch == 'W' || ch == 'w') && !digits.is_empty() {
-            secs += digits.parse::<i64>().ok()? * 604_800;
-            digits.clear();
-        } else if (ch == 'D' || ch == 'd') && !digits.is_empty() {
-            secs += digits.parse::<i64>().ok()? * 86_400;
-            digits.clear();
-        } else {
-            return None;
-        }
-    }
-    for ch in time_side.chars() {
-        if ch.is_ascii_digit() {
-            digits.push(ch);
-        } else if ch == 'H' || ch == 'h' {
-            secs += digits.parse::<i64>().ok()? * 3_600;
-            digits.clear();
-        } else if ch == 'M' || ch == 'm' {
-            secs += digits.parse::<i64>().ok()? * 60;
-            digits.clear();
-        } else if ch == 'S' || ch == 's' {
-            secs += digits.parse::<i64>().ok()?;
-            digits.clear();
-        } else {
-            return None;
-        }
-    }
-    if !digits.is_empty() || (date_side.is_empty() && time_side.is_empty()) {
-        return None;
-    }
-    Some(chrono::Duration::seconds(secs))
-}
-
-/// Sort + merge overlapping/touching intervals (the merged UTC pairs the
-/// busy_cache stores and the engine consumes).
-fn merge_intervals(mut ivs: Vec<Interval>) -> Vec<Interval> {
-    ivs.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
-    let mut out: Vec<Interval> = Vec::with_capacity(ivs.len());
-    for iv in ivs {
-        match out.last_mut() {
-            Some(last) if iv.start <= last.end => {
-                if iv.end > last.end {
-                    last.end = iv.end;
-                }
-            }
-            _ => out.push(iv),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn utc(s: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
-    }
-
-    #[test]
-    fn parses_iso_durations() {
-        assert_eq!(
-            parse_iso_duration("PT30M").unwrap(),
-            chrono::Duration::seconds(1800)
-        );
-        assert_eq!(
-            parse_iso_duration("PT1H30M").unwrap(),
-            chrono::Duration::seconds(5400)
-        );
-        assert_eq!(
-            parse_iso_duration("P1D").unwrap(),
-            chrono::Duration::seconds(86_400)
-        );
-        assert_eq!(
-            parse_iso_duration("P1DT12H").unwrap(),
-            chrono::Duration::seconds(129_600)
-        );
-        assert_eq!(
-            parse_iso_duration("P2W").unwrap(),
-            chrono::Duration::seconds(1_209_600)
-        );
-        assert_eq!(
-            parse_iso_duration("pt1h").unwrap(),
-            chrono::Duration::seconds(3_600)
-        );
-        assert_eq!(
-            parse_iso_duration("PT0S").unwrap(),
-            chrono::Duration::seconds(0)
-        );
-        assert!(parse_iso_duration("P").is_none());
-        assert!(parse_iso_duration("PT").is_none());
-        assert!(parse_iso_duration("P1Y").is_none());
-        assert!(parse_iso_duration("-PT30M").is_none());
-        assert!(parse_iso_duration("").is_none());
-        assert!(parse_iso_duration("PT3X").is_none());
-    }
-
-    #[test]
-    fn merges_and_sorts_intervals() {
-        let a = Interval::new(utc("2026-12-08T10:00:00Z"), utc("2026-12-08T10:30:00Z"));
-        let touching = Interval::new(utc("2026-12-08T10:30:00Z"), utc("2026-12-08T11:00:00Z"));
-        let far = Interval::new(utc("2026-12-08T09:00:00Z"), utc("2026-12-08T09:15:00Z"));
-        let merged = merge_intervals(vec![a, touching, far]);
-        assert_eq!(merged.len(), 2);
-        assert_eq!(merged[0], far);
-        assert_eq!(
-            merged[1],
-            Interval::new(utc("2026-12-08T10:00:00Z"), utc("2026-12-08T11:00:00Z"))
-        );
     }
 
     #[test]
@@ -715,16 +417,5 @@ mod tests {
 </d:multistatus>"#;
         let blobs = parse_multistatus_calendar_data(xml).unwrap();
         assert_eq!(blobs, vec!["SUMMARY:A & B".to_string()]);
-    }
-
-    #[test]
-    fn host_day_start_is_midnight_in_the_host_zone() {
-        let start = host_day_start(
-            NaiveDate::from_ymd_opt(2026, 12, 8).unwrap(),
-            "Europe/Paris".parse().unwrap(),
-        )
-        .unwrap();
-        // CET = UTC+1 in December.
-        assert_eq!(start, utc("2026-12-07T23:00:00Z"));
     }
 }

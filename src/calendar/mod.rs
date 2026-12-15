@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 pub mod cache;
 pub mod caldav;
 pub mod discovery;
+pub mod rrule;
 pub mod ssrf;
 
 /// A busy interval on the host's calendar, as UTC instants.
