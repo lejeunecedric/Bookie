@@ -383,6 +383,131 @@ pub fn excluded_by_list(cal_url: &str, display_name: &str, excludes: &[String]) 
     })
 }
 
+/// 02-03: resolve a configured CalDAV connection to its row id (the seeder
+/// keys on `(base_url, username)`); `None` when the row is missing.
+pub async fn connection_id_for(
+    pool: &SqlitePool,
+    base_url: &str,
+    username: &str,
+) -> Result<Option<i64>> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT id FROM calendar_connections WHERE base_url = ? AND username = ?")
+            .bind(base_url)
+            .bind(username)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(id,)| id))
+}
+
+/// 02-03: true when the connection already has calendars rows — the boot
+/// discovery seeding is idempotent across restarts.
+pub async fn has_calendars_for_connection(pool: &SqlitePool, connection_id: i64) -> Result<bool> {
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM calendars WHERE connection_id = ?")
+        .bind(connection_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(count > 0)
+}
+
+/// 02-03 (D-12): seed the calendars discovered for one connection.
+/// Idempotent on `(connection_id, url)` — existing rows are updated in
+/// place. `check_busy` defaults to 1 and drops to 0 when
+/// [`excluded_by_list`] matches the URL (substring) or display name
+/// (equality), case-insensitively.
+pub async fn seed_calendars_for_connection(
+    pool: &SqlitePool,
+    connection_id: i64,
+    discovered: &[(String, Option<String>)],
+    excludes: &[String],
+) -> Result<()> {
+    for (url, display_name) in discovered {
+        let name = display_name.as_deref().unwrap_or("");
+        let check_busy: i64 = i64::from(!excluded_by_list(url, name, excludes));
+        let existing: Option<(i64,)> =
+            sqlx::query_as("SELECT id FROM calendars WHERE connection_id = ? AND url = ?")
+                .bind(connection_id)
+                .bind(url)
+                .fetch_optional(pool)
+                .await?;
+        match existing {
+            Some((id,)) => {
+                sqlx::query("UPDATE calendars SET display_name = ?, check_busy = ? WHERE id = ?")
+                    .bind(name)
+                    .bind(check_busy)
+                    .bind(id)
+                    .execute(pool)
+                    .await?;
+            }
+            None => {
+                sqlx::query(
+                    "INSERT INTO calendars (connection_id, url, display_name, check_busy) \
+                     VALUES (?, ?, ?, ?)",
+                )
+                .bind(connection_id)
+                .bind(url)
+                .bind(name)
+                .bind(check_busy)
+                .execute(pool)
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 02-03: stamp connection sync status. `last_sync_at`: `Some(ts)` writes
+/// the timestamp, `None` leaves the column untouched (COALESCE).
+/// `last_error`: `Some(name)` records the failure variant name, `None`
+/// CLEARS the column (the success path) — the asymmetry is deliberate so
+/// one static statement serves both call sites.
+pub async fn set_connection_status(
+    pool: &SqlitePool,
+    id: i64,
+    last_sync_at: Option<&str>,
+    last_error: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE calendar_connections SET last_sync_at = COALESCE(?, last_sync_at), last_error = ? \
+         WHERE id = ?",
+    )
+    .bind(last_sync_at)
+    .bind(last_error)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// 02-03: one row per busy-check calendar of every ENABLED connection
+/// (`check_busy = 1`), with the connection credentials needed to build the
+/// per-request Basic-auth header (TM-P2-11: exposed exactly once, per
+/// request — never logged, never cached).
+#[derive(Debug, Clone, FromRow)]
+pub struct BusyCalendarRow {
+    pub connection_id: i64,
+    pub base_url: String,
+    pub username: String,
+    pub password_bytes: Option<Vec<u8>>,
+    pub allow_private: bool,
+    pub calendar_id: i64,
+    pub url: String,
+    pub display_name: String,
+}
+
+pub async fn busy_calendars(pool: &SqlitePool) -> Result<Vec<BusyCalendarRow>> {
+    sqlx::query_as::<_, BusyCalendarRow>(
+        "SELECT cc.id AS connection_id, cc.base_url, cc.username, cc.password_bytes, cc.allow_private, \
+                c.id AS calendar_id, c.url, c.display_name \
+         FROM calendar_connections cc \
+         JOIN calendars c ON c.connection_id = cc.id \
+         WHERE cc.enabled = 1 AND c.check_busy = 1 \
+         ORDER BY cc.id, c.id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(DbError::from)
+}
+
 /// Insert one booking inside the claim transaction; returns the full row.
 /// `utc_*` are DERIVED columns — the caller computes them via tz::local_to_utc
 /// (TIME-01: local + zone is the source of truth).

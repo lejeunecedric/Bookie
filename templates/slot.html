@@ -27,7 +27,7 @@
   <p class="error" role="alert">{{ err }}</p>
   {% endif %}
 
-  {% if any_slots %}
+  {% if any_slots || calendar_unreachable %}
   {# Day chips: real anchors (no-JS full-page fallback) enhanced with htmx
      (D-03). hrefs embed &tz= when visitor != host so day switches keep
      the zone. #}

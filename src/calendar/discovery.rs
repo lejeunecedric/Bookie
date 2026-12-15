@@ -112,9 +112,39 @@ pub async fn discover(
     .await
 }
 
+/// Structured discovery outcome (02-03 boot seeding, D-11/D-12): the step
+/// trace plus the VEVENT calendars as `(url, display_name)` pairs. The
+/// step-4 `detail` string stays human-readable — consumers must never
+/// string-split it (02-02 notes).
+#[derive(Debug, Clone)]
+pub struct DiscoveryOutcome {
+    pub steps: Vec<StepResult>,
+    /// Empty when the chain did not reach step 4 (any earlier failure).
+    pub calendars: Vec<(String, Option<String>)>,
+}
+
+/// [`discover_with_timeouts`] plus the structured calendar list — the seam
+/// `lib::boot_open` seeds `calendars` rows from.
+pub async fn discover_structured(
+    base: &str,
+    username: &str,
+    password: &SecretString,
+    allow_private: bool,
+) -> DiscoveryOutcome {
+    let (steps, calendars) = discover_chain(
+        base,
+        username,
+        password,
+        allow_private,
+        ssrf::DEFAULT_CONNECT_TIMEOUT,
+        ssrf::DEFAULT_READ_TIMEOUT,
+    )
+    .await;
+    DiscoveryOutcome { steps, calendars }
+}
+
 /// [`discover`] with explicit connect/read timeouts so tests can inject short
 /// deadlines and exercise [`StepStatus::Timeout`] without waiting 30s.
-#[allow(clippy::too_many_arguments)]
 pub async fn discover_with_timeouts(
     base: &str,
     username: &str,
@@ -123,7 +153,25 @@ pub async fn discover_with_timeouts(
     connect: Duration,
     read: Duration,
 ) -> Vec<StepResult> {
+    discover_chain(base, username, password, allow_private, connect, read)
+        .await
+        .0
+}
+
+/// The chain itself: step trace + structured VEVENT calendars captured at
+/// step 4 as `(url, display_name)` pairs. Every early exit returns the
+/// trace with an empty calendar list.
+#[allow(clippy::too_many_arguments)]
+async fn discover_chain(
+    base: &str,
+    username: &str,
+    password: &SecretString,
+    allow_private: bool,
+    connect: Duration,
+    read: Duration,
+) -> (Vec<StepResult>, Vec<(String, Option<String>)>) {
     let mut out: Vec<StepResult> = Vec::new();
+    let mut structured: Vec<(String, Option<String>)> = Vec::new();
 
     // ---- Step 0: normalize + request-time SSRF resolve-then-pin (PD-6) ----
     let base_url = match Url::parse(base) {
@@ -136,12 +184,12 @@ pub async fn discover_with_timeouts(
                 None,
                 format!("unparseable URL: {e}"),
             ));
-            return out;
+            return (out, structured);
         }
     };
     if let Err((status, detail)) = client_for(&base_url, allow_private, connect, read) {
         out.push(result(0, status, base_url.as_str(), None, detail));
-        return out;
+        return (out, structured);
     }
     out.push(result(
         0,
@@ -169,11 +217,11 @@ pub async fn discover_with_timeouts(
         Ok(Some(url)) => url,
         Ok(None) => {
             // A failure step was already recorded by the helper.
-            return out;
+            return (out, structured);
         }
         Err((status, detail)) => {
             out.push(result(1, status, wk_url.as_str(), None, detail));
-            return out;
+            return (out, structured);
         }
     };
     let wk_detail = if endpoint == base_url {
@@ -205,7 +253,7 @@ pub async fn discover_with_timeouts(
         HrefOutcome::Found(url) => url,
         HrefOutcome::Missing(status, detail) => {
             out.push(result(2, status, endpoint.as_str(), None, detail));
-            return out;
+            return (out, structured);
         }
     };
     out.push(result(
@@ -232,7 +280,7 @@ pub async fn discover_with_timeouts(
         HrefOutcome::Found(url) => url,
         HrefOutcome::Missing(status, detail) => {
             out.push(result(3, status, principal_url.as_str(), None, detail));
-            return out;
+            return (out, structured);
         }
     };
     out.push(result(
@@ -249,9 +297,17 @@ pub async fn discover_with_timeouts(
             Ok(list) => list,
             Err((status, detail)) => {
                 out.push(result(4, status, home_url.as_str(), None, detail));
-                return out;
+                return (out, structured);
             }
         };
+    // 02-03: capture the structured (url, display_name) list for boot
+    // seeding — the step-4 `detail` string stays human-readable (never
+    // string-split it downstream; 02-02 notes).
+    structured = calendars
+        .calendars
+        .iter()
+        .map(|c| (c.0.clone(), c.1.clone()))
+        .collect();
     let included: Vec<String> = calendars
         .calendars
         .iter()
@@ -293,7 +349,7 @@ pub async fn discover_with_timeouts(
                         None,
                         format!("unparseable calendar URL: {e}"),
                     ));
-                    return out;
+                    return (out, structured);
                 }
             };
             let reports = match probe_reports(
@@ -309,7 +365,7 @@ pub async fn discover_with_timeouts(
                 Ok(r) => r,
                 Err((status, detail)) => {
                     out.push(result(5, status, target.as_str(), None, detail));
-                    return out;
+                    return (out, structured);
                 }
             };
             out.push(result(
@@ -326,7 +382,7 @@ pub async fn discover_with_timeouts(
         }
     }
 
-    out
+    (out, structured)
 }
 
 // ---------------------------------------------------------------------------

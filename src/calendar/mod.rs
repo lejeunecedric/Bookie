@@ -4,10 +4,18 @@
 //! the trait is injected as `Arc<dyn CalendarProvider>` into `AppState` so
 //! Phase 2 can swap in a CalDAV implementation without reshaping (MoriNet
 //! `EmailSender` injection precedent).
+//!
+//! Phase 2 (02-03) evolves the seam per research §4.3 / correction C5: the
+//! Phase 1 `busy_intervals -> Vec<Interval>` signature cannot express the
+//! BOOK-06 fail-closed states (D-13), so the trait method is now
+//! [`CalendarProvider::busy_read`] returning `Result<BusyRead, ProviderError>`
+//! — intervals plus a [`CalendarHealth`] verdict the call site must honor.
+//! The injection seam itself is unchanged.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
+pub mod cache;
 pub mod discovery;
 pub mod ssrf;
 
@@ -29,22 +37,96 @@ impl Interval {
     }
 }
 
+/// Connection health behind a [`BusyRead`], per research §4.3 (PD-8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalendarHealth {
+    /// Every busy-calendar read succeeded (or was served from fresh cache).
+    Healthy,
+    /// At least one enabled connection failed with no fresh cache backing —
+    /// the call site MUST fail closed (D-13 strict global: zero slots).
+    Unreachable { detail: String },
+    /// Some calendars failed, but fresh cache/intervals keep the page honest.
+    Partial { failed: usize },
+}
+
+/// The result of one busy read: merged UTC intervals plus the health verdict.
+#[derive(Debug, Clone)]
+pub struct BusyRead {
+    pub intervals: Vec<Interval>,
+    pub health: CalendarHealth,
+}
+
+/// Provider failures. `Display` and `Debug` NEVER embed URLs with userinfo
+/// or credentials (TM-P2-11): the `String` payloads are constructed by
+/// bookie code from status codes and SSRF verdicts only.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProviderError {
+    #[error("calendar authentication failed (401)")]
+    Auth,
+    #[error("calendar not found (404)")]
+    NotFound,
+    #[error("calendar access forbidden (403)")]
+    Forbidden,
+    #[error("calendar request timed out")]
+    Timeout,
+    #[error("calendar response could not be parsed")]
+    Parse,
+    #[error("calendar server rate-limited the request (429)")]
+    RateLimited,
+    #[error("calendar request blocked by the SSRF guard: {0}")]
+    Blocked(String),
+    #[error("calendar network failure: {0}")]
+    Network(String),
+}
+
+impl ProviderError {
+    /// Short stable name persisted to `calendar_connections.last_error` —
+    /// never carries payloads (TM-P2-11: no URLs, no headers, no secrets).
+    #[must_use]
+    pub fn variant_name(&self) -> &'static str {
+        match self {
+            Self::Auth => "auth",
+            Self::NotFound => "not_found",
+            Self::Forbidden => "forbidden",
+            Self::Timeout => "timeout",
+            Self::Parse => "parse",
+            Self::RateLimited => "rate_limited",
+            Self::Blocked(_) => "blocked",
+            Self::Network(_) => "network",
+        }
+    }
+}
+
 /// Source of the host's busy intervals for a UTC time range.
 #[async_trait]
 pub trait CalendarProvider: Send + Sync {
-    /// Busy intervals overlapping `[from, to)`. Implementations must be
-    /// fail-closed at the call site: an error means "show no slots", never
-    /// "assume free" (ARCHITECTURE Pattern 3).
-    async fn busy_intervals(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Interval>;
+    /// Busy intervals overlapping `[from, to)` plus the health verdict.
+    ///
+    /// Fail-closed contract (D-13 / BOOK-06, ARCHITECTURE Pattern 3): an
+    /// `Err` or [`CalendarHealth::Unreachable`] means "show no slots",
+    /// never "assume free". The old Phase 1 `busy_intervals -> Vec<Interval>`
+    /// signature could not express those states (research §4.3 / C5).
+    async fn busy_read(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<BusyRead, ProviderError>;
 }
 
-/// Phase 1 stub: always free (calendar-blind per the phase boundary).
+/// Phase 1 stub, kept as the calendar-less provider: always free, healthy.
 pub struct NoopProvider;
 
 #[async_trait]
 impl CalendarProvider for NoopProvider {
-    async fn busy_intervals(&self, _from: DateTime<Utc>, _to: DateTime<Utc>) -> Vec<Interval> {
-        Vec::new()
+    async fn busy_read(
+        &self,
+        _from: DateTime<Utc>,
+        _to: DateTime<Utc>,
+    ) -> Result<BusyRead, ProviderError> {
+        Ok(BusyRead {
+            intervals: Vec::new(),
+            health: CalendarHealth::Healthy,
+        })
     }
 }
 
@@ -58,7 +140,9 @@ mod tests {
         let p = NoopProvider;
         let from = Utc.with_ymd_and_hms(2026, 12, 7, 0, 0, 0).unwrap();
         let to = Utc.with_ymd_and_hms(2026, 12, 8, 0, 0, 0).unwrap();
-        assert!(p.busy_intervals(from, to).await.is_empty());
+        let read = p.busy_read(from, to).await.expect("noop never fails");
+        assert!(read.intervals.is_empty());
+        assert_eq!(read.health, CalendarHealth::Healthy);
     }
 
     #[test]

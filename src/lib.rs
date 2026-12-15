@@ -53,6 +53,65 @@ pub async fn boot_open(cfg: RuntimeConfig) -> Result<(Store, RuntimeConfig), Boo
     if let Err(e) = models::seed_caldav_connections(store.pool(), &cfg.caldav).await {
         tracing::warn!(error = %e, "seeding calendar_connections failed — continuing");
     }
+    // D-11/D-12 (02-03): seed the discovered calendars per configured
+    // connection — warn-and-continue like the seeders above: an
+    // unreachable/broken provider must not brick boot; the request path
+    // fails closed instead (D-13).
+    seed_calendars_from_config(&store, &cfg).await;
 
     Ok((store, cfg))
+}
+
+/// 02-03 (D-11/D-12): for each configured connection, run the 02-02
+/// discovery chain once — only when the connection has no `calendars` rows
+/// yet (idempotent across restarts) — and seed the discovered VEVENT
+/// calendars; the exclusion list drops `check_busy` to 0. Every failure
+/// path warns and continues (boot-fail vs boot-warn split).
+async fn seed_calendars_from_config(store: &Store, cfg: &RuntimeConfig) {
+    for cal in &cfg.caldav {
+        if let Err(e) = seed_calendars_for_one(store, cal).await {
+            tracing::warn!(error = %e, "calendars discovery seeding failed — continuing");
+        }
+    }
+}
+
+async fn seed_calendars_for_one(store: &Store, cal: &config::CaldavSection) -> db::Result<()> {
+    let Some(conn_id) = models::connection_id_for(store.pool(), &cal.url, &cal.username).await?
+    else {
+        tracing::warn!(
+            url = %cal.url,
+            "no calendar_connections row for this CalDAV entry — skipping calendar seeding"
+        );
+        return Ok(());
+    };
+    if models::has_calendars_for_connection(store.pool(), conn_id).await? {
+        return Ok(()); // already seeded — idempotent across restarts
+    }
+    let outcome = calendar::discovery::discover_structured(
+        &cal.url,
+        &cal.username,
+        &cal.password,
+        cal.allow_private,
+    )
+    .await;
+    if let Some(bad) = outcome
+        .steps
+        .iter()
+        .find(|s| !matches!(s.status, calendar::discovery::StepStatus::Ok))
+    {
+        tracing::warn!(
+            step = bad.step,
+            status = ?bad.status,
+            detail = %bad.detail,
+            "calendar discovery incomplete — no calendars seeded for this connection"
+        );
+        return Ok(());
+    }
+    models::seed_calendars_for_connection(
+        store.pool(),
+        conn_id,
+        &outcome.calendars,
+        &cal.exclude_calendars,
+    )
+    .await
 }

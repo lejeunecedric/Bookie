@@ -20,7 +20,7 @@ use crate::availability::engine::{OpenSlot, SlotSpec, compute_slots, group_by_da
 use crate::availability::tz::{day_boundaries_in_zone, local_to_utc, visitor_zone_or_default};
 use crate::booking::error::BookingError;
 use crate::booking::service::{self, NewBooking};
-use crate::calendar::Interval;
+use crate::calendar::{CalendarHealth, Interval};
 use crate::config::valid_slug;
 use crate::db::Result as DbResult;
 use crate::db::models::{self, BookingRow, DATETIME_FMT, EventTypeRow};
@@ -217,6 +217,11 @@ pub struct SlotPageView {
     /// Display label of the selected day (for the single-day empty copy).
     pub empty_day_label: String,
     pub any_slots: bool,
+    /// D-13 fail-closed state (02-03): the calendar is unreachable and no
+    /// fresh cache backs it — the page renders zero slots and an all-
+    /// disabled day strip. The three distinct BOOK-06 banners land in
+    /// 02-05 (D-14).
+    pub calendar_unreachable: bool,
     pub error: Option<String>,
     /// Booking form state (`None` until a slot is selected — the form is
     /// revealed by the htmx swap into #booking-panel).
@@ -896,7 +901,7 @@ async fn render_slot(
         &win_to.format(DATETIME_FMT).to_string(),
     )
     .await?;
-    let mut busy: Vec<Interval> = taken
+    let taken_busy: Vec<Interval> = taken
         .iter()
         .filter_map(|b| {
             let s = NaiveDateTime::parse_from_str(&b.utc_start, DATETIME_FMT).ok()?;
@@ -907,20 +912,60 @@ async fn render_slot(
             ))
         })
         .collect();
-    // Calendar provider (NoopProvider in Phase 1; fail-closed posture lands
-    // with the Phase 2 CalDAV implementation).
-    busy.extend(state.calendar.busy_intervals(win_from, win_to).await);
+    // Calendar provider (02-03, PD-8): busy_read carries the health verdict.
+    // D-13 strict global fail-closed (TM-P2-09): Err or Unreachable forces
+    // the WHOLE page to zero slots — never "assume free", never a stale
+    // window. Fresh cache within TTL is the only path that serves intervals
+    // while a provider is down (that decision is made inside the provider).
+    let (busy_intervals, calendar_unreachable) = match state
+        .calendar
+        .busy_read(win_from, win_to)
+        .await
+    {
+        Ok(br)
+            if matches!(
+                br.health,
+                CalendarHealth::Healthy | CalendarHealth::Partial { .. }
+            ) =>
+        {
+            (br.intervals, false)
+        }
+        Ok(br) => {
+            if let CalendarHealth::Unreachable { detail } = &br.health {
+                tracing::warn!(
+                    detail = %detail,
+                    "calendar unreachable with no fresh cache — rendering zero slots (fail-closed, D-13)"
+                );
+            }
+            (Vec::new(), true)
+        }
+        Err(e) => {
+            // Log the variant only — never URLs or credentials (TM-P2-11).
+            tracing::warn!(
+                error_variant = e.variant_name(),
+                "calendar provider failed — rendering zero slots (fail-closed, D-13)"
+            );
+            (Vec::new(), true)
+        }
+    };
+    let mut busy = taken_busy;
+    busy.extend(busy_intervals);
 
     let spec = SlotSpec {
         duration_min: et.duration_min as u32,
         slot_increment_min: et.slot_increment_min as u32,
     };
-    let per_day: Vec<Vec<OpenSlot>> = (0..=13)
-        .map(|i| {
-            let day = today + Duration::days(i);
-            compute_slots(&spec, &rules, &overrides, &busy, day, &host_zone, now)
-        })
-        .collect();
+    let per_day: Vec<Vec<OpenSlot>> = if calendar_unreachable {
+        // TM-P2-09: fail-closed applies PAGE-WIDE — zero slots, all 14 days.
+        (0..=13).map(|_| Vec::new()).collect()
+    } else {
+        (0..=13)
+            .map(|i| {
+                let day = today + Duration::days(i);
+                compute_slots(&spec, &rules, &overrides, &busy, day, &host_zone, now)
+            })
+            .collect()
+    };
     let any_slots = per_day.iter().any(|s| !s.is_empty());
 
     // Selected day: ?day= when inside the window; otherwise the first day
@@ -990,6 +1035,7 @@ async fn render_slot(
         panel,
         empty_day_label,
         any_slots,
+        calendar_unreachable,
         error,
         form: None,
         accent_css: accent_css(&state.cfg.server.accent_color),

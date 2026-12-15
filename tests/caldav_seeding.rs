@@ -253,3 +253,97 @@ async fn migration_version_count_is_five() {
         .unwrap();
     assert_eq!(count, 5, "expected exactly 5 embedded migrations");
 }
+
+/// 02-03 (D-12): discovered calendars are seeded with `check_busy = 1`
+/// default; the exclusion list drops the matching ones to 0. Re-running the
+/// seed is idempotent on `(connection_id, url)` — no duplicate rows.
+#[tokio::test]
+async fn seed_calendars_for_connection_applies_d12_exclusions_idempotently() {
+    let store = Store::connect_memory().await.unwrap();
+    let cal = fixture_connection("https://caldav.example.com/dav/", "fixture-secret");
+    models::seed_caldav_connections(store.pool(), std::slice::from_ref(&cal))
+        .await
+        .unwrap();
+    let (conn_id,): (i64,) =
+        sqlx::query_as("SELECT id FROM calendar_connections WHERE username = ?")
+            .bind("fixture-user")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    let discovered = vec![
+        (
+            "https://caldav.example.com/dav/work/".to_string(),
+            Some("Work".to_string()),
+        ),
+        (
+            "https://caldav.example.com/dav/holidays/".to_string(),
+            Some("Holidays".to_string()),
+        ),
+        (
+            "https://caldav.example.com/dav/personal/".to_string(),
+            Some("Personal notes".to_string()),
+        ),
+    ];
+    // D-12: "Holidays" drops via case-insensitive display_name equality;
+    // "personal" drops via URL substring; Work stays check_busy = 1.
+    let excludes = vec!["Holidays".to_string(), "personal".to_string()];
+    models::seed_calendars_for_connection(store.pool(), conn_id, &discovered, &excludes)
+        .await
+        .unwrap();
+    // Re-run must be idempotent on (connection_id, url) — no duplicates.
+    models::seed_calendars_for_connection(store.pool(), conn_id, &discovered, &excludes)
+        .await
+        .unwrap();
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT url, check_busy FROM calendars ORDER BY url")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 3, "re-seeding must not duplicate rows");
+    assert_eq!(
+        rows[0],
+        ("https://caldav.example.com/dav/holidays/".to_string(), 0)
+    );
+    assert_eq!(
+        rows[1],
+        ("https://caldav.example.com/dav/personal/".to_string(), 0)
+    );
+    assert_eq!(
+        rows[2],
+        ("https://caldav.example.com/dav/work/".to_string(), 1)
+    );
+}
+
+/// The corrected fact (D-13, carried from 02-01): a non-resolving CalDAV
+/// host must NOT hard-fail boot. `boot_open` warns and continues — the
+/// connection row is seeded, discovery finds nothing, and the request path
+/// fails closed instead.
+#[tokio::test]
+async fn boot_with_unresolvable_caldav_warns_and_continues() {
+    let dir = common::temp_dir("caldav-boot-unresolvable");
+    let db = dir.join("bookie.db");
+    let mut fc = common::test_file_config();
+    fc.server.db_path = db.to_string_lossy().into_owned();
+    fc.caldav = vec![fixture_connection(
+        "https://caldav.example.com/dav/",
+        "fixture-secret",
+    )];
+    let cfg = resolve(fc).expect("config resolves (unresolvable caldav host only warns)");
+    let (store, _cfg) = bookie::boot_open(cfg)
+        .await
+        .expect("boot must not fail on an unresolvable CalDAV host (D-13 corrected fact)");
+    let (conns,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM calendar_connections")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(conns, 1, "the connection row is seeded at boot");
+    let (cals,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM calendars")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        cals, 0,
+        "discovery cannot reach the host — no calendars seeded, boot continues"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
