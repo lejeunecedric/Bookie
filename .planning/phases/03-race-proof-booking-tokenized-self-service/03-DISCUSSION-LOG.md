@@ -72,3 +72,11 @@
 ## Security finding (surfaced during scout, flagged to user)
 
 The confirmation page is unauthenticated (sequential `booking_id`; `visitor` is a timezone cookie, D-04). D-16's links on that page make the tokens enumerable → Phase 3 must add ownership proof (an unguessable per-booking confirmation secret). Recorded as a MANDATORY constraint in CONTEXT.md; user informed before planning proceeds.
+
+## Plan gates (2026-12-16) — form cancelled, defaults applied
+
+Gate form (research? + UI-SPEC?) was cancelled; user replied "go" + "be extra concise" after seeing the recommendations:
+- **Research: SKIPPED** (brownfield — claim transaction, booking_tokens, confirmation page already exist; precedent: only Phase 2 researched, for the new CalDAV protocol).
+- **UI-SPEC: --skip-ui** (modest server-rendered pages on existing askama patterns; reschedule reuses the slot picker; security gate covers rejection-state safety).
+
+Both were the recommended options; override anytime before execution.
