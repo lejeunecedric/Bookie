@@ -16,7 +16,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Walking Skeleton — End-to-End Booking** - Binary boots, config, full schema, time model, a real booking persisted from a minimal public slot page (calendar-blind) (completed 2026-11-22)
 - [x] **Phase 2: Real Availability — CalDAV Busy Read + Rules Engine** - Visitor sees open slots from the host's actual calendar and full availability rules, fail-closed (completed 2026-12-16)
-- [ ] **Phase 999.1: kMeet video preset — zero-API room URLs** - Infomaniak hosts get first-class zero-API kMeet room links at booking time (promoted from backlog 2026-12-16)
+- [x] **Phase 999.1: kMeet video preset — zero-API room URLs** - Infomaniak hosts get first-class zero-API kMeet room links at booking time (promoted from backlog 2026-12-16) (completed 2026-12-16)
 - [ ] **Phase 3: Race-Proof Booking + Tokenized Self-Service** - Double-booking impossible under concurrency; visitor reschedules/cancels via secure token links
 - [ ] **Phase 4: Email & Durable Outbox** - Confirmation/.ics, cancellation/reschedule notices, idempotent reminders — all side effects via outbox + scheduler loop
 - [ ] **Phase 5: Calendar Write-Back Saga** - Confirmed bookings appear on the host's CalDAV calendar with ETag discipline and compensation
@@ -154,4 +154,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
   3. The preset is discoverable: config.example.toml and at least one doc surface (README or docs/) present kMeet as a first-class preset with the zero-API rationale.
 **Plans**:
 - [x] 999.1-01-PLAN.md — kmeet Config Surface — Video Section, Vocabulary Validation, Example Config (wave 1)
-- [ ] 999.1-02-PLAN.md — kmeet Generation + Wiring + Docs — Room URLs at Booking Time (wave 2, depends on 999.1-01)
+- [x] 999.1-02-PLAN.md — kmeet Generation + Wiring + Docs — Room URLs at Booking Time (wave 2, depends on 999.1-01)
