@@ -15,7 +15,7 @@ The build order follows the research's dependency rationale: the time model is l
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Walking Skeleton — End-to-End Booking** - Binary boots, config, full schema, time model, a real booking persisted from a minimal public slot page (calendar-blind) (completed 2026-11-22)
-- [ ] **Phase 2: Real Availability — CalDAV Busy Read + Rules Engine** - Visitor sees open slots from the host's actual calendar and full availability rules, fail-closed
+- [x] **Phase 2: Real Availability — CalDAV Busy Read + Rules Engine** - Visitor sees open slots from the host's actual calendar and full availability rules, fail-closed (completed 2026-12-16)
 - [ ] **Phase 3: Race-Proof Booking + Tokenized Self-Service** - Double-booking impossible under concurrency; visitor reschedules/cancels via secure token links
 - [ ] **Phase 4: Email & Durable Outbox** - Confirmation/.ics, cancellation/reschedule notices, idempotent reminders — all side effects via outbox + scheduler loop
 - [ ] **Phase 5: Calendar Write-Back Saga** - Confirmed bookings appear on the host's CalDAV calendar with ETag discipline and compensation
@@ -126,7 +126,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Walking Skeleton — End-to-End Booking | 4/4 | Complete    | 2026-11-22 |
-| 2. Real Availability — CalDAV Busy Read + Rules Engine | 5/6 | In Progress|  |
+| 2. Real Availability — CalDAV Busy Read + Rules Engine | 6/6 | Complete   | 2026-12-16 |
 | 3. Race-Proof Booking + Tokenized Self-Service | 0/? | Not started | - |
 | 4. Email & Durable Outbox | 0/? | Not started | - |
 | 5. Calendar Write-Back Saga | 0/? | Not started | - |
