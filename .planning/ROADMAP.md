@@ -74,7 +74,10 @@ UI hint: yes
   2. Visitor clicks the reschedule link from the confirmation email, picks a new slot, and the booking moves; the slot is re-validated through the same claim path.
   3. Visitor cancels via the tokenized link; the booking is marked cancelled and the slot becomes bookable again (host-side dashboard cancellation arrives with Phase 6).
   4. Reschedule/cancel tokens are ≥128-bit, scoped, expiring, and single-use — expired, reused, or cross-scoped tokens are rejected with a clear page state.
-**Plans**: TBD
+**Plans**:
+- [ ] 03-01-PLAN.md — Race Proof — 20-Way Concurrent Booking, Exactly One Winner (wave 1)
+- [ ] 03-02-PLAN.md — Ownership Proof — Per-Booking Confirmation Secret Gates the Booking Pages (wave 2)
+- [ ] 03-03-PLAN.md — Tokenized Self-Service — Reschedule + Cancel on the Confirmation Page (wave 3)
 
 ### Phase 4: Email & Durable Outbox
 **Goal:** Every outbound side effect (confirmation with .ics, cancellation/reschedule notices, reminders) flows through a durable SQLite outbox drained by a scheduler loop — never inline in a request — and survives restarts without double-sending.
