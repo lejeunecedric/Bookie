@@ -452,3 +452,115 @@ async fn calendarless_config_keeps_phase1_behavior() {
         "the Phase 1 page must still show slots"
     );
 }
+
+/// 02-VERIFICATION Gap 1 (boot-discovery fail-open): an ENABLED connection
+/// with ZERO seeded calendars — the exact state a failed boot discovery
+/// leaves behind — must fail closed: Unreachable health, zero slots, and
+/// the unreachable banner. It must NOT render the fully-open Phase 1 page.
+#[tokio::test]
+async fn enabled_connection_with_zero_calendars_fails_closed() {
+    let cfg = common::test_runtime_config();
+    let store = Arc::new(common::memory_store_seeded(&cfg).await);
+    let conn = CaldavSection {
+        url: "https://caldav.example.com/dav/".into(),
+        username: "fixture-user".into(),
+        password: SecretString::new("fixture-secret".into()),
+        allow_private: false,
+        exclude_calendars: vec![],
+    };
+    models::seed_caldav_connections(store.pool(), std::slice::from_ref(&conn))
+        .await
+        .unwrap();
+    // NOTE: no `seed_calendars_for_connection` — this is exactly the
+    // post-boot-discovery-failure state (connection row, zero calendars).
+
+    // Provider level: the health verdict must be Unreachable, not Healthy.
+    let provider = Arc::new(bookie::calendar::caldav::CaldavProvider::new(
+        store.clone(),
+        Arc::new(cfg.clone()),
+    ));
+    let from = chrono::DateTime::parse_from_rfc3339(WIN_FROM)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let to = chrono::DateTime::parse_from_rfc3339(WIN_TO)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let read = provider
+        .busy_read(from, to)
+        .await
+        .expect("a health verdict, never an error");
+    assert!(read.intervals.is_empty());
+    assert!(
+        matches!(read.health, CalendarHealth::Unreachable { .. }),
+        "enabled connection with zero calendars must fail closed (Gap 1), got {:?}",
+        read.health
+    );
+
+    // Render level: zero slots + the unreachable banner — the gap's
+    // user-visible symptom was a fully-open page with no banner.
+    let app = common::router_with_calendar(store.clone(), Arc::new(cfg), provider);
+    let (_, body) = common::get(&app, "/h/host/30min").await;
+    assert_eq!(
+        slot_count(&body),
+        0,
+        "Gap 1: zero slots when a configured connection seeded no calendars"
+    );
+    assert!(
+        body.contains("Calendar temporarily unavailable"),
+        "the unreachable banner must render"
+    );
+}
+
+/// Gap 1 boundary: an enabled connection whose calendars were ALL dropped
+/// by the D-12 exclusion list (check_busy = 0) is an intentional opt-out,
+/// NOT a discovery failure — it keeps the Healthy/empty green state.
+#[tokio::test]
+async fn fully_excluded_calendars_stay_healthy_not_unreachable() {
+    let cfg = common::test_runtime_config();
+    let store = common::memory_store_seeded(&cfg).await;
+    let conn = CaldavSection {
+        url: "https://caldav.example.com/dav/".into(),
+        username: "fixture-user".into(),
+        password: SecretString::new("fixture-secret".into()),
+        allow_private: false,
+        exclude_calendars: vec!["Work".to_string()],
+    };
+    models::seed_caldav_connections(store.pool(), std::slice::from_ref(&conn))
+        .await
+        .unwrap();
+    let (conn_id,): (i64,) =
+        sqlx::query_as("SELECT id FROM calendar_connections WHERE username = ?")
+            .bind("fixture-user")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    models::seed_calendars_for_connection(
+        store.pool(),
+        conn_id,
+        &[(
+            "https://caldav.example.com/dav/work/".to_string(),
+            Some("Work".to_string()),
+        )],
+        &["Work".to_string()],
+    )
+    .await
+    .unwrap();
+
+    let provider = bookie::calendar::caldav::CaldavProvider::new(Arc::new(store), Arc::new(cfg));
+    let from = chrono::DateTime::parse_from_rfc3339(WIN_FROM)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let to = chrono::DateTime::parse_from_rfc3339(WIN_TO)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let read = provider
+        .busy_read(from, to)
+        .await
+        .expect("an intentional opt-out never fails");
+    assert!(read.intervals.is_empty());
+    assert_eq!(
+        read.health,
+        CalendarHealth::Healthy,
+        "all calendars excluded by D-12 is an opt-out, not a discovery failure"
+    );
+}

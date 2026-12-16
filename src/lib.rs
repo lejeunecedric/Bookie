@@ -122,6 +122,27 @@ async fn seed_calendars_for_one(store: &Store, cal: &config::CaldavSection) -> d
             detail = %bad.detail,
             "calendar discovery incomplete — no calendars seeded for this connection"
         );
+        // 02-VERIFICATION Gap 1: persist WHY discovery failed so the
+        // unseeded state is observable (last_error was left NULL before).
+        // Stable slug only — never the detail string (TM-P2-11).
+        let slug = format!("discovery_{}", bad.status.slug());
+        if let Err(e) =
+            models::set_connection_status(store.pool(), conn_id, None, Some(&slug)).await
+        {
+            tracing::warn!(error = %e, "set_connection_status(discovery error) failed");
+        }
+        return Ok(());
+    }
+    if outcome.calendars.is_empty() {
+        // Discovery "succeeded" but yielded no calendars — the same
+        // fail-closed unseeded state the provider guards against; record it.
+        tracing::warn!("calendar discovery yielded no calendars — connection stays unseeded");
+        if let Err(e) =
+            models::set_connection_status(store.pool(), conn_id, None, Some("discovery_empty"))
+                .await
+        {
+            tracing::warn!(error = %e, "set_connection_status(discovery empty) failed");
+        }
         return Ok(());
     }
     models::seed_calendars_for_connection(

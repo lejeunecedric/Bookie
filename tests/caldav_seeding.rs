@@ -314,10 +314,12 @@ async fn seed_calendars_for_connection_applies_d12_exclusions_idempotently() {
     );
 }
 
-/// The corrected fact (D-13, carried from 02-01): a non-resolving CalDAV
-/// host must NOT hard-fail boot. `boot_open` warns and continues — the
-/// connection row is seeded, discovery finds nothing, and the request path
-/// fails closed instead.
+/// The corrected fact (D-13, carried from 02-01; made true by the
+/// Gap-1 fix): a non-resolving CalDAV host must NOT hard-fail boot.
+/// `boot_open` warns and continues — the connection row is seeded,
+/// discovery finds nothing (and now persists a `discovery_*` slug in
+/// `last_error`), and the request path fails closed instead: an enabled
+/// connection with zero calendars yields Unreachable ⇒ zero slots.
 #[tokio::test]
 async fn boot_with_unresolvable_caldav_warns_and_continues() {
     let dir = common::temp_dir("caldav-boot-unresolvable");
@@ -344,6 +346,36 @@ async fn boot_with_unresolvable_caldav_warns_and_continues() {
     assert_eq!(
         cals, 0,
         "discovery cannot reach the host — no calendars seeded, boot continues"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 02-VERIFICATION Gap 1 (observability half): a boot whose CalDAV
+/// discovery fails must record WHY — `last_error` gets a stable
+/// `discovery_*` slug instead of staying NULL.
+#[tokio::test]
+async fn boot_discovery_failure_persists_last_error() {
+    let dir = common::temp_dir("caldav-boot-last-error");
+    let db = dir.join("bookie.db");
+    let mut fc = common::test_file_config();
+    fc.server.db_path = db.to_string_lossy().into_owned();
+    fc.caldav = vec![fixture_connection(
+        "https://caldav.example.com/dav/",
+        "fixture-secret",
+    )];
+    let cfg = resolve(fc).expect("config resolves (unresolvable caldav host only warns)");
+    let (store, _cfg) = bookie::boot_open(cfg)
+        .await
+        .expect("boot must not fail on an unreachable CalDAV host");
+    let (last_error,): (Option<String>,) =
+        sqlx::query_as("SELECT last_error FROM calendar_connections")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    let last_error = last_error.expect("boot discovery failure must persist last_error (Gap 1)");
+    assert!(
+        last_error.starts_with("discovery_"),
+        "last_error must carry the stable discovery_* slug, got {last_error:?}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

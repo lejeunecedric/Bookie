@@ -461,6 +461,25 @@ pub async fn has_calendars_for_connection(pool: &SqlitePool, connection_id: i64)
     Ok(count > 0)
 }
 
+/// 02-VERIFICATION Gap 1: count ENABLED connections that have ZERO
+/// `calendars` rows — the state a failed (or empty) boot discovery leaves
+/// behind. The provider treats this as fail-closed (Unreachable), never
+/// Healthy/empty: a configured-but-unseeded connection means its busy time
+/// is UNKNOWN, and unknown busy time must not render as free slots. A
+/// genuinely calendar-less install (no enabled connections at all) and an
+/// all-excluded connection (calendars rows exist with `check_busy = 0`)
+/// both return 0 and keep the Phase 1 green state.
+pub async fn count_enabled_connections_without_calendars(pool: &SqlitePool) -> Result<i64> {
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM calendar_connections cc \
+         WHERE cc.enabled = 1 \
+           AND NOT EXISTS (SELECT 1 FROM calendars c WHERE c.connection_id = cc.id)",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(count)
+}
+
 /// 02-03 (D-12): seed the calendars discovered for one connection.
 /// Idempotent on `(connection_id, url)` — existing rows are updated in
 /// place. `check_busy` defaults to 1 and drops to 0 when

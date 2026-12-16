@@ -81,6 +81,27 @@ pub enum StepStatus {
     ServerQuirk,
 }
 
+impl StepStatus {
+    /// Stable lowercase slug for persistence (`calendar_connections.last_error`)
+    /// and logs — never carries payloads, URLs, or secrets (TM-P2-11).
+    /// Mirrors the serde `snake_case` names.
+    #[must_use]
+    pub fn slug(&self) -> &'static str {
+        match self {
+            StepStatus::Ok => "ok",
+            StepStatus::Unresolvable => "unresolvable",
+            StepStatus::Connect => "connect",
+            StepStatus::Timeout => "timeout",
+            StepStatus::Blocked => "blocked",
+            StepStatus::AuthFailed => "auth_failed",
+            StepStatus::Forbidden => "forbidden",
+            StepStatus::NotFound => "not_found",
+            StepStatus::ProxyTrap => "proxy_trap",
+            StepStatus::ServerQuirk => "server_quirk",
+        }
+    }
+}
+
 /// One step of the discovery chain. `detail` never contains credentials.
 #[derive(Debug, Clone, Serialize)]
 pub struct StepResult {

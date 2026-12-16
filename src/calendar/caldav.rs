@@ -79,6 +79,28 @@ impl CalendarProvider for CaldavProvider {
         to: DateTime<Utc>,
     ) -> Result<BusyRead, ProviderError> {
         let pool = self.store.pool();
+        // 02-VERIFICATION Gap 1 (fail-closed on boot-discovery failure): an
+        // ENABLED connection with ZERO calendars rows means boot discovery
+        // failed (or yielded nothing) — its busy time is UNKNOWN, and the
+        // page must NOT render stale-open slots. CaldavProvider is only
+        // booted when [[caldav]] is configured, so this check IS the gap's
+        // fix; D-13 strict-global applies page-wide. Genuinely calendar-less
+        // installs (no enabled connections) and all-excluded connections
+        // (calendars rows exist with check_busy = 0) keep the green state.
+        let unseeded = models::count_enabled_connections_without_calendars(pool)
+            .await
+            .map_err(|e| {
+                tracing::warn!(error = %e, "enabled-connection-without-calendars check failed");
+                ProviderError::Network("database unavailable".into())
+            })?;
+        if unseeded > 0 {
+            return Ok(BusyRead {
+                intervals: Vec::new(),
+                health: CalendarHealth::Unreachable {
+                    detail: "discovery_incomplete".to_string(),
+                },
+            });
+        }
         let rows = models::busy_calendars(pool).await.map_err(|e| {
             tracing::warn!(error = %e, "busy_calendars query failed");
             ProviderError::Network("database unavailable".into())
