@@ -153,5 +153,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
   2. `kmeet_host` is a global config value (default `kmeet.infomaniak.com`, env-overridable per the existing BOOKIE__* discipline); config validation accepts the `kmeet` mode and still rejects unknown modes with an explicit error.
   3. The preset is discoverable: config.example.toml and at least one doc surface (README or docs/) present kMeet as a first-class preset with the zero-API rationale.
 **Plans**:
-- [ ] 999.1-01-PLAN.md — kmeet Config Surface — Video Section, Vocabulary Validation, Example Config (wave 1)
+- [x] 999.1-01-PLAN.md — kmeet Config Surface — Video Section, Vocabulary Validation, Example Config (wave 1)
 - [ ] 999.1-02-PLAN.md — kmeet Generation + Wiring + Docs — Room URLs at Booking Time (wave 2, depends on 999.1-01)
