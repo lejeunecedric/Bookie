@@ -46,12 +46,16 @@ const STEPS: [&str; 6] = [
 
 /// One PROPFIND body requesting every property the chain consumes. The DAV:
 /// and caldav: namespaces are both declared so vendor servers resolve the
-/// caldav-specific component set.
+/// caldav-specific component set. `calendar-home-set` is requested in BOTH
+/// namespaces: RFC 4791 §5.3.1 defines it as a caldav: property, but strict
+/// servers (verified live against Radicale 3.9.3, 2026-12-16) answer an
+/// empty 404 propstat for the DAV:-namespaced form — requesting both keeps
+/// compliant and lenient servers working (the parser matches by local name).
 const PROPFIND_BODY: &str = concat!(
     "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
     "<d:propfind xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">",
     "<d:prop>",
-    "<d:current-user-principal/><d:calendar-home-set/>",
+    "<d:current-user-principal/><d:calendar-home-set/><c:calendar-home-set/>",
     "<d:resourcetype/><d:displayname/>",
     "<d:supported-report-set/>",
     "<c:supported-calendar-component-set/>",

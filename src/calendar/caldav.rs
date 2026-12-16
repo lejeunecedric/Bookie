@@ -721,7 +721,14 @@ fn parse_vfreebusy(body: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> FreeBu
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
-        if !key.eq_ignore_ascii_case("FREEBUSY") {
+        // RFC 5545 §3.1: a property name may carry parameters before the
+        // colon — Radicale 3.9.3 (verified live 2026-12-16) sends
+        // `FREEBUSY;FBTYPE=BUSY:<start>/<end>`. Compare the NAME segment
+        // only; a parameter value containing a colon degrades the period to
+        // Malformed (→ Untrusted → calendar-query fallback), never to a
+        // phantom-free empty busy set (TM-P2-15).
+        let name = key.split(';').next().unwrap_or(key);
+        if !name.eq_ignore_ascii_case("FREEBUSY") {
             continue;
         }
         for period in value.split(',') {
@@ -943,6 +950,45 @@ mod tests {
         assert!(xml.contains(r#"start="20261206T230000Z""#));
         assert!(xml.contains(r#"end="20261220T230000Z""#));
         assert!(xml.contains("calendar-data"));
+    }
+
+    #[test]
+    fn parses_radicale_style_freebusy_with_parameters() {
+        // Live Radicale 3.9.3 (2026-12-16) sends property parameters on the
+        // FREEBUSY line: `FREEBUSY;FBTYPE=BUSY:<start>/<end>`. Comparing the
+        // whole key silently dropped every period -> Trusted(empty) ->
+        // phantom-free slots. The NAME segment must match, parameters ignored.
+        let body = "BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\nDTSTART:20261215T230000Z\r\nFREEBUSY;FBTYPE=BUSY:20261217T090000Z/20261217T100000Z\r\nFREEBUSY;FBTYPE=BUSY:20261218T130000Z/20261218T140000Z\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+        let verdict = parse_vfreebusy(
+            body,
+            utc("2026-12-15T23:00:00Z"),
+            utc("2026-12-30T22:59:00Z"),
+        );
+        match verdict {
+            FreeBusyVerdict::Trusted(ivs) => {
+                assert_eq!(ivs.len(), 2, "both FBTYPE-parameterized periods must parse");
+                assert_eq!(ivs[0].start, utc("2026-12-17T09:00:00Z"));
+                assert_eq!(ivs[0].end, utc("2026-12-17T10:00:00Z"));
+            }
+            other => panic!("expected Trusted, got {:?}", std::mem::discriminant(&other)),
+        }
+    }
+
+    #[test]
+    fn freebusy_line_with_colon_in_parameter_degrades_to_untrusted() {
+        // A parameter value containing a colon splits the line at the wrong
+        // colon; the resulting garbage period must NOT be silently trusted —
+        // Untrusted forces the calendar-query fallback (fail-closed, TM-P2-15).
+        let body = "BEGIN:VFREEBUSY\r\nFREEBUSY;X-NOTE=a:b:20261217T090000Z/20261217T100000Z\r\nEND:VFREEBUSY\r\n";
+        let verdict = parse_vfreebusy(
+            body,
+            utc("2026-12-15T23:00:00Z"),
+            utc("2026-12-30T22:59:00Z"),
+        );
+        assert!(
+            !matches!(verdict, FreeBusyVerdict::Trusted(_)),
+            "garbled period must not be trusted as free"
+        );
     }
 
     #[test]
