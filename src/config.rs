@@ -43,6 +43,7 @@ pub struct FileConfig {
     pub server: ServerSection,
     pub admin: AdminSection,
     pub host: HostSection,
+    pub video: VideoSection,
     pub event_types: Vec<EventTypeDef>,
     pub availability: AvailabilitySection,
     pub smtp: SmtpSection,
@@ -164,6 +165,19 @@ pub struct DateOverrideRaw {
     pub kind: String,
     pub start: Option<String>,
     pub end: Option<String>,
+}
+
+/// Global video settings (999.1, D-15). `kmeet_host` is the Infomaniak
+/// kMeet instance host used by `video = "kmeet"`. Unset means the
+/// generation-time default `kmeet.infomaniak.com`, applied in
+/// `src/video.rs` (the config layer stores intent only — mirrors how
+/// `jitsi_host` defaults `meet.jit.si` there). Env override:
+/// `BOOKIE__VIDEO__KMEET_HOST`; a present-but-blank value is rejected
+/// at resolve() (TM-9991-01).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct VideoSection {
+    pub kmeet_host: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -323,6 +337,7 @@ pub struct RuntimeConfig {
     pub server: ServerConfig,
     pub admin: AdminConfig,
     pub host: HostConfig,
+    pub video: VideoSection,
     pub event_types: Vec<EventTypeDef>,
     pub availability: AvailabilityConfig,
     /// Inert until Phase 4 (kept for Debug-safety: secrets are SecretString).
@@ -487,6 +502,21 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
         ))
     })?;
 
+    // TM-9991-01: kmeet_host is admin-supplied and flows verbatim into
+    // visitor-facing URLs — a present-but-blank value is rejected here.
+    // No URL parsing: the host is the visitor's browser join target, never
+    // fetched by Bookie (so no SSRF guard applies).
+    if fc
+        .video
+        .kmeet_host
+        .as_deref()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return Err(ConfigError::Invalid(
+            "video.kmeet_host: must not be blank when set".into(),
+        ));
+    }
+
     // event types
     for (i, et) in fc.event_types.iter().enumerate() {
         let prefix = format!("event_types[{i}]");
@@ -506,9 +536,9 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
                 "{prefix}.slot_increment_min: must be > 0"
             )));
         }
-        if !matches!(et.video.as_str(), "jitsi" | "custom" | "none") {
+        if !matches!(et.video.as_str(), "jitsi" | "custom" | "kmeet" | "none") {
             return Err(ConfigError::Invalid(format!(
-                "{prefix}.video: must be 'jitsi', 'custom' or 'none', got '{}'",
+                "{prefix}.video: must be 'jitsi', 'custom', 'kmeet' or 'none', got '{}'",
                 et.video
             )));
         }
@@ -570,6 +600,7 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
             display_name: fc.host.display_name,
             timezone,
         },
+        video: fc.video,
         event_types: fc.event_types,
         availability: AvailabilityConfig {
             weekly,
@@ -824,6 +855,57 @@ mod tests {
             ..Default::default()
         });
         resolve(fc).expect("jitsi is valid vocab");
+    }
+
+    #[test]
+    fn kmeet_mode_accepted() {
+        // D-15: kmeet joins the D-09 vocabulary as a fourth mode.
+        let mut fc = FileConfig::default();
+        fc.event_types.push(EventTypeDef {
+            slug: "call".into(),
+            video: "kmeet".into(),
+            ..Default::default()
+        });
+        let rt = resolve(fc).expect("kmeet is valid video vocab");
+        assert_eq!(rt.event_types[0].video, "kmeet");
+    }
+
+    #[test]
+    fn kmeet_host_env_override() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let dir = tmp_dir("kmeethost");
+        let path = write_file(&dir, "config.toml", "");
+        // Without the env var the config layer stores no host; the
+        // generation-time default (kmeet.infomaniak.com) lives in
+        // src/video.rs, not config (D-15: config stores intent only).
+        let rt = resolve(load_config(&path).unwrap()).expect("default config resolves");
+        assert_eq!(
+            rt.video.kmeet_host, None,
+            "unset kmeet_host must default to None at the config layer"
+        );
+        // SAFETY: test-only, serialized behind ENV_LOCK.
+        unsafe { std::env::set_var("BOOKIE__VIDEO__KMEET_HOST", "kmeet.example.org") };
+        let rt = resolve(load_config(&path).unwrap()).expect("env override resolves");
+        unsafe { std::env::remove_var("BOOKIE__VIDEO__KMEET_HOST") };
+        assert_eq!(
+            rt.video.kmeet_host.as_deref(),
+            Some("kmeet.example.org"),
+            "BOOKIE__VIDEO__KMEET_HOST must reach the config boundary"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn kmeet_host_blank_rejected() {
+        // TM-9991-01: a present-but-blank admin-supplied host would flow
+        // verbatim into visitor-facing URLs — reject at the boundary.
+        let mut fc = FileConfig::default();
+        fc.video.kmeet_host = Some(String::new());
+        let err = resolve(fc).expect_err("blank kmeet_host must fail resolve");
+        assert!(
+            err.to_string().contains("video.kmeet_host"),
+            "error must name the key: {err}"
+        );
     }
 
     #[test]
