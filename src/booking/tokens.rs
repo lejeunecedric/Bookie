@@ -4,8 +4,8 @@
 //! Expiry: `expires_at` = booking `utc_start` (D-18).
 
 use chrono::{DateTime, Utc};
-use sqlx::sqlite::SqlitePool;
 use sqlx::Connection;
+use sqlx::sqlite::SqlitePool;
 
 use crate::db::Result as DbResult;
 use crate::db::models::{self, DATETIME_FMT};

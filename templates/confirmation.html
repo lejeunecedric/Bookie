@@ -16,6 +16,10 @@
   </dl>
   <p><a class="btn" href="{{ ics_url }}">Add to calendar (.ics)</a></p>
   <p class="muted">A confirmation email will arrive at {{ email }} once the host enables email.</p>
+  <p>
+    <a href="{{ reschedule_url }}">Reschedule</a> ·
+    <a href="{{ cancel_url }}">Cancel</a>
+  </p>
   <p><a href="{{ back_url }}">← Back to {{ host_name }}'s page</a></p>
 </div>
 {% endblock %}
