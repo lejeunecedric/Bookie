@@ -16,6 +16,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Walking Skeleton — End-to-End Booking** - Binary boots, config, full schema, time model, a real booking persisted from a minimal public slot page (calendar-blind) (completed 2026-11-22)
 - [x] **Phase 2: Real Availability — CalDAV Busy Read + Rules Engine** - Visitor sees open slots from the host's actual calendar and full availability rules, fail-closed (completed 2026-12-16)
+- [ ] **Phase 999.1: kMeet video preset — zero-API room URLs** - Infomaniak hosts get first-class zero-API kMeet room links at booking time (promoted from backlog 2026-12-16)
 - [ ] **Phase 3: Race-Proof Booking + Tokenized Self-Service** - Double-booking impossible under concurrency; visitor reschedules/cancels via secure token links
 - [ ] **Phase 4: Email & Durable Outbox** - Confirmation/.ics, cancellation/reschedule notices, idempotent reminders — all side effects via outbox + scheduler loop
 - [ ] **Phase 5: Calendar Write-Back Saga** - Confirmed bookings appear on the host's CalDAV calendar with ETag discipline and compensation
@@ -144,7 +145,13 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 ### Phase 999.1: kMeet video preset — zero-API room URLs (BACKLOG)
 
 **Goal:** Add a `kmeet` video preset to the D-09 video system so Infomaniak hosts get first-class kMeet links: generate `https://{kmeet_host}/{prefix}-{slug}-{code}` at booking time with a configurable host (default `kmeet.infomaniak.com`), no API calls — kMeet rooms materialize lazily on join, per Infomaniak's developer docs. Currently expressible via `custom` templates; the preset makes it discoverable and validated. Rationale and evidence: `.planning/research/BOOKING-FLOW-REFERENCE.md` §3b.
-**Requirements:** TBD
+**Requirements:** AVAIL-05
+**Depends on:** Phase 1 (D-09 video system, shipped)
+**Promoted:** 2026-12-16 — entered the active sequence after the Phase 2 closeout (user decision); mainline Phases 3–7 remain queued
+**Success Criteria** (what must be TRUE):
+  1. An event type configured with `video = "kmeet"` produces, at booking confirmation, a room URL `https://{kmeet_host}/bookie-{slug}-{code}` (8-char alphanumeric code, unique per booking) stored on the booking row — with zero outbound API calls.
+  2. `kmeet_host` is a global config value (default `kmeet.infomaniak.com`, env-overridable per the existing BOOKIE__* discipline); config validation accepts the `kmeet` mode and still rejects unknown modes with an explicit error.
+  3. The preset is discoverable: config.example.toml and at least one doc surface (README or docs/) present kMeet as a first-class preset with the zero-API rationale.
 **Plans:** 0 plans
 
 Plans:

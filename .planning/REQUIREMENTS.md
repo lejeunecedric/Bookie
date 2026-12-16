@@ -18,6 +18,7 @@
 - [x] **AVAIL-02**: Host can set per-event-type rules: buffer before/after, minimum notice, booking window, custom weekly hours
 - [x] **AVAIL-03**: Host can set global weekly availability and timezone
 - [x] **AVAIL-04**: Host can set date overrides (blocked days or special hours)
+- [ ] **AVAIL-05**: Host can enable the first-class kmeet video preset per event type: a zero-API room URL (https://{kmeet_host}/bookie-{slug}-{code}, 8-char alphanumeric code) is generated at booking time with a global configurable host (default kmeet.infomaniak.com); no API calls — rooms materialize lazily on join
 
 ### Booking (BOOK)
 
@@ -109,6 +110,7 @@
 | AVAIL-02 | Phase 2 | Complete |
 | AVAIL-03 | Phase 1 | Complete |
 | AVAIL-04 | Phase 2 | Complete |
+| AVAIL-05 | Phase 999.1 | Pending |
 | BOOK-01 | Phase 1 | Complete |
 | BOOK-02 | Phase 1 | Complete |
 | BOOK-03 | Phase 3 | Pending |
@@ -145,4 +147,4 @@
 
 ---
 *Requirements defined: 2026-11-20*
-*Last updated: 2026-11-20 after initialization*
+*Last updated: 2026-12-16 — AVAIL-05 added (Phase 999.1 promoted from backlog)*
