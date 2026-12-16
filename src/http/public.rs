@@ -728,8 +728,14 @@ pub async fn book(
     )
     .await
     {
-        Ok(row) => {
-            let location = redirect.replace("{id}", &row.id.to_string());
+        Ok(claimed) => {
+            // SEC-01: the confirmation secret rides as ?s= on the redirect.
+            // TM-P3-03: never log the query string — tracing fields carry
+            // method/path/status/booking-id only.
+            let location = format!(
+                "/h/{}/{}/book/{}?s={}",
+                state.cfg.host.slug, event_slug, claimed.row.id, claimed.confirm_secret
+            );
             if is_hx {
                 // htmx navigates on HX-Redirect; 204 keeps noSwap semantics.
                 return (
@@ -863,14 +869,25 @@ pub async fn book(
 }
 
 /// GET /h/{host}/{event}/book/{booking_id} — confirmation page.
+/// SEC-01: requires ?s=<32-hex-chars> matching the booking's stored hash.
 pub async fn confirmation(
     State(state): State<AppState>,
     Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
     headers: HeaderMap,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let visitor =
         visitor_zone_or_default(cookie_value(&headers, TZ_COOKIE), state.cfg.host.timezone);
-    let Some(view) = confirmation_view(&state, &host_slug, &event_slug, &booking_id, visitor).await
+    let secret = query.get("s").map(|s| s.as_str());
+    let Some(view) = confirmation_view(
+        &state,
+        &host_slug,
+        &event_slug,
+        &booking_id,
+        visitor,
+        secret,
+    )
+    .await
     else {
         return not_found_view(&state);
     };
@@ -878,9 +895,11 @@ pub async fn confirmation(
 }
 
 /// GET …/book/{booking_id}/calendar.ics — TZID-qualified VEVENT (never Z).
+/// SEC-01: requires ?s=<32-hex-chars> matching the booking's stored hash.
 pub async fn calendar_ics(
     State(state): State<AppState>,
     Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
         return not_found_response();
@@ -888,14 +907,25 @@ pub async fn calendar_ics(
     let Some(booking_id) = booking_id.parse::<i64>().ok() else {
         return not_found_response();
     };
-    let booking = match models::booking_by_id(state.store.pool(), booking_id, et.id).await {
-        Ok(Some(b)) => b,
-        Ok(None) => return not_found_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "booking lookup failed");
-            return server_error_response();
-        }
+    // SEC-01: secret must be present and 32 hex chars; compute hash and look up.
+    let Some(secret) = query.get("s").map(|s| s.as_str()) else {
+        return not_found_response();
     };
+    if secret.len() != 32 || !secret.chars().all(|c| c.is_ascii_hexdigit()) {
+        return not_found_response();
+    }
+    let secret_hash = models::sha256_hex(secret);
+    let booking =
+        match models::booking_by_id_and_secret(state.store.pool(), booking_id, et.id, &secret_hash)
+            .await
+        {
+            Ok(Some(b)) => b,
+            Ok(None) => return not_found_response(),
+            Err(e) => {
+                tracing::error!(error = %e, "booking lookup failed");
+                return server_error_response();
+            }
+        };
     let ics = build_ics(&booking, &et.title, &state.cfg.host.display_name);
     // Filename from the validated slug + numeric id only (TM-P1-04).
     let disposition = format!(
@@ -1186,18 +1216,27 @@ async fn render_slot(
 
 /// Shared lookup for confirmation + .ics: slug checks, event, booking scoped
 /// to that event (a booking id from another event is a 404, not a leak).
+/// SEC-01: requires a secret matching the booking's stored hash (NULL = fail closed).
 async fn confirmation_view(
     state: &AppState,
     host_slug: &str,
     event_slug: &str,
     booking_id: &str,
     visitor: Tz,
+    secret: Option<&str>,
 ) -> Option<ConfirmationView> {
     let et = resolve_event(state, host_slug, event_slug).await?;
     let booking_id = booking_id.parse::<i64>().ok()?;
-    let booking = models::booking_by_id(state.store.pool(), booking_id, et.id)
-        .await
-        .ok()??;
+    // SEC-01: secret must be present and 32 hex chars; compute hash and look up.
+    let secret = secret?;
+    if secret.len() != 32 || !secret.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let secret_hash = models::sha256_hex(secret);
+    let booking =
+        models::booking_by_id_and_secret(state.store.pool(), booking_id, et.id, &secret_hash)
+            .await
+            .ok()??;
     let when = format_when(&booking, visitor);
     Some(ConfirmationView {
         host_name: state.cfg.host.display_name.clone(),

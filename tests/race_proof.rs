@@ -135,7 +135,7 @@ async fn twenty_way_race_single_slot_yields_exactly_one_winner() {
         .await
         .expect("stored id query");
         assert_eq!(
-            winner.map(|w| w.id),
+            winner.map(|w| w.row.id),
             Some(stored_id),
             "iteration {iteration}: winner id mismatch"
         );

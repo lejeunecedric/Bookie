@@ -12,6 +12,7 @@
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use chrono_tz::Tz;
+use rand::Rng;
 use sqlx::Connection;
 use sqlx::sqlite::SqlitePool;
 
@@ -24,6 +25,14 @@ use crate::video::video_url_for;
 
 use super::error::BookingError;
 
+/// Generate a 128-bit confirmation secret (32 lowercase hex chars).
+/// NOT `random_code(8)` (~41 bits, too weak for SEC-01).
+pub fn new_confirm_secret() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
 /// Everything the caller controls about the requested booking.
 pub struct NewBooking<'a> {
     pub event_type: &'a models::EventTypeRow,
@@ -35,16 +44,24 @@ pub struct NewBooking<'a> {
     pub notes: String,
 }
 
+/// The result of a successful claim: the booking row + the plaintext
+/// confirmation secret (exists exactly once, in memory, for the redirect).
+pub struct ClaimedBooking {
+    pub row: BookingRow,
+    pub confirm_secret: String,
+}
+
 /// Claim a slot: BEGIN IMMEDIATE → overlap re-check → re-validate via the same
 /// `compute_slots` the page uses → INSERT (utc_* derived via tz.rs) → commit.
 /// A UNIQUE violation (ux_bookings_slot) maps to `BookingError::SlotTaken`.
+/// Issues a 128-bit confirmation secret inside the transaction (SEC-01).
 pub async fn book(
     pool: &SqlitePool,
     req: NewBooking<'_>,
     zone: &Tz,
     now: DateTime<Utc>,
     kmeet_host: Option<&str>,
-) -> Result<BookingRow, BookingError> {
+) -> Result<ClaimedBooking, BookingError> {
     let et = req.event_type;
     let duration_min = et.duration_min;
     let local_end = req.local_start + chrono::Duration::minutes(duration_min);
@@ -115,6 +132,9 @@ pub async fn book(
     }
 
     // 3. INSERT — the unique index is the arbiter under any race we missed.
+    //    SEC-01: issue a 128-bit confirmation secret, store only its sha256 hex.
+    let confirm_secret = new_confirm_secret();
+    let confirm_secret_hash = models::sha256_hex(&confirm_secret);
     let video = video_url_for(
         &et.video_mode,
         et.jitsi_host.as_deref(),
@@ -135,6 +155,7 @@ pub async fn book(
         &req.attendees_json,
         &req.notes,
         video.as_deref(),
+        &confirm_secret_hash,
     )
     .await;
     let row = match row {
@@ -146,5 +167,8 @@ pub async fn book(
     };
 
     tx.commit().await.map_err(crate::db::DbError::from)?;
-    Ok(row)
+    Ok(ClaimedBooking {
+        row,
+        confirm_secret,
+    })
 }

@@ -147,6 +147,28 @@ pub async fn booking_by_id<'e, E: Executor<'e, Database = Sqlite>>(
     .map_err(DbError::from)
 }
 
+/// SEC-01: booking lookup scoped by id + event + confirmation secret hash.
+/// NULL stored secret (legacy rows) fails closed — the query returns None.
+pub async fn booking_by_id_and_secret<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+    event_type_id: i64,
+    secret_hash: &str,
+) -> Result<Option<BookingRow>> {
+    sqlx::query_as::<_, BookingRow>(
+        "SELECT id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
+         attendee_name, attendee_email, attendees_json, notes, video_url, status, \
+         created_at, cancelled_at \
+         FROM bookings WHERE id = ? AND event_type_id = ? AND confirm_secret_hash = ?",
+    )
+    .bind(booking_id)
+    .bind(event_type_id)
+    .bind(secret_hash)
+    .fetch_optional(exec)
+    .await
+    .map_err(DbError::from)
+}
+
 /// Global weekly rules (event_type_id IS NULL). Per-event custom hours are
 /// seeded per event id by `seed_event_types` and read via
 /// `weekly_rules_for_event` (PD-19).
@@ -659,11 +681,12 @@ pub async fn insert_booking<'e, E: Executor<'e, Database = Sqlite>>(
     attendees_json: &str,
     notes: &str,
     video_url: Option<&str>,
+    confirm_secret_hash: &str,
 ) -> Result<BookingRow> {
     sqlx::query_as::<_, BookingRow>(
         "INSERT INTO bookings (event_type_id, local_start, local_end, zone_id, utc_start, \
-         utc_end, attendee_name, attendee_email, attendees_json, notes, video_url) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         utc_end, attendee_name, attendee_email, attendees_json, notes, video_url, confirm_secret_hash) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          RETURNING id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
          attendee_name, attendee_email, attendees_json, notes, video_url, status, \
          created_at, cancelled_at",
@@ -679,6 +702,7 @@ pub async fn insert_booking<'e, E: Executor<'e, Database = Sqlite>>(
     .bind(attendees_json)
     .bind(notes)
     .bind(video_url)
+    .bind(confirm_secret_hash)
     .fetch_one(exec)
     .await
     .map_err(DbError::from)
@@ -695,6 +719,14 @@ pub fn is_unique_violation(err: &sqlx::Error) -> bool {
         }
         _ => false,
     }
+}
+
+/// SHA-256 hex digest (SEC-01: confirmation secrets stored hashed, never plaintext).
+pub fn sha256_hex(input: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    hex::encode(hasher.finalize())
 }
 
 #[cfg(test)]
@@ -727,6 +759,7 @@ mod tests {
             "[]",
             "",
             None,
+            "dummy_hash_1",
         )
         .await
         .unwrap();
@@ -744,6 +777,7 @@ mod tests {
             "[]",
             "",
             None,
+            "dummy_hash_2",
         )
         .await
         .expect_err("partial unique index must reject the duplicate active slot");

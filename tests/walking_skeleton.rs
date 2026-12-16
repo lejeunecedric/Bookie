@@ -391,7 +391,9 @@ async fn confirmation_video_attendees_ics_and_foreign_404() {
     .await;
     assert_eq!(status, axum::http::StatusCode::SEE_OTHER, "PRG");
     let location = location.expect("Location header");
-    let id: i64 = location.rsplit('/').next().unwrap().parse().unwrap();
+    // SEC-01: Location now carries ?s=<secret>; parse id from the path segment.
+    let path = location.split('?').next().unwrap();
+    let id: i64 = path.rsplit('/').next().unwrap().parse().unwrap();
 
     // attendees_json persisted as a JSON array of both extra attendees
     let et = bookie::db::models::event_type_by_slug(store.pool(), "30min")
@@ -436,8 +438,15 @@ async fn confirmation_video_attendees_ics_and_foreign_404() {
     assert!(!body.contains("host time"), "same zone → no parenthetical");
 
     // .ics route: attachment, TZID + VTIMEZONE, ATTENDEE lines, never Z.
-    let (status, headers, ics) =
-        get_with_headers(&app, &format!("{location}/calendar.ics"), &[]).await;
+    // SEC-01: the .ics route also requires ?s=; extract the secret from the
+    // confirmation Location and append it to the .ics URL.
+    let secret = location.split("?s=").nth(1).expect("secret in Location");
+    let ics_url = format!(
+        "{}/calendar.ics?s={}",
+        location.split('?').next().unwrap(),
+        secret
+    );
+    let (status, headers, ics) = get_with_headers(&app, &ics_url, &[]).await;
     assert_eq!(status, axum::http::StatusCode::OK, "ics 200");
     assert!(
         headers

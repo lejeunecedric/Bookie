@@ -244,7 +244,7 @@ async fn debug_output_never_contains_password() {
 }
 
 #[tokio::test]
-async fn migration_version_count_is_six() {
+async fn migration_version_count_is_seven() {
     // 02-01 adds 0005 and "no later Phase 2 plan adds a migration" — a
     // Phase-2 scope guard, not a freeze on all future phases. 999.1-02 adds
     // 0006 (kmeet widens the event_types.video_mode CHECK; a rebuild is the
@@ -254,7 +254,7 @@ async fn migration_version_count_is_six() {
         .fetch_one(store.pool())
         .await
         .unwrap();
-    assert_eq!(count, 6, "expected exactly 6 embedded migrations");
+    assert_eq!(count, 7, "expected exactly 7 embedded migrations");
 }
 
 /// 02-03 (D-12): discovered calendars are seeded with `check_busy = 1`
