@@ -42,12 +42,13 @@ video = "jitsi"
 # jitsi_host = "meet.jit.si"
 # For video = "custom": a URL template supporting {code} and {slug}.
 # video_url_template = "https://meet.example.com/{slug}-{code}"
-# --- Rule fields: parsed now, enforced from Phase 2 (inert today) ---
+# --- Rule fields (Phase 2 — enforced): all optional, 0 = unlimited ------
 # buffer_before_min = 0
 # buffer_after_min = 0
 # min_notice_min = 0
 # booking_window_days = 0   # 0 = unlimited
-# Per-event custom weekly hours (inert until Phase 2; global hours below apply now):
+# Per-event custom weekly hours (Phase 2): when present they REPLACE the
+# global weekly rows below for this event type only; absent = use global:
 # [[event_types.hours]]
 # day = "monday"
 # start = "09:00"
@@ -99,6 +100,19 @@ end = "17:00"
 # url = "https://caldav.example.com/dav/"
 # username = "you@example.com"
 # password = "app-password"
+# # Provider reference (endpoints, auth shapes, quirks): docs/PROVIDERS.md
+# #   Nextcloud:  https://<host>/remote.php/dav/ — app password (Basic)
+# #   Radicale:   its own root (e.g. http://localhost:5232/) — htpasswd Basic
+# #   Fastmail:   https://caldav.fastmail.com/ — app-specific password
+# #   iCloud:     https://caldav.icloud.com/ — app-specific password
+# #               (appleid.apple.com); cross-host hrefs are resolved for you
+# #   Infomaniak kSuite:
+# #               url      = "https://sync.infomaniak.com"
+# #               username = your Infomaniak ID in UPPERCASE (e.g. AB12345)
+# #               password = application password from config.infomaniak.com
+# #   Google:     BRIDGE-ONLY in v1 — sync via vdirsyncer/DavX5 into a
+# #               password-auth CalDAV server (Radicale, Baïkal, Nextcloud)
+# #               and point [[caldav]] at the bridge; see README.
 # # SECURITY: private/loopback/link-local ranges are BLOCKED at boot (SSRF
 # # guard). Set allow_private = true ONLY for a trusted LAN calendar you
 # # operate yourself (e.g. a local Radicale) — never for internet hosts.

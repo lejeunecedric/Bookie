@@ -67,6 +67,32 @@ SQLite**: copy it to any VPS, Raspberry Pi, or container, and it runs.
 | Host dashboard — event types, availability, calendars, templates, bookings | 📋 Phase 6 |
 | Prebuilt static binaries (x86_64 + aarch64 musl) + `FROM scratch` container | 📋 Phase 7 |
 
+## Google Calendar: bridge-only in v1
+
+**Read this before installing if your calendar is Google.** Google
+Calendar is supported **only via a documented bridge**, never natively:
+Bookie ships **zero Google-specific code**, **stores no Google tokens**,
+and has **no XOAUTH2 in v1** (native Google support is a deferred V2
+decision). Google retired password-based CalDAV — OAuth2 is the only
+auth it accepts now — so a direct connection fails with an opaque 401
+loop.
+
+The bridge: run **[vdirsyncer](https://vdirsyncer.pimux.nl/)** (0.21.x)
+or **[DavX5](https://davx5.org/)** (Android) to sync your Google
+Calendar into a self-hosted, password-auth CalDAV server you operate —
+Radicale, Baïkal, or Nextcloud all work. Then point Bookie at that
+server like any other CalDAV account. The bridge is yours to operate;
+Bookie never talks to Google.
+
+If you point Bookie at a Google host anyway, `bookie caldav-test`
+detects the 401 and prints a hint pointing back to this section — the
+bridge instruction is the documented escape.
+
+Full provider endpoints, auth shapes, and quirks (Nextcloud, Radicale,
+Fastmail, iCloud, Infomaniak kSuite, Google-bridge):
+[`docs/PROVIDERS.md`](docs/PROVIDERS.md). Phase 2 exit-criterion manual
+test procedures: [`docs/MANUAL-TEST-CHECKLIST.md`](docs/MANUAL-TEST-CHECKLIST.md).
+
 ## Quick start
 
 Requires **Rust 1.94+** (edition 2024).
@@ -90,6 +116,11 @@ Then open `http://localhost:3000/h/<host-slug>/<event-slug>` and book a slot.
 ```text
 bookie serve --config <path>   run the booking server
 bookie hash-password            print an argon2id hash for the (upcoming) dashboard auth
+bookie caldav-test --config <path>
+                                walk the CalDAV discovery chain for every [[caldav]]
+                                account and print each step's result; exits non-zero
+                                if any step fails. On a 401 from a Google host it
+                                prints the OAuth2 bridge hint (see above).
 bookie --version                print the version
 ```
 
@@ -137,6 +168,10 @@ Bookie speaks standard CalDAV only — no provider-specific code paths:
 | iCloud | native CalDAV (application password) |
 | Infomaniak kSuite | native CalDAV (`sync.infomaniak.com`, application passwords) |
 | Google Calendar | via bridge (vdirsyncer / DavX5 → any password-auth CalDAV server); native XOAUTH2 deferred to v2 |
+
+Full endpoints, auth shapes, per-provider quirks, and the secrets
+posture: [`docs/PROVIDERS.md`](docs/PROVIDERS.md). Phase 2 exit-criterion
+manual test procedures: [`docs/MANUAL-TEST-CHECKLIST.md`](docs/MANUAL-TEST-CHECKLIST.md).
 
 > CalDAV connectivity lands in **Phase 2** — today's booking page is
 > calendar-blind (availability comes from your configured weekly hours).
