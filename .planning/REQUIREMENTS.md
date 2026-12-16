@@ -15,9 +15,9 @@
 ### Event Types & Availability (AVAIL)
 
 - [x] **AVAIL-01**: Host can create multiple event types (slug, title, duration, description, video link: Jitsi / Google Meet / Microsoft Teams / custom URL)
-- [ ] **AVAIL-02**: Host can set per-event-type rules: buffer before/after, minimum notice, booking window, custom weekly hours
+- [x] **AVAIL-02**: Host can set per-event-type rules: buffer before/after, minimum notice, booking window, custom weekly hours
 - [x] **AVAIL-03**: Host can set global weekly availability and timezone
-- [ ] **AVAIL-04**: Host can set date overrides (blocked days or special hours)
+- [x] **AVAIL-04**: Host can set date overrides (blocked days or special hours)
 
 ### Booking (BOOK)
 
@@ -26,17 +26,17 @@
 - [ ] **BOOK-03**: Two visitors can never hold the same slot — DB partial unique index inside the claim transaction is the arbiter (proven by a 20-way parallel booking test asserting exactly one winner)
 - [ ] **BOOK-04**: Visitor can reschedule a booking via a tokenized link from the confirmation email
 - [ ] **BOOK-05**: Booking can be cancelled via tokenized link (visitor) or dashboard (host)
-- [ ] **BOOK-06**: "No slots" presentation distinguishes calendar-unreachable vs fully-booked vs rules-exclude
+- [x] **BOOK-06**: "No slots" presentation distinguishes calendar-unreachable vs fully-booked vs rules-exclude
 
 ### CalDAV (CAL)
 
-- [ ] **CAL-01**: Host can connect a CalDAV account (base URL + username + password/token) with a test button reporting step-level errors (discovery → principal → calendar-home → calendar)
-- [ ] **CAL-02**: Busy time is read via `calendar-query` REPORT with client-side RRULE expansion (anchored at event DTSTART, honoring EXDATE/RECURRENCE-ID/TRANSP); `free-busy-query` only as opportunistic fast-path
-- [ ] **CAL-03**: Busy data is cached with TTL and staleness refresh; behavior is fail-closed — an unreachable calendar yields no bookable slots, never stale-open ones
+- [x] **CAL-01**: Host can connect a CalDAV account (base URL + username + password/token) with a test button reporting step-level errors (discovery → principal → calendar-home → calendar)
+- [x] **CAL-02**: Busy time is read via `calendar-query` REPORT with client-side RRULE expansion (anchored at event DTSTART, honoring EXDATE/RECURRENCE-ID/TRANSP); `free-busy-query` only as opportunistic fast-path
+- [x] **CAL-03**: Busy data is cached with TTL and staleness refresh; behavior is fail-closed — an unreachable calendar yields no bookable slots, never stale-open ones
 - [ ] **CAL-04**: A confirmed booking writes a VEVENT into the host's chosen calendar (TZID-qualified times, organizer, attendees, video link, description)
 - [ ] **CAL-05**: Reschedule and cancel update or delete the CalDAV event using stored href/etag with verbatim ETag handling (`If-None-Match: *` on create, `If-Match` on update, 412 → re-read-retry)
 - [ ] **CAL-06**: A failed calendar write keeps the booking confirmed, retries via the durable outbox with backoff, and surfaces a visible dashboard warning; a reconciliation job finds orphan events by `bookie-` UID prefix
-- [ ] **CAL-07**: Google accounts are supported via documented bridge (vdirsyncer/DavX5 → any password-auth CalDAV server); README states this up front; no XOAUTH2 in v1 *(default applied after timeout — override possible)*
+- [x] **CAL-07**: Google accounts are supported via documented bridge (vdirsyncer/DavX5 → any password-auth CalDAV server); README states this up front; no XOAUTH2 in v1 *(default applied after timeout — override possible)*
 
 ### Time Correctness (TIME)
 
@@ -69,9 +69,9 @@
 ### Security (SEC)
 
 - [ ] **SEC-01**: Reschedule/cancel tokens are ≥128-bit, scoped, expiring, single-use
-- [ ] **SEC-02**: SSRF guard on admin-supplied CalDAV URLs — private ranges blocked by default with an explicit opt-in flag for LAN calendars
+- [x] **SEC-02**: SSRF guard on admin-supplied CalDAV URLs — private ranges blocked by default with an explicit opt-in flag for LAN calendars
 - [x] **SEC-03**: Public booking routes are rate-limited
-- [ ] **SEC-04**: CalDAV/SMTP secrets are stored in opaque byte columns, file perms 0600, never logged
+- [x] **SEC-04**: CalDAV/SMTP secrets are stored in opaque byte columns, file perms 0600, never logged
 
 ## v2 Requirements (Deferred)
 
@@ -106,22 +106,22 @@
 | AUTH-01 | Phase 6 | Pending |
 | AUTH-02 | Phase 6 | Pending |
 | AVAIL-01 | Phase 1 | Complete |
-| AVAIL-02 | Phase 2 | Pending |
+| AVAIL-02 | Phase 2 | Complete |
 | AVAIL-03 | Phase 1 | Complete |
-| AVAIL-04 | Phase 2 | Pending |
+| AVAIL-04 | Phase 2 | Complete |
 | BOOK-01 | Phase 1 | Complete |
 | BOOK-02 | Phase 1 | Complete |
 | BOOK-03 | Phase 3 | Pending |
 | BOOK-04 | Phase 3 | Pending |
 | BOOK-05 | Phase 3 | Pending |
-| BOOK-06 | Phase 2 | Pending |
-| CAL-01 | Phase 2 | Pending |
-| CAL-02 | Phase 2 | Pending |
-| CAL-03 | Phase 2 | Pending |
+| BOOK-06 | Phase 2 | Complete |
+| CAL-01 | Phase 2 | Complete |
+| CAL-02 | Phase 2 | Complete |
+| CAL-03 | Phase 2 | Complete |
 | CAL-04 | Phase 5 | Pending |
 | CAL-05 | Phase 5 | Pending |
 | CAL-06 | Phase 5 | Pending |
-| CAL-07 | Phase 2 | Pending |
+| CAL-07 | Phase 2 | Complete |
 | TIME-01 | Phase 1 | Complete |
 | TIME-02 | Phase 1 | Complete |
 | TIME-03 | Phase 1 | Complete |
@@ -139,9 +139,9 @@
 | DEPLOY-04 | Phase 7 | Pending |
 | DEPLOY-05 | Phase 4 | Pending |
 | SEC-01 | Phase 3 | Pending |
-| SEC-02 | Phase 2 | Pending |
+| SEC-02 | Phase 2 | Complete |
 | SEC-03 | Phase 1 | Complete |
-| SEC-04 | Phase 2 | Pending |
+| SEC-04 | Phase 2 | Complete |
 
 ---
 *Requirements defined: 2026-11-20*

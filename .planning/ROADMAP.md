@@ -54,7 +54,13 @@ UI hint: yes
   3. Busy data is cached with TTL and staleness refresh; when the calendar is unreachable the page offers zero bookable slots and distinguishes calendar-unreachable vs fully-booked vs rules-exclude.
   4. Slots respect per-event rules (buffer before/after, minimum notice, booking window, custom weekly hours), global weekly availability/timezone, and date overrides (blocked days / special hours).
   5. Admin-supplied CalDAV URLs are SSRF-guarded (private ranges blocked by default, explicit opt-in flag for LAN calendars); CalDAV/SMTP secrets live in opaque byte columns, file perms 0600, never logged.
-**Plans**: TBD
+**Plans**:
+- [x] 02-01-PLAN.md — Secure Connection Foundations — SSRF Guard, Secrets at Rest, Config Seeding, Migration 0005 (wave 1)
+- [x] 02-02-PLAN.md — Connection Truth — Dependency Groundwork, Request-Time SSRF Pinning, Discovery Chain, `bookie caldav-test` (wave 2)
+- [x] 02-03-PLAN.md — Honest Slots End-to-End — Provider Trait Evolution, calendar-query REPORT + RRULE Expansion, Busy Cache, Fail-Closed Wiring (wave 3)
+- [x] 02-04-PLAN.md — Expansion Hardening + Provider Resilience — RRULE Fixture Matrix, DST Cross-Check, Single-Flight/Backoff, Free-Busy Fast-Path (wave 4)
+- [x] 02-05-PLAN.md — Honest Reasons — Per-Event Rules Enforcement + the Three BOOK-06 No-Slot States (wave 5)
+- [x] 02-06-PLAN.md — Provider Docs — Google Bridge-Only README, Interop Matrix, Manual Test Checklist (wave 5)
 
 ### Phase 3: Race-Proof Booking + Tokenized Self-Service
 **Goal:** Two visitors can never hold the same slot under any concurrency, and visitors can reschedule or cancel their own booking through secure, single-use tokenized links from the confirmation email.
@@ -126,7 +132,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Walking Skeleton — End-to-End Booking | 4/4 | Complete    | 2026-11-22 |
-| 2. Real Availability — CalDAV Busy Read + Rules Engine | 6/6 | Complete   | 2026-12-16 |
+| 2. Real Availability — CalDAV Busy Read + Rules Engine | 6/6 | Complete    | 2026-12-16 |
 | 3. Race-Proof Booking + Tokenized Self-Service | 0/? | Not started | - |
 | 4. Email & Durable Outbox | 0/? | Not started | - |
 | 5. Calendar Write-Back Saga | 0/? | Not started | - |
