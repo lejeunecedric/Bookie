@@ -3,15 +3,15 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Phase 999.1 context gathered
-last_updated: "2026-12-16T09:23:52.683Z"
-last_activity: 2026-12-16 -- Phase 999.1 planning complete
+stopped_at: Phase 999.1 complete (verified passed, 203 tests); mainline Phase 3 next
+last_updated: 2026-12-16T10:11:53.589Z
+last_activity: 2026-12-16 -- Phase 999.1 execution complete (verified passed)
 progress:
   total_phases: 8
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 12
-  completed_plans: 10
-  percent: 25
+  completed_plans: 12
+  percent: 38
 ---
 
 # Project State
@@ -21,22 +21,22 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** A visitor can book a real slot that respects the host's actual calendar (via CalDAV) and availability rules, and the event appears on the host's calendar — deployed by copying one binary to any machine.
-**Current focus:** Phase 999.1 — kmeet video preset zero api room urls
+**Current focus:** Phase 999.1 complete — mainline Phase 3 (Race-Proof Booking) next
 
 ## Current Position
 
-Phase: 999.1
-Plan: Not started
-Status: Ready to execute
-Last activity: 2026-12-16 -- Phase 999.1 planning complete
+Phase: 999.1 (complete — verified passed)
+Plan: 2/2 complete
+Status: Phase 999.1 done; mainline Phase 3 (Race-Proof Booking) next
+Last activity: 2026-12-16
 
-Progress: [░░░░░░░░░░] 0%
+Progress: [████░░░░░░] 38%
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 10
+- Total plans completed: 12
 - Average duration: - min
 - Total execution time: 0.0 hours
 
@@ -46,6 +46,7 @@ Progress: [░░░░░░░░░░] 0%
 |-------|-------|-------|----------|
 | 1 | 4 | - | - |
 | 2 | 6 | - | - |
+| 999.1 | 2 | - | - |
 
 **Recent Trend:**
 
@@ -87,6 +88,7 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-12-16T08:53:38.070Z
-Stopped at: Phase 999.1 context gathered
-Resume file: .planning/phases/999.1-kmeet-video-preset-zero-api-room-urls/999.1-CONTEXT.md
+Last session: 2026-12-16T10:11:53.589Z
+Stopped at: Phase 999.1 execution complete — verified passed (203 tests); migration 0006 widens video_mode CHECK to admit kmeet
+Resume file: .planning/phases/999.1-kmeet-video-preset-zero-api-room-urls/999.1-VERIFICATION.md
+Next: mainline Phase 3 (Race-Proof Booking) — /gsd-discuss-phase 3 then /gsd-plan-phase 3
