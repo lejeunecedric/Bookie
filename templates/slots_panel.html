@@ -1,7 +1,21 @@
-{# Slots panel fragment (UI-SPEC Page 1). Rendered standalone for htmx
-   hx-get swaps into #slots-panel, and included inline by slot.html for the
-   SSR first paint. Content only — the #slots-panel wrapper lives in the
-   page (or the OOB wrapper in the 409 response). #}
+{# Slots panel fragment (UI-SPEC Page 1 + 02-UI-SPEC three BOOK-06 states).
+   Rendered standalone for htmx hx-get swaps into #slots-panel, and included
+   inline by slot.html for the SSR first paint. Content only — the
+   #slots-panel wrapper lives in the page (or the OOB wrapper in the 409
+   response). #}
+{% if state.is_unreachable() %}
+{# BOOK-06 state 1 — calendar unreachable (D-13 fail-closed + D-14 banner).
+   role="status" — informative, NOT an alert (UI-SPEC accessibility); slots
+   hidden entirely. Self-heal: htmx re-fetches this fragment every 60 s so
+   the page recovers when the calendar returns (UI-SPEC §1); "Try again" is
+   a plain reload link. State is conveyed by text, never color alone. #}
+<div class="notice stack-xs" role="status"
+     hx-get="/h/{{ host_slug }}/{{ event_slug }}/slots"
+     hx-trigger="every 60s" hx-target="#slots-panel" hx-swap="innerHTML">
+  <p>Calendar temporarily unavailable — no slots can be shown right now. Please try again shortly.</p>
+  <p><a href="">Try again</a></p>
+</div>
+{% else %}
 {% if let Some(panel) = panel %}
   {% for g in panel.groups %}
   <h2 class="group" id="grp-{{ g.name|lower }}" tabindex="-1">{{ g.name }}</h2>
@@ -16,12 +30,19 @@
   </div>
   {% endfor %}
 {% else %}
-  {% if any_slots %}
-  {# UI-SPEC Copy table: empty state — single day empty #}
-  <p class="muted">Nothing open on {{ empty_day_label }}. Try another day.</p>
+  {% if day_state.is_fully_booked() %}
+  {# BOOK-06 state 2 — fully booked (UI-SPEC §2): neutral empty state,
+     no error styling; nudge to other days/event types. #}
+  <h2 class="group" tabindex="-1">Fully booked</h2>
+  <p class="muted">Every slot on {{ empty_day_label }} is booked. Try another day on the strip, or a different event type.</p>
   {% else %}
-  {# UI-SPEC Copy table: empty state — window exhausted #}
-  <h2 class="group" tabindex="-1">No times left</h2>
-  <p class="muted">Every slot in this window is booked or closed. Try another day — or check back soon.</p>
+    {% if day_state.is_rules_excluded() %}
+    {# BOOK-06 state 3 — rules-exclude (UI-SPEC §3): neutral empty state +
+       the derivable reason (fixed copy from the closed engine enum,
+       TM-P2-19 — no free text ever reaches the banner). #}
+    <h2 class="group" tabindex="-1">No availability</h2>
+    <p class="muted">{{ empty_day_label }}: {% if let Some(reason) = day_state.reason_copy %}{{ reason }}{% endif %}</p>
+    {% endif %}
   {% endif %}
+{% endif %}
 {% endif %}

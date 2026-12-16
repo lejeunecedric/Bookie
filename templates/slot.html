@@ -27,14 +27,14 @@
   <p class="error" role="alert">{{ err }}</p>
   {% endif %}
 
-  {% if any_slots || calendar_unreachable %}
+  {% if any_slots || state.is_unreachable() %}
   {# Day chips: real anchors (no-JS full-page fallback) enhanced with htmx
      (D-03). hrefs embed &tz= when visitor != host so day switches keep
      the zone. #}
   <nav class="day-strip" aria-label="Choose a day">
     {% for d in days %}
     {% if d.disabled %}
-    <span class="day is-disabled" aria-disabled="true" tabindex="-1">{{ d.label }}</span>
+    <span class="day is-disabled" aria-disabled="true" tabindex="-1"{% if !d.state.title_hint.is_empty() %} title="{{ d.state.title_hint }}" aria-label="{{ d.label }} — {{ d.state.title_hint }}"{% endif %}>{{ d.label }}</span>
     {% elif d.selected %}
     <a class="day is-selected" aria-pressed="true" href="{{ d.href }}" hx-get="{{ d.href }}" hx-target="#slots-panel" hx-swap="innerHTML" hx-push-url="true">{{ d.label }}</a>
     {% else %}

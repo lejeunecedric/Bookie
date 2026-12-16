@@ -10,7 +10,9 @@ use axum::http::{Request, StatusCode};
 use chrono::{DateTime, TimeZone, Utc};
 use tower::ServiceExt;
 
-use bookie::calendar::NoopProvider;
+use bookie::calendar::{
+    BusyRead, CalendarHealth, CalendarProvider, Interval, NoopProvider, ProviderError,
+};
 use bookie::config::{
     AvailabilitySection, EventTypeDef, FileConfig, HostSection, RuntimeConfig, ServerSection,
     WeeklyHoursRaw, resolve,
@@ -87,6 +89,86 @@ pub async fn memory_store_seeded(cfg: &RuntimeConfig) -> Store {
 
 pub fn router_for(store: Store, cfg: RuntimeConfig) -> Router {
     router_with_calendar(Arc::new(store), Arc::new(cfg), Arc::new(NoopProvider))
+}
+
+/// BOOK-06 state tests (02-05 Task 2): a provider with a CANNED BusyRead —
+/// the engine and provider layers stay untouched; the fixture injects the
+/// health verdict + intervals the render path consumes (research §7.5).
+pub struct FakeProvider {
+    pub read: BusyRead,
+    pub calls: std::sync::atomic::AtomicUsize,
+}
+
+impl FakeProvider {
+    /// Healthy, nothing busy — the full Phase 1 slot set renders.
+    pub fn healthy() -> Self {
+        Self {
+            read: BusyRead {
+                intervals: Vec::new(),
+                health: CalendarHealth::Healthy,
+            },
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// D-13 fail-closed verdict: calendar down, no fresh cache.
+    pub fn unreachable() -> Self {
+        Self {
+            read: BusyRead {
+                intervals: Vec::new(),
+                health: CalendarHealth::Unreachable {
+                    detail: "fixture: connection refused".into(),
+                },
+            },
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Healthy, busy across the whole fixture window — every day
+    /// renders FullyBooked (PD-12 fail-closed shape, honest health).
+    pub fn all_busy() -> Self {
+        Self::busy_over(&[("2026-12-06T23:00:00Z", "2026-12-20T23:00:00Z")])
+    }
+
+    /// Healthy, busy on Monday 2026-12-07 only (Paris CET day bounds) —
+    /// one FullyBooked day among bookable ones.
+    pub fn monday_busy() -> Self {
+        Self::busy_over(&[("2026-12-06T23:00:00Z", "2026-12-07T23:00:00Z")])
+    }
+
+    fn busy_over(ranges: &[(&str, &str)]) -> Self {
+        let intervals = ranges
+            .iter()
+            .map(|(a, b)| {
+                Interval::new(
+                    DateTime::parse_from_rfc3339(a).unwrap().with_timezone(&Utc),
+                    DateTime::parse_from_rfc3339(b).unwrap().with_timezone(&Utc),
+                )
+            })
+            .collect();
+        Self {
+            read: BusyRead {
+                intervals,
+                health: CalendarHealth::Healthy,
+            },
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl CalendarProvider for FakeProvider {
+    async fn busy_read(
+        &self,
+        _from: DateTime<Utc>,
+        _to: DateTime<Utc>,
+    ) -> Result<BusyRead, ProviderError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(BusyRead {
+            intervals: self.read.intervals.clone(),
+            health: self.read.health.clone(),
+        })
+    }
 }
 
 /// 02-03 seam: the same production router with an injected provider — the

@@ -317,8 +317,8 @@ async fn unreachable_plus_expired_cache_renders_zero_slots() {
         "the day strip renders in the fail-closed state"
     );
     assert!(
-        body.contains("No times left"),
-        "the Phase 1 empty copy renders (banners land in 02-05, D-14)"
+        body.contains("Calendar temporarily unavailable — no slots can be shown right now. Please try again shortly."),
+        "the 02-05 unreachable banner renders (D-14)"
     );
     // last_error persists the variant name only (TM-P2-11).
     let (last_error,): (Option<String>,) =
@@ -380,7 +380,9 @@ async fn unparseable_event_fails_closed_window_busy() {
         0,
         "PD-12: unparseable calendar-data blocks the whole window"
     );
-    assert!(body.contains("No times left"));
+    // 02-05: the whole window is busy (PD-12) with honest health — the
+    // fully-booked state renders, not the generic empty copy.
+    assert!(body.contains("Fully booked"));
 
     // The whole-window pair is cached; the connection is marked healthy
     // (the fetch itself succeeded).

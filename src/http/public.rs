@@ -16,7 +16,9 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use validator::{Validate, ValidateEmail};
 
-use crate::availability::engine::{OpenSlot, SlotSpec, compute_slots, group_by_day_part};
+use crate::availability::engine::{
+    DayOutcome, OpenSlot, RuleReason, SlotSpec, day_outcome, group_by_day_part,
+};
 use crate::availability::tz::{day_boundaries_in_zone, local_to_utc, visitor_zone_or_default};
 use crate::booking::error::BookingError;
 use crate::booking::service::{self, NewBooking};
@@ -35,11 +37,6 @@ pub const SLOT_TAKEN_COPY: &str =
 pub const GENERIC_SUBMIT_COPY: &str = "Something went wrong and your booking wasn't saved. \
     Try again — if it keeps happening, let the host know.";
 pub const SERVER_ERROR_COPY: &str = "The server hit an unexpected error. Try again in a moment.";
-const EMPTY_HEADING_COPY: &str = "No times left";
-const EMPTY_BODY_COPY: &str = "Every slot in this window is booked or closed. Try another day — \
-    or check back soon.";
-// (the empty-state copy renders in slot.html verbatim per the UI-SPEC table)
-const _: (&str, &str) = (EMPTY_HEADING_COPY, EMPTY_BODY_COPY);
 
 /// Visitor-timezone cookie name (D-04). Deliberately NOT HttpOnly — see
 /// `slot_page`'s Set-Cookie construction.
@@ -108,6 +105,12 @@ pub struct SlotsPanelView {
     pub panel: Option<DayPanelView>,
     pub empty_day_label: String,
     pub any_slots: bool,
+    /// PD-20 page-level state — the fragment MUST distinguish the
+    /// unreachable state on partial refresh (the self-heal poll swaps
+    /// this fragment in; the banner has to survive/behave on it).
+    pub state: PageState,
+    /// The selected day's render state (empty-state block copy).
+    pub day_state: DayStateView,
 }
 
 /// Booking form fragment view (slot select + error re-renders).
@@ -212,16 +215,18 @@ pub struct SlotPageView {
     /// The 14-day day strip (visitor-zone calendar days, D-08).
     pub days: Vec<DayView>,
     /// Slots of the selected day, grouped Morning/Afternoon/Evening.
-    /// `None` = selected day has zero slots (UI-SPEC single-day empty copy).
+    /// `None` = selected day has zero slots (the BOOK-06 empty states
+    /// render instead — see `day_state`).
     pub panel: Option<DayPanelView>,
-    /// Display label of the selected day (for the single-day empty copy).
+    /// Display label of the selected day (for the empty-state copy).
     pub empty_day_label: String,
     pub any_slots: bool,
-    /// D-13 fail-closed state (02-03): the calendar is unreachable and no
-    /// fresh cache backs it — the page renders zero slots and an all-
-    /// disabled day strip. The three distinct BOOK-06 banners land in
-    /// 02-05 (D-14).
-    pub calendar_unreachable: bool,
+    /// PD-20 page-level state: `Unreachable` = the D-13 fail-closed state
+    /// (02-03's provider-health fact) — zero slots page-wide, the whole
+    /// page carries the unreachable banner.
+    pub state: PageState,
+    /// The SELECTED day's render state (empty-state block + strip hints).
+    pub day_state: DayStateView,
     pub error: Option<String>,
     /// Booking form state (`None` until a slot is selected — the form is
     /// revealed by the htmx swap into #booking-panel).
@@ -238,6 +243,9 @@ pub struct DayView {
     /// Zero-slot days are dimmed and not clickable (UI-SPEC State Matrix).
     pub disabled: bool,
     pub selected: bool,
+    /// The day's engine outcome projection (PD-20): disabled chips carry
+    /// the derivable reason as `title_hint` (UI-SPEC day-strip semantics).
+    pub state: DayStateView,
 }
 
 /// One Morning/Afternoon/Evening group on the selected day.
@@ -259,6 +267,93 @@ pub struct SlotView {
     pub value: String,
     /// Display label: HH:MM in the VISITOR zone (D-08).
     pub time: String,
+}
+
+/// Page-level render state (PD-20). `Unreachable` layers the D-13
+/// fail-closed banner over the whole page (02-03's provider-health fact);
+/// `Ok` renders the per-day engine outcomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageState {
+    Ok,
+    Unreachable,
+}
+
+impl PageState {
+    pub fn is_unreachable(self) -> bool {
+        matches!(self, Self::Unreachable)
+    }
+}
+
+/// Per-day outcome kind projected for rendering (PD-20). `Unavailable`
+/// marks the D-13 fail-closed state: per-day outcomes are NOT computed
+/// while the calendar is unreachable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutcomeKind {
+    Slots,
+    FullyBooked,
+    RulesExcluded,
+    Unavailable,
+}
+
+/// One day's render-facing state: which empty-state block the template
+/// renders + the day-strip reason hint. `reason_copy` is fixed UI copy
+/// from the closed engine enum ([`RuleReason`] → TM-P2-19) — free text
+/// from config or provider never reaches a banner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayStateView {
+    pub outcome_kind: OutcomeKind,
+    pub reason_copy: Option<&'static str>,
+    pub title_hint: String,
+}
+
+impl DayStateView {
+    pub fn is_fully_booked(&self) -> bool {
+        matches!(self.outcome_kind, OutcomeKind::FullyBooked)
+    }
+
+    pub fn is_rules_excluded(&self) -> bool {
+        matches!(self.outcome_kind, OutcomeKind::RulesExcluded)
+    }
+}
+
+/// Day-strip reason hints (UI-SPEC day-strip semantics): fixed copy,
+/// never free text (TM-P2-19).
+const UNREACHABLE_HINT: &str = "Calendar temporarily unavailable";
+const FULLY_BOOKED_HINT: &str = "Fully booked";
+
+/// UI-SPEC §3 reason copy — the closed engine enum mapped to fixed
+/// template strings (TM-P2-19).
+fn reason_copy(reason: RuleReason) -> &'static str {
+    match reason {
+        RuleReason::BlockedDay => "Day blocked",
+        RuleReason::OutsideHours => "Outside your available hours",
+        RuleReason::MinNotice => "Booked out of advance window",
+        RuleReason::BookingWindow => "Outside the booking window",
+    }
+}
+
+/// Project one day's engine verdict (PD-20) into its render state.
+fn day_state_view(outcome: &DayOutcome) -> DayStateView {
+    match outcome {
+        DayOutcome::Slots(_) => DayStateView {
+            outcome_kind: OutcomeKind::Slots,
+            reason_copy: None,
+            title_hint: String::new(),
+        },
+        DayOutcome::FullyBooked { .. } => DayStateView {
+            outcome_kind: OutcomeKind::FullyBooked,
+            reason_copy: None,
+            title_hint: FULLY_BOOKED_HINT.to_string(),
+        },
+        DayOutcome::RulesExcluded { reason } => {
+            let copy = reason_copy(*reason);
+            DayStateView {
+                outcome_kind: OutcomeKind::RulesExcluded,
+                reason_copy: Some(copy),
+                title_hint: copy.to_string(),
+            }
+        }
+    }
 }
 
 #[derive(Template)]
@@ -369,6 +464,8 @@ pub async fn slots_fragment(
                 panel: view.panel,
                 empty_day_label: view.empty_day_label,
                 any_slots: view.any_slots,
+                state: view.state,
+                day_state: view.day_state.clone(),
             };
             let mut resp = HtmlTemplate(frag).into_response();
             if tz_query.is_some() {
@@ -657,6 +754,8 @@ pub async fn book(
                             panel: view.panel,
                             empty_day_label: view.empty_day_label,
                             any_slots: view.any_slots,
+                            state: view.state,
+                            day_state: view.day_state.clone(),
                         };
                         match frag.render() {
                             Ok(html) => format!(
@@ -862,8 +961,10 @@ async fn resolve_event(
 
 /// Build the slot page view: a 14-day window starting at TODAY IN THE
 /// VISITOR ZONE (D-08), engine-generated slots per host-zone day (the SAME
-/// `compute_slots` the claim tx re-runs — PITFALLS 3, one availability fn),
-/// rendered in the visitor zone. busy = calendar provider + taken bookings.
+/// engine the claim tx re-runs — `compute_slots` projects `day_outcome`,
+/// PITFALLS 3, one availability function), rendered in the visitor zone.
+/// busy = calendar provider + taken bookings. The three BOOK-06 states
+/// (PD-20) derive from provider health × DayOutcome — never heuristics.
 async fn render_slot(
     state: &AppState,
     et: &EventTypeRow,
@@ -875,11 +976,14 @@ async fn render_slot(
     let host_zone = state.cfg.host.timezone;
     let pool = state.store.pool();
 
-    let rules: Vec<_> = models::weekly_rules(pool)
-        .await?
-        .iter()
-        .filter_map(|r| r.to_hours())
-        .collect();
+    // PD-19: event-scoped weekly hours first, global fallback — the SAME
+    // lookup shape the booking-submit path uses (PITFALLS 3: display and
+    // submit never diverge).
+    let mut rule_rows = models::weekly_rules_for_event(pool, et.id).await?;
+    if rule_rows.is_empty() {
+        rule_rows = models::weekly_rules(pool).await?;
+    }
+    let rules: Vec<_> = rule_rows.iter().filter_map(|r| r.to_hours()).collect();
     let overrides: Vec<_> = models::date_overrides_all(pool)
         .await?
         .iter()
@@ -959,16 +1063,35 @@ async fn render_slot(
         min_notice_min: et.min_notice_min as u32,
         booking_window_days: et.booking_window_days as u32,
     };
-    let per_day: Vec<Vec<OpenSlot>> = if calendar_unreachable {
-        // TM-P2-09: fail-closed applies PAGE-WIDE — zero slots, all 14 days.
-        (0..=13).map(|_| Vec::new()).collect()
+    // PD-20: per-day engine verdicts — the render path never guesses the
+    // empty-state kind. Unreachable is a provider-health fact layered ON
+    // TOP (D-13): zero slots page-wide, outcomes NOT computed.
+    let (per_day, day_states): (Vec<Vec<OpenSlot>>, Vec<DayStateView>) = if calendar_unreachable {
+        // TM-P2-09: fail-closed applies PAGE-WIDE — zero slots, all
+        // 14 days, the whole page carries the unreachable banner.
+        (
+            (0..=13).map(|_| Vec::new()).collect(),
+            (0..=13)
+                .map(|_| DayStateView {
+                    outcome_kind: OutcomeKind::Unavailable,
+                    reason_copy: None,
+                    title_hint: UNREACHABLE_HINT.to_string(),
+                })
+                .collect(),
+        )
     } else {
         (0..=13)
             .map(|i| {
                 let day = today + Duration::days(i);
-                compute_slots(&spec, &rules, &overrides, &busy, day, &host_zone, now)
+                let outcome = day_outcome(&spec, &rules, &overrides, &busy, day, &host_zone, now);
+                let state = day_state_view(&outcome);
+                let slots = match outcome {
+                    DayOutcome::Slots(v) => v,
+                    DayOutcome::FullyBooked { .. } | DayOutcome::RulesExcluded { .. } => Vec::new(),
+                };
+                (slots, state)
             })
-            .collect()
+            .unzip()
     };
     let any_slots = per_day.iter().any(|s| !s.is_empty());
 
@@ -997,12 +1120,14 @@ async fn render_slot(
                 href: format!("?day={}{}", day.format("%Y-%m-%d"), tz_suffix),
                 disabled: slots.is_empty(),
                 selected: i == sel_idx,
+                state: day_states[i].clone(),
             }
         })
         .collect();
 
     let sel_slots = &per_day[sel_idx];
     let empty_day_label = days[sel_idx].label.clone();
+    let day_state = day_states[sel_idx].clone();
     let panel = (!sel_slots.is_empty()).then(|| DayPanelView {
         groups: group_by_day_part(sel_slots)
             .into_iter()
@@ -1039,7 +1164,12 @@ async fn render_slot(
         panel,
         empty_day_label,
         any_slots,
-        calendar_unreachable,
+        state: if calendar_unreachable {
+            PageState::Unreachable
+        } else {
+            PageState::Ok
+        },
+        day_state,
         error,
         form: None,
         accent_css: accent_css(&state.cfg.server.accent_color),

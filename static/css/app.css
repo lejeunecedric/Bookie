@@ -150,6 +150,10 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 input:disabled, textarea:disabled { background: var(--surface-2); opacity: 0.6; }
 input.is-invalid, textarea.is-invalid { border-color: var(--danger); }
 .error { color: var(--danger); font-size: var(--fs-small); }
+/* BOOK-06 unreachable banner (02-UI-SPEC §1): informative surface — NOT
+   error-red; state is conveyed by text, never color alone (light/dark
+   safe via tokens). */
+.notice { background: var(--surface-2); border: var(--border); border-radius: var(--r-md); padding: var(--sp-md); }
 .helper { color: var(--text-muted); font-size: var(--fs-small); }
 .echo { font-size: var(--fs-small); color: var(--text-muted); }
 
