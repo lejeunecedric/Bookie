@@ -29,6 +29,15 @@ display_name = "Your Name"
 # IANA timezone name (validated at boot; unknown zones abort startup).
 timezone = "UTC"
 
+# Global video settings (inert when absent — every section is optional).
+# [video]
+# kmeet_host = "kmeet.infomaniak.com"
+#   Infomaniak kMeet instance host used by video = "kmeet"
+#   (default: kmeet.infomaniak.com; env override BOOKIE__VIDEO__KMEET_HOST).
+#   Zero API: Bookie builds https://{kmeet_host}/bookie-{slug}-{code}
+#   locally at booking time — no Infomaniak API calls; kMeet rooms
+#   materialize lazily when a visitor joins.
+
 # One [[event_types]] block per bookable meeting type.
 [[event_types]]
 slug = "30min"
@@ -36,7 +45,7 @@ title = "30 Minute Meeting"
 description = "A quick video call."
 duration_min = 30
 slot_increment_min = 15
-# Video link mode: "jitsi" | "custom" | "none"
+# Video link mode: "jitsi" | "custom" | "kmeet" | "none"
 video = "jitsi"
 # jitsi host override (default: meet.jit.si)
 # jitsi_host = "meet.jit.si"
