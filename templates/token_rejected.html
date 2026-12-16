@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Link rejected · Bookie{% endblock %}
+{% block content %}
+<div class="card">
+{% if cause == "expired" %}
+  <h1>This link has expired</h1>
+  <p>Reschedule and cancel links stop working once your meeting starts. Book a new slot if you still need this meeting.</p>
+{% else if cause == "used" %}
+  <h1>This link has already been used</h1>
+  <p>Each link works only once. If you need to change or cancel this booking, open your latest confirmation page.</p>
+{% else if cause == "wrong_action" %}
+  <h1>This link is for a different action</h1>
+  <p>This token was issued for {{ issuing_action }}, not the action you requested. Open your latest confirmation page for the right link.</p>
+{% else %}
+  <h1>Page not found</h1>
+  <p>We couldn't find that booking page. The link may be out of date.</p>
+{% endif %}
+  <p><a href="/">← Back to the booking page</a></p>
+</div>
+{% endblock %}

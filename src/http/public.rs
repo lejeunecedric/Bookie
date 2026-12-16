@@ -22,6 +22,7 @@ use crate::availability::engine::{
 use crate::availability::tz::{day_boundaries_in_zone, local_to_utc, visitor_zone_or_default};
 use crate::booking::error::BookingError;
 use crate::booking::service::{self, NewBooking};
+use crate::booking::tokens::{self, TokenRejection, TokenRejectionOrNotFound};
 use crate::calendar::{CalendarHealth, Interval};
 use crate::config::valid_slug;
 use crate::db::Result as DbResult;
@@ -369,12 +370,31 @@ pub struct ConfirmationView {
     pub back_url: String,
     pub email: String,
     pub accent_css: String,
+    /// Tokenized self-service links (D-16, BOOK-04, BOOK-05).
+    pub reschedule_url: String,
+    pub cancel_url: String,
 }
 
 #[derive(Template)]
 #[template(path = "error_404.html")]
 pub struct NotFoundView {
     pub accent_css: String,
+}
+
+#[derive(Template)]
+#[template(path = "token_rejected.html")]
+pub struct TokenRejectedView {
+    pub accent_css: String,
+    pub cause: String,
+    pub issuing_action: String,
+}
+
+#[derive(Template)]
+#[template(path = "cancelled.html")]
+pub struct CancelledView {
+    pub accent_css: String,
+    pub attendee_email: String,
+    pub back_url: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -718,7 +738,7 @@ pub async fn book(
         attendees_json,
         notes: form.notes.clone(),
     };
-    let redirect = format!("/h/{}/{}/book/{}", state.cfg.host.slug, event_slug, "{id}");
+    let _redirect = format!("/h/{}/{}/book/{}", state.cfg.host.slug, event_slug, "{id}");
     match service::book(
         state.store.pool(),
         req,
@@ -943,6 +963,65 @@ pub async fn calendar_ics(
         ics,
     )
         .into_response()
+}
+
+/// GET …/book/{booking_id}/cancel?t=<token> — cancel via tokenized link (BOOK-05).
+/// Verifies scope/expiry/single-use inside BEGIN IMMEDIATE, marks booking cancelled.
+/// TM-P3-06: never log the ?t= query string.
+pub async fn cancel_booking(
+    State(state): State<AppState>,
+    Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
+        return not_found_response();
+    };
+    let Ok(booking_id) = booking_id.parse::<i64>() else {
+        return not_found_response();
+    };
+    let Some(token) = query.get("t").map(|s| s.as_str()) else {
+        return not_found_response();
+    };
+    let now = (state.clock)();
+    match tokens::verify_and_consume(state.store.pool(), token, booking_id, "cancel", now).await {
+        Ok(Ok(_consumed)) => {
+            // Token valid: cancel the booking.
+            let now_str = now.format(DATETIME_FMT).to_string();
+            if let Err(e) = models::cancel_booking(state.store.pool(), booking_id, &now_str).await {
+                tracing::error!(error = %e, "cancel_booking failed");
+                return server_error_response();
+            }
+            // Render cancelled-state page.
+            HtmlTemplate(CancelledView {
+                accent_css: accent_css(&state.cfg.server.accent_color),
+                attendee_email: et.title.clone(), // TODO: fetch booking to get email
+                back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
+            })
+            .into_response()
+        }
+        Ok(Err(TokenRejectionOrNotFound::Rejection(rejection))) => {
+            // Friendly rejection page (D-19: distinct states).
+            let (cause, issuing_action) = match rejection {
+                TokenRejection::Expired => ("expired", "reschedule or cancel"),
+                TokenRejection::Used => ("used", "reschedule or cancel"),
+                TokenRejection::WrongAction => ("wrong_action", "the other action"),
+            };
+            HtmlTemplate(TokenRejectedView {
+                accent_css: accent_css(&state.cfg.server.accent_color),
+                cause: cause.to_string(),
+                issuing_action: issuing_action.to_string(),
+            })
+            .into_response()
+        }
+        Ok(Err(TokenRejectionOrNotFound::NotFound(_))) => {
+            // Unknown/garbage token or cross-booking → 404 (no existence oracle).
+            not_found_response()
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "token verification failed");
+            server_error_response()
+        }
+    }
 }
 
 /// Fallback for every unmatched path (and every rejected slug).
@@ -1238,6 +1317,20 @@ async fn confirmation_view(
             .await
             .ok()??;
     let when = format_when(&booking, visitor);
+    // PD-27: lazy token issuance on every successful confirmation render.
+    // Tombstones old unused tokens, inserts fresh reschedule+cancel pair.
+    let (reschedule_token, cancel_token) =
+        crate::booking::tokens::issue_pair(state.store.pool(), booking.id, &booking.utc_start)
+            .await
+            .ok()?;
+    let reschedule_url = format!(
+        "/h/{}/{}/book/{}/reschedule?t={}",
+        state.cfg.host.slug, event_slug, booking.id, reschedule_token
+    );
+    let cancel_url = format!(
+        "/h/{}/{}/book/{}/cancel?t={}",
+        state.cfg.host.slug, event_slug, booking.id, cancel_token
+    );
     Some(ConfirmationView {
         host_name: state.cfg.host.display_name.clone(),
         event_title: et.title.clone(),
@@ -1259,6 +1352,8 @@ async fn confirmation_view(
         back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
         email: booking.attendee_email.clone(),
         accent_css: accent_css(&state.cfg.server.accent_color),
+        reschedule_url,
+        cancel_url,
     })
 }
 

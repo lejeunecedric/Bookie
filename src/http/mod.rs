@@ -61,6 +61,10 @@ pub fn build_router(state: AppState) -> Router {
             "/h/{host_slug}/{event_slug}/book/{booking_id}/calendar.ics",
             get(public::calendar_ics),
         )
+        .route(
+            "/h/{host_slug}/{event_slug}/book/{booking_id}/cancel",
+            get(public::cancel_booking),
+        )
         .fallback(public::not_found)
         .with_state(state);
     // SEC-03: the limiter is the OUTERMOST layer on the whole public Router —

@@ -729,6 +729,95 @@ pub fn sha256_hex(input: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Token row (booking_tokens table, migration 0003).
+#[derive(Debug, Clone, FromRow)]
+pub struct TokenRow {
+    pub id: i64,
+    pub booking_id: i64,
+    pub kind: String,
+    pub token_hash: String,
+    pub expires_at: String,
+    pub used_at: Option<String>,
+}
+
+/// Look up a token by its sha256-hex hash.
+pub async fn token_by_hash<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    token_hash: &str,
+) -> Result<Option<TokenRow>> {
+    sqlx::query_as::<_, TokenRow>(
+        "SELECT id, booking_id, kind, token_hash, expires_at, used_at \
+         FROM booking_tokens WHERE token_hash = ?",
+    )
+    .bind(token_hash)
+    .fetch_optional(exec)
+    .await
+    .map_err(DbError::from)
+}
+
+/// Tombstone all unused tokens for a booking (PD-27: lazy re-issuance).
+pub async fn tombstone_unused_for_booking<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+) -> Result<()> {
+    sqlx::query("UPDATE booking_tokens SET used_at = datetime('now') WHERE booking_id = ? AND used_at IS NULL")
+        .bind(booking_id)
+        .execute(exec)
+        .await?;
+    Ok(())
+}
+
+/// Insert a fresh token row.
+pub async fn insert_token<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+    kind: &str,
+    token_hash: &str,
+    expires_at: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO booking_tokens (booking_id, kind, token_hash, expires_at) \
+         VALUES (?, ?, ?, ?)",
+    )
+    .bind(booking_id)
+    .bind(kind)
+    .bind(token_hash)
+    .bind(expires_at)
+    .execute(exec)
+    .await?;
+    Ok(())
+}
+
+/// Atomic token consumption: UPDATE ... WHERE used_at IS NULL.
+/// Returns rows_affected (0 = already used, 1 = success).
+pub async fn consume_token<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    token_id: i64,
+    used_at: &str,
+) -> Result<u64> {
+    let result =
+        sqlx::query("UPDATE booking_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL")
+            .bind(used_at)
+            .bind(token_id)
+            .execute(exec)
+            .await?;
+    Ok(result.rows_affected())
+}
+
+/// Cancel a booking: mark status='cancelled' + cancelled_at (BOOK-05).
+pub async fn cancel_booking<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+    cancelled_at: &str,
+) -> Result<()> {
+    sqlx::query("UPDATE bookings SET status = 'cancelled', cancelled_at = ? WHERE id = ? AND status IN ('pending', 'confirmed')")
+        .bind(cancelled_at)
+        .bind(booking_id)
+        .execute(exec)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
