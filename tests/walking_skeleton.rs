@@ -479,6 +479,71 @@ async fn confirmation_video_attendees_ics_and_foreign_404() {
     );
 }
 
+/// 999.1-02 (AVAIL-05, ROADMAP criterion 1): `video = "kmeet"` yields a
+/// zero-API room URL on a real booking — default host shape
+/// `https://kmeet.infomaniak.com/bookie-{slug}-{8 alnum}` on the confirmation
+/// page, and the configured `kmeet_host` respected when set (wiring proof:
+/// RuntimeConfig.video.kmeet_host flows through service::book).
+#[tokio::test]
+async fn kmeet_booking_produces_room_url() {
+    // Default host: kmeet_host unset → generation-time default applies.
+    let mut fc = test_file_config();
+    fc.event_types[0].video = "kmeet".into();
+    let cfg = bookie::config::resolve(fc).expect("resolve");
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    let (status, _, location) = post_form(
+        &app,
+        "/h/host/30min/book",
+        "slot=2026-12-07T09%3A00%3A00&name=Alice+Smith&email=alice%40example.com",
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::SEE_OTHER, "PRG");
+    let location = location.expect("Location header");
+
+    let (status, body) = get(&app, &location).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let prefix = "https://kmeet.infomaniak.com/bookie-30min-";
+    let start = body
+        .find(prefix)
+        .unwrap_or_else(|| panic!("kmeet room url missing; body:\n{body}"));
+    let rest = &body[start + prefix.len()..];
+    let code: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    assert_eq!(
+        code.len(),
+        8,
+        "room code must be exactly 8 alphanumeric chars: {code:?}"
+    );
+
+    // Configured host: RuntimeConfig.video.kmeet_host must reach the URL
+    // (PD-2b wiring — server config, not caller input).
+    let mut fc2 = test_file_config();
+    fc2.event_types[0].video = "kmeet".into();
+    fc2.video.kmeet_host = Some("kmeet.example.org".into());
+    let cfg2 = bookie::config::resolve(fc2).expect("resolve");
+    assert_eq!(cfg2.video.kmeet_host.as_deref(), Some("kmeet.example.org"));
+    let store2 = memory_store_seeded(&cfg2).await;
+    let app2 = router_for(store2, cfg2);
+    let (status, _, location) = post_form(
+        &app2,
+        "/h/host/30min/book",
+        "slot=2026-12-07T09%3A00%3A00&name=Bob+Jones&email=bob%40example.com",
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::SEE_OTHER, "PRG");
+    let location = location.expect("Location header");
+    let (status, body) = get(&app2, &location).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        body.contains("https://kmeet.example.org/bookie-30min-"),
+        "configured kmeet host must be respected; body:\n{body}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 01-04: consolidated phase acceptance — real binary boot, concurrency arbiter
 // ---------------------------------------------------------------------------

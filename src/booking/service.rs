@@ -43,6 +43,7 @@ pub async fn book(
     req: NewBooking<'_>,
     zone: &Tz,
     now: DateTime<Utc>,
+    kmeet_host: Option<&str>,
 ) -> Result<BookingRow, BookingError> {
     let et = req.event_type;
     let duration_min = et.duration_min;
@@ -117,7 +118,7 @@ pub async fn book(
     let video = video_url_for(
         &et.video_mode,
         et.jitsi_host.as_deref(),
-        None,
+        kmeet_host,
         et.video_url_template.as_deref(),
         &et.slug,
     );

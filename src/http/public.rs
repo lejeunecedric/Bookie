@@ -719,7 +719,15 @@ pub async fn book(
         notes: form.notes.clone(),
     };
     let redirect = format!("/h/{}/{}/book/{}", state.cfg.host.slug, event_slug, "{id}");
-    match service::book(state.store.pool(), req, &state.cfg.host.timezone, now).await {
+    match service::book(
+        state.store.pool(),
+        req,
+        &state.cfg.host.timezone,
+        now,
+        state.cfg.video.kmeet_host.as_deref(),
+    )
+    .await
+    {
         Ok(row) => {
             let location = redirect.replace("{id}", &row.id.to_string());
             if is_hx {

@@ -35,6 +35,13 @@ Infomaniak proves the zero-code promise end to end:
 3. Nothing else. No Infomaniak code path exists in Bookie — the generic
    CalDAV client is the whole integration.
 
+**kMeet video — zero API, same philosophy.** Set `video = "kmeet"` on an
+event type and Bookie generates `https://{kmeet_host}/bookie-{slug}-{code}`
+at booking time — no Infomaniak API calls at all. The host is global config
+(`[video] kmeet_host`, default `kmeet.infomaniak.com`, env override
+`BOOKIE__VIDEO__KMEET_HOST`); the room materializes lazily on first join,
+so there is nothing to create, authenticate, or rate-limit.
+
 ## Reading the matrix
 
 - **Time-range filtering is never trusted.** Server-side `calendar-query`

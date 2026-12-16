@@ -244,14 +244,17 @@ async fn debug_output_never_contains_password() {
 }
 
 #[tokio::test]
-async fn migration_version_count_is_five() {
-    // 02-01 adds 0005 and "no later Phase 2 plan adds a migration".
+async fn migration_version_count_is_six() {
+    // 02-01 adds 0005 and "no later Phase 2 plan adds a migration" — a
+    // Phase-2 scope guard, not a freeze on all future phases. 999.1-02 adds
+    // 0006 (kmeet widens the event_types.video_mode CHECK; a rebuild is the
+    // only SQLite-legal way, and editing applied 0001 would break checksums).
     let store = Store::connect_memory().await.unwrap();
     let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM _sqlx_migrations")
         .fetch_one(store.pool())
         .await
         .unwrap();
-    assert_eq!(count, 5, "expected exactly 5 embedded migrations");
+    assert_eq!(count, 6, "expected exactly 6 embedded migrations");
 }
 
 /// 02-03 (D-12): discovered calendars are seeded with `check_busy = 1`

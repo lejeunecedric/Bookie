@@ -52,7 +52,7 @@ SQLite**: copy it to any VPS, Raspberry Pi, or container, and it runs.
 |---------|--------|
 | Public booking page — day strip, grouped slot grid, visitor-timezone detection | ✅ |
 | Event types (slug, duration, description, video link) | ✅ |
-| Video link presets — Jitsi / custom URL template / none (no API-created meetings) | ✅ |
+| Video link presets — Jitsi / kMeet (zero-API) / custom URL template / none (no API-created meetings) | ✅ |
 | Weekly availability + DST-safe time engine (gap/ambiguous policies, tested) | ✅ |
 | .ics download on the confirmation page | ✅ |
 | Per-IP rate limiting on public routes | ✅ |
@@ -144,7 +144,7 @@ timezone     = "Europe/Paris"      # IANA name, validated at boot
 slug         = "30min"
 title        = "30 Minute Meeting"
 duration_min = 30
-video        = "jitsi"             # "jitsi" | "custom" | "none"
+video        = "jitsi"             # "jitsi" | "custom" | "kmeet" | "none"
 
 [[availability.weekly]]
 day   = "monday"
@@ -155,6 +155,15 @@ end   = "17:00"
 
 See [`config.example.toml`](config.example.toml) for the fully commented
 reference — every section is optional, absent keys fall back to defaults.
+
+**kMeet — the zero-API video preset.** For Infomaniak kSuite hosts, set
+`video = "kmeet"` on an event type: Bookie builds
+`https://{kmeet_host}/bookie-{slug}-{code}` locally at booking time — no
+Infomaniak API calls, no room to pre-create. kMeet rooms materialize lazily
+on join, so the URL works the moment a visitor opens it. The host is global
+config (`[video] kmeet_host`, default `kmeet.infomaniak.com`, env
+`BOOKIE__VIDEO__KMEET_HOST`). See
+[`docs/PROVIDERS.md`](docs/PROVIDERS.md#infomaniak-ksuite--first-class-zero-code).
 
 ## Calendar providers
 
