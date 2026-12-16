@@ -117,6 +117,7 @@ pub async fn book(
     let video = video_url_for(
         &et.video_mode,
         et.jitsi_host.as_deref(),
+        None,
         et.video_url_template.as_deref(),
         &et.slug,
     );
