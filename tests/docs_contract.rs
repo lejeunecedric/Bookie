@@ -172,7 +172,10 @@ fn providers_doc_documents_the_busy_cache_ttl_constant() {
         lower.contains("busy-cache"),
         "the busy-cache TTL must be documented"
     );
-    assert!(lower.contains("300"), "the TTL constant value (300 s) must appear");
+    assert!(
+        lower.contains("300"),
+        "the TTL constant value (300 s) must appear"
+    );
     assert!(lower.contains("ttl"), "it must be described as a TTL");
 }
 
@@ -201,5 +204,97 @@ fn config_example_points_at_providers_and_omits_unimplemented_keys() {
     assert!(
         lower.contains("uppercase"),
         "the Infomaniak ID must be documented as UPPERCASE"
+    );
+}
+
+// ── Task 2: docs/MANUAL-TEST-CHECKLIST.md — Phase 2 exit criterion ───────
+
+/// The checklist exists and drives the shipped `bookie caldav-test` CLI
+/// (plan acceptance: `grep -c "caldav-test"` ≥ 3).
+#[test]
+fn checklist_exists_and_drives_caldav_test() {
+    let text = checklist();
+    assert!(
+        text.matches("caldav-test").count() >= 3,
+        "checklist must reference `caldav-test` at least 3 times"
+    );
+}
+
+/// Every documented provider gets its own section (plan acceptance:
+/// case-insensitive section grep for Radicale, Nextcloud, Fastmail,
+/// iCloud, Infomaniak, Google).
+#[test]
+fn checklist_has_a_section_per_provider() {
+    let text = checklist();
+    for provider in [
+        "radicale",
+        "nextcloud",
+        "fastmail",
+        "icloud",
+        "infomaniak",
+        "google",
+    ] {
+        let has_section = text
+            .lines()
+            .any(|l| l.starts_with('#') && l.to_ascii_lowercase().contains(provider));
+        assert!(has_section, "checklist needs a {provider} section heading");
+    }
+}
+
+/// Radicale is a dev-only interop target: pip-installed, never a Cargo
+/// dependency (plan acceptance + research §7.2 "never add Radicale to
+/// Cargo.toml").
+#[test]
+fn checklist_marks_radicale_dev_only() {
+    let lower = checklist().to_ascii_lowercase();
+    assert!(
+        lower.contains("pip install radicale"),
+        "checklist must show the pip install route for Radicale"
+    );
+    assert!(
+        lower.contains("never a runtime dep"),
+        "checklist must state Radicale is never a runtime dep"
+    );
+    let cargo = repo_file("Cargo.toml").to_ascii_lowercase();
+    assert!(
+        !cargo.contains("radicale") && !cargo.contains("vdirsyncer"),
+        "radicale/vdirsyncer must never enter Cargo.toml"
+    );
+}
+
+/// Google is documentation-check-only — no live test (CAL-07 bridge-only:
+/// there is no Bookie-side Google code path to exercise live).
+#[test]
+fn checklist_google_section_is_docs_check_only() {
+    let (_, section) = heading_and_section(&checklist(), |l| l.contains("google"));
+    let s = section.to_ascii_lowercase();
+    assert!(
+        s.contains("documentation check"),
+        "Google section must be a documentation check"
+    );
+    assert!(
+        s.contains("no live test"),
+        "Google section must state there is no live test"
+    );
+}
+
+/// The checklist exercises all three BOOK-06 no-slot states (02-UI-SPEC):
+/// unreachable (fail-closed, D-13), fully booked, and rules-excluded.
+#[test]
+fn checklist_covers_the_three_book06_states() {
+    let lower = checklist().to_ascii_lowercase();
+    for state in [
+        "calendar temporarily unavailable",
+        "fully booked",
+        "no availability",
+    ] {
+        assert!(
+            lower.contains(state),
+            "checklist must cover the {state:?} state"
+        );
+    }
+    assert!(
+        lower.contains("zero slots"),
+        "the unreachable state must be checked as zero slots (D-13)"
     );
 }
