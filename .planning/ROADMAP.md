@@ -111,7 +111,7 @@ UI hint: yes
   4. A reconciliation job finds orphan calendar events by the `bookie-` UID prefix.
 **Plans**:
 - [x] 05-01-PLAN.md — Write-Back Schema Foundation: Migration 0009 + Pointer Accessors (wave 1)
-- [ ] 05-02-PLAN.md — CalendarWriter Seam: Conditional PUT/DELETE with Verbatim ETag Discipline (wave 1)
+- [x] 05-02-PLAN.md — CalendarWriter Seam: Conditional PUT/DELETE with Verbatim ETag Discipline (wave 1)
 - [ ] 05-03-PLAN.md — [calendar] write_to Config + Boot Write-Back Selection (D-28) (wave 2)
 - [ ] 05-04-PLAN.md — Write-Back VEVENT Builder: UID, Organizer, Attendees, RFC 5545 Escaping (wave 2)
 - [ ] 05-05-PLAN.md — Drain Kind-Dispatch + Calendar Saga Execution (D-29/D-31/D-33) (wave 3)
@@ -155,7 +155,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | 2. Real Availability — CalDAV Busy Read + Rules Engine | 6/6 | Complete    | 2026-12-16 |
 | 3. Race-Proof Booking + Tokenized Self-Service | 3/3 | Complete   | 2026-12-17 |
 | 4. Email & Durable Outbox | 7/7 | Complete    | 2026-12-17 |
-| 5. Calendar Write-Back Saga | 1/8 | In Progress|  |
+| 5. Calendar Write-Back Saga | 2/8 | In Progress|  |
 | 6. Host Dashboard & Admin Auth | 0/? | Not started | - |
 | 7. Packaging & Deploy Proof | 0/? | Not started | - |
 
