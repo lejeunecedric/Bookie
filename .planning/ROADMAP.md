@@ -109,7 +109,15 @@ UI hint: yes
   2. Reschedule and cancel update or delete the CalDAV event using the stored href/etag with verbatim ETag handling (`If-None-Match: *` on create, `If-Match` on update, 412 → re-read-retry).
   3. A failed calendar write keeps the booking confirmed, retries via the durable outbox with backoff, and records a visible warning state (surfaced in the dashboard in Phase 6).
   4. A reconciliation job finds orphan calendar events by the `bookie-` UID prefix.
-**Plans**: TBD
+**Plans**:
+- [ ] 05-01-PLAN.md — Write-Back Schema Foundation: Migration 0009 + Pointer Accessors (wave 1)
+- [ ] 05-02-PLAN.md — CalendarWriter Seam: Conditional PUT/DELETE with Verbatim ETag Discipline (wave 1)
+- [ ] 05-03-PLAN.md — [calendar] write_to Config + Boot Write-Back Selection (D-28) (wave 2)
+- [ ] 05-04-PLAN.md — Write-Back VEVENT Builder: UID, Organizer, Attendees, RFC 5545 Escaping (wave 2)
+- [ ] 05-05-PLAN.md — Drain Kind-Dispatch + Calendar Saga Execution (D-29/D-31/D-33) (wave 3)
+- [ ] 05-06-PLAN.md — Booking-Transaction Seeding: calendar_create / update / delete (wave 3)
+- [ ] 05-07-PLAN.md — Reconciliation: Orphan/Ghost Detection on the 60 s Tick (wave 4)
+- [ ] 05-08-PLAN.md — Phase E2E Close-Out: The Saga Proven at the Wire Level (wave 5)
 
 ### Phase 6: Host Dashboard & Admin Auth
 **Goal:** The host runs everything from a password-protected dashboard: CRUD over event types, availability, calendars, and email templates; booking management with sync warnings; and a troubleshooter that explains any unavailable slot.
