@@ -225,7 +225,8 @@ pub async fn build_context(
 
 /// Render one send: subject + HTML (embedded askama, PD-35 override may
 /// shadow it) + the PD-33 text part + the attachment. The host Cc copy
-/// (PD-41) is 04-07's wiring — this seam leaves it None.
+/// (PD-41) is filled OUTSIDE this seam — in the drain's send path
+/// (render_for_send, 04-07) — so this fn leaves it None.
 pub fn render_email(
     kind: RenderKind,
     ctx: &EmailContext,

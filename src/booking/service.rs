@@ -300,11 +300,17 @@ pub enum RescheduleError {
 /// partial unique index is the backstop arbiter), and the fresh token pair is
 /// minted in the same tx (D-17/PD-27). Video URL regenerates for
 /// URL-producing modes (D-17); a None result keeps the move with an empty
-/// URL + warn log (the move never fails because video did). NO outbox
-/// seeding here — 04-07 wires notifications. TM-P3-06: never log the token.
-// 8 args: the 03-03 Task 2 spec's signature (7) plus `et` — the handler
+/// URL + warn log (the move never fails because video did). MAIL-02
+/// (04-07): the reschedule notice is seeded AND pending reminders re-timed
+/// (PD-36) inside this same transaction — PD-39 gates the notice on
+/// [email.reschedule].enabled; the re-timing is never gated (a committed
+/// move must not leave reminders pointing at the old slot, TM-P4-20).
+/// TM-P3-06: never log the token.
+// 9 args: the 03-03 Task 2 spec's signature (7) plus `et` — the handler
 // resolves the event type once and the move revalidates + regenerates video
-// through it (no second lookup inside the service fn).
+// through it (no second lookup inside the service fn) — plus `email` (04-07):
+// the PD-39 gate for the reschedule notice is checked HERE, at the seeding
+// call site (same boundary discipline as book()'s OutboxSeedPolicy).
 #[allow(clippy::too_many_arguments)]
 pub async fn reschedule(
     pool: &SqlitePool,
@@ -315,6 +321,7 @@ pub async fn reschedule(
     now: DateTime<Utc>,
     zone: &Tz,
     kmeet_host: Option<&str>,
+    email: &EmailSection,
 ) -> Result<RescheduledBooking, RescheduleError> {
     let local_end = local_start + chrono::Duration::minutes(et.duration_min);
 
@@ -409,7 +416,38 @@ pub async fn reschedule(
         return Err(RescheduleError::Cancelled);
     }
 
-    // 6. Fresh token pair for the NEW slot, minted in THIS tx (D-17/PD-27:
+    // 6. MAIL-02 (04-07): notice seeding + PD-36 reminder re-timing —
+    //    inside the SAME move transaction (atomic with the move). PD-39:
+    //    [email.reschedule] false → NO notice row (no send, no Cc). The
+    //    PD-36 UPDATE is NOT gated: a committed move must never leave
+    //    pending reminders pointing at the old slot (TM-P4-20); done/dead
+    //    rows are never re-armed. TM-P4-13: log booking id + kind + counts
+    //    only — never attendee data.
+    if email.reschedule.enabled {
+        outbox::seed_notice(&mut *tx, booking_id, "reschedule", now)
+            .await
+            .map_err(|e| RescheduleError::Booking(e.into()))?;
+        tracing::debug!(
+            booking_id,
+            kind = "reschedule",
+            "reschedule notice seeded in move transaction"
+        );
+    }
+    let retimed = outbox::retiming_pending_reminders(
+        &mut *tx,
+        booking_id,
+        utc_start - chrono::Duration::hours(24),
+        utc_start - chrono::Duration::hours(1),
+    )
+    .await
+    .map_err(|e| RescheduleError::Booking(e.into()))?;
+    tracing::debug!(
+        booking_id,
+        retimed,
+        "pending reminders re-timed to the new start (PD-36)"
+    );
+
+    // 7. Fresh token pair for the NEW slot, minted in THIS tx (D-17/PD-27:
     //    one issuance path — issue_pair_in shares the tombstone+insert logic;
     //    expires at the new utc_start per D-18).
     let (reschedule_token, cancel_token) =
@@ -546,6 +584,7 @@ mod tests {
             now(),
             &zone(),
             None,
+            &EmailSection::default(),
         )
         .await
         .expect("reschedule");
@@ -617,6 +656,7 @@ mod tests {
             now(),
             &zone(),
             None,
+            &EmailSection::default(),
         )
         .await
         .expect_err("target slot is taken");
@@ -662,6 +702,7 @@ mod tests {
             now(),
             &zone(),
             None,
+            &EmailSection::default(),
         )
         .await
         .expect_err("token is used");
@@ -693,6 +734,7 @@ mod tests {
             now(),
             &zone(),
             None,
+            &EmailSection::default(),
         )
         .await
         .expect_err("booking is cancelled");

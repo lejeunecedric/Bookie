@@ -27,7 +27,9 @@ use crate::calendar::{CalendarHealth, Interval};
 use crate::config::valid_slug;
 use crate::db::Result as DbResult;
 use crate::db::models::{self, BookingRow, DATETIME_FMT, EventTypeRow};
+use crate::db::outbox;
 use crate::ics::build_ics;
+use sqlx::Connection;
 
 use super::AppState;
 use super::templates::{HtmlTemplate, accent_css};
@@ -1043,8 +1045,11 @@ pub async fn calendar_ics(
 }
 
 /// GET …/book/{booking_id}/cancel?t=<token> — cancel via tokenized link (BOOK-05).
-/// Verifies scope/expiry/single-use inside BEGIN IMMEDIATE, marks booking cancelled.
-/// TM-P3-06: never log the ?t= query string.
+/// Verifies scope/expiry/single-use inside BEGIN IMMEDIATE, then the status
+/// flip and the cancellation notice seed commit ATOMICALLY in ONE further
+/// BEGIN IMMEDIATE (04-07, MAIL-02, TM-P4-11): a committed cancel ALWAYS has
+/// its notice row, a failed cancel NEVER does. PD-39 gates the seed on
+/// [email.cancellation].enabled. TM-P3-06: never log the ?t= query string.
 pub async fn cancel_booking(
     State(state): State<AppState>,
     Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
@@ -1062,9 +1067,29 @@ pub async fn cancel_booking(
     let now = (state.clock)();
     match tokens::verify_and_consume(state.store.pool(), token, booking_id, "cancel", now).await {
         Ok(Ok(_consumed)) => {
-            // Token valid: cancel the booking.
+            // Token valid: cancel the booking. TM-P4-11 atomicity (04-07):
+            // the status flip and the cancellation notice seed commit in ONE
+            // BEGIN IMMEDIATE. PD-39: [email.cancellation] false → no row,
+            // no send, no Cc. TM-P4-13: log booking id + kind only.
             let now_str = now.format(DATETIME_FMT).to_string();
-            if let Err(e) = models::cancel_booking(state.store.pool(), booking_id, &now_str).await {
+            let cancel_seed = state.cfg.email.cancellation.enabled;
+            let flip = async {
+                let mut conn = state.store.pool().acquire().await?;
+                let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+                models::cancel_booking(&mut *tx, booking_id, &now_str).await?;
+                if cancel_seed {
+                    outbox::seed_notice(&mut *tx, booking_id, "cancellation", now).await?;
+                    tracing::debug!(
+                        booking_id,
+                        kind = "cancellation",
+                        "cancellation notice seeded in cancel transaction"
+                    );
+                }
+                tx.commit().await?;
+                Ok::<(), crate::db::DbError>(())
+            }
+            .await;
+            if let Err(e) = flip {
                 tracing::error!(error = %e, "cancel_booking failed");
                 return server_error_response();
             }
@@ -1360,6 +1385,7 @@ pub async fn reschedule_submit(
         now,
         &state.cfg.host.timezone,
         state.cfg.video.kmeet_host.as_deref(),
+        &state.cfg.email,
     )
     .await
     {

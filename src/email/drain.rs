@@ -147,7 +147,19 @@ async fn render_for_send(
     let ctx = build_context(pool, &booking, &event, cfg, kind)
         .await
         .map_err(|e| format!("render: {e}"))?;
-    render_email(kind, &ctx, cfg).map_err(|e| format!("render: {e}"))
+    let mut msg = render_email(kind, &ctx, cfg).map_err(|e| format!("render: {e}"))?;
+    // PD-41 / D-24 (04-07): the host Cc copy — notice kinds (cancellation /
+    // reschedule) carry [host].notify_email as Cc when set. ONE message per
+    // notice: the Cc is a header, not a second outbox row, so idempotency
+    // is untouched. Unset → visitor-only, never an error. Confirmation /
+    // reminders stay visitor-only. The Cc necessarily carries the visitor's
+    // name/email as recipient-needed (PD-41 recorded acceptance). This is
+    // the ONE home for the Cc fill (the renderer deliberately leaves cc
+    // None — 04-05 seam note).
+    if matches!(kind, RenderKind::Cancellation | RenderKind::Reschedule) {
+        msg.cc = cfg.host.notify_email.clone();
+    }
+    Ok(msg)
 }
 
 /// PD-42 truncate cap for `last_error` (the column contract from 04-01).

@@ -89,6 +89,40 @@ pub async fn seed_notice<'e, E: Executor<'e, Database = Sqlite>>(
     Ok(())
 }
 
+/// PD-36 (04-07): re-time PENDING reminder rows IN PLACE after a
+/// reschedule move — `next_retry_at = new_start − 24 h / − 1 h`. UPDATE,
+/// not reseed: preserves attempts history and cannot collide with
+/// `ux_outbox_one_shot` (a reseed would). Rides the move's write lock, so
+/// it is atomic with the move itself. `done`/`dead` rows are NEVER
+/// touched — a fired reminder is not re-sent (TM-P4-20 recorded MVP
+/// limitation). NOT enable-flag gated: this is move hygiene, not a seed —
+/// a committed move must never leave pending reminders pointing at the
+/// old slot. Returns the number of rows re-timed (logging only; PD-42:
+/// never log row content).
+pub async fn retiming_pending_reminders<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+    new_start_24h: DateTime<Utc>,
+    new_start_1h: DateTime<Utc>,
+) -> Result<u64> {
+    let result = sqlx::query(
+        "UPDATE email_outbox \
+         SET next_retry_at = CASE kind \
+             WHEN 'reminder_24h' THEN ? \
+             WHEN 'reminder_1h' THEN ? \
+         END \
+         WHERE booking_id = ? \
+           AND kind IN ('reminder_24h', 'reminder_1h') \
+           AND status = 'pending'",
+    )
+    .bind(fmt(new_start_24h))
+    .bind(fmt(new_start_1h))
+    .bind(booking_id)
+    .execute(exec)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// D-22 claim-before-send: atomically flip a pending row to 'sending' and
 /// bump attempts. The returned rows_affected IS the verdict — 1 means this
 /// caller owns the row and may send; 0 means someone else claimed it (or it
