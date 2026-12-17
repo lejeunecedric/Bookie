@@ -83,13 +83,21 @@ UI hint: yes
 **Goal:** Every outbound side effect (confirmation with .ics, cancellation/reschedule notices, reminders) flows through a durable SQLite outbox drained by a scheduler loop — never inline in a request — and survives restarts without double-sending.
 **Mode:** mvp
 **Depends on**: Phase 3
-**Requirements:** DEPLOY-05, MAIL-01, MAIL-02, MAIL-03, MAIL-04, MAIL-05
+**Requirements:** DEPLOY-05, MAIL-01, MAIL-02, MAIL-03, MAIL-04, MAIL-05, BOOK-04
+**Superseded contracts (planner note):** Phase 3 success criterion 2 (reschedule MOVE flow, BOOK-04) was documented as a known high-severity gap in 03-03-SUMMARY.md but never executed — the confirmation page's reschedule link 404s. Plan 04-02 absorbs it (PD-43): emailed links must resolve (D-20), so the move flow ships here. REQUIREMENTS.md re-traced BOOK-04 → Phase 4.
 **Success Criteria** (what must be TRUE):
   1. Visitor receives a confirmation email with a .ics attachment via SMTP configured in TOML/env (:587 authenticated submission, rustls).
   2. Cancellation and reschedule notifications reach the affected parties; each email type can be enabled/disabled and its template customized.
   3. Reminder emails fire at 24 h and 1 h before the meeting, idempotently — a process restart mid-flight produces no double-send.
   4. All outbound side effects are outbox rows with status/attempts/next_retry_at, drained by an in-process scheduler tick and optionally by `POST /api/cron/run` gated by a required CRON_SECRET; no SMTP call ever runs inside a request.
-**Plans**: TBD
+**Plans**:
+- [ ] 04-01-PLAN.md — Durable Outbox Foundation: Migration 0008 + Outbox Store Layer (wave 1)
+- [ ] 04-02-PLAN.md — Reschedule Move Flow: BOOK-04 Catch-Up (wave 1)
+- [ ] 04-03-PLAN.md — Email Config Sections + SMTP Transport (lettre + Test Seam) (wave 2)
+- [ ] 04-04-PLAN.md — Booking Outbox Seeding: Confirmation + Reminders in the Claim Transaction (wave 3)
+- [ ] 04-05-PLAN.md — Email Rendering: askama Templates, Text Alternative, .ics Reuse, Override Dir (wave 3)
+- [ ] 04-06-PLAN.md — Drain Loop + Startup Tick + POST /api/cron/run (CRON_SECRET) (wave 4)
+- [ ] 04-07-PLAN.md — Cancellation + Reschedule Notices, Host Copies, Phase E2E Close-Out (wave 5)
 
 ### Phase 5: Calendar Write-Back Saga
 **Goal:** The booking promise completes: a confirmed booking writes a VEVENT into the host's chosen CalDAV calendar, reschedule/cancel update it in place with verbatim ETag discipline, and a failed write never unbooks the visitor.

@@ -114,7 +114,7 @@
 | BOOK-01 | Phase 1 | Complete |
 | BOOK-02 | Phase 1 | Complete |
 | BOOK-03 | Phase 3 | Pending |
-| BOOK-04 | Phase 3 | Pending |
+| BOOK-04 | Phase 4 | Pending |
 | BOOK-05 | Phase 3 | Pending |
 | BOOK-06 | Phase 2 | Complete |
 | CAL-01 | Phase 2 | Complete |

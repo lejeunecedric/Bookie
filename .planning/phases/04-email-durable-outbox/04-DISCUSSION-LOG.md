@@ -27,6 +27,15 @@
 
 Per the Phase-3 tempo analysis: devo config already carries `reasoning_effort: "medium"` (children inherit). Graduated per-agent tiers are not available on this install (no model_map delegation backend), so the mitigation is executor-side loop discipline instead: window-read rule, ~2 tasks/plan cap, commit-per-task, and LiteLLM monitoring (output median < 120 tokens or > 400 req/h ⇒ loop, stop the child).
 
+## Plan-checker pass (2026-12-17)
+
+Verdict ISSUES_FOUND — 0 BLOCKERs, 4 WARNINGs, 1 INFO. All fixed inline by the orchestrator (no revision child, per skill rule):
+- **PC-01 (04-02):** form_action default was specified as bare `/book` — real template hardcodes the full `/h/{host}/{event}/book` path (booking_panel.html:8) and no test parses the action attribute. Fixed: plan now demands the full path + two regression tests pinning the rendered action/hx-post; corrected the false "walking_skeleton byte-comparisons" claim (assertions are contains-based).
+- **PC-02 (04-02):** `src/booking/tokens.rs` (verify_token read-side peek per 03-03 spec) missing from files_modified — added.
+- **PC-03 (04-04):** `src/db/outbox.rs` (executor-generic variant, in-scope per Task 1 read_first) missing from files_modified — added.
+- **COV-01:** BOOK-04 traceability hole — the reschedule MOVE flow (Phase 3 criterion 2) was never executed (03-03-SUMMARY known gap; reschedule link 404s, confirmed by checker with file:line evidence). Absorption into 04-02 ruled a record gap, not scope creep. Fixed: BOOK-04 added to 04-02 requirements frontmatter + ROADMAP Phase 4 requirements + "Superseded contracts" note; REQUIREMENTS.md traceability re-traced BOOK-04 → Phase 4.
+- **AC-01 (04-06):** loose `grep "mail"` AC (false-positives on `email` substrings) — tightened to `mail:`.
+
 ## Next action
 
-Planner delegate → plan-checker delegate → coverage gates → `state.planned-phase` → commit → execute waves.
+Coverage gates → `state.planned-phase` → commit plans → execute waves (W1: 04-01 + 04-02 sequential, shared tree).
