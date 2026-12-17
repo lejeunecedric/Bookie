@@ -18,7 +18,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 2: Real Availability — CalDAV Busy Read + Rules Engine** - Visitor sees open slots from the host's actual calendar and full availability rules, fail-closed (completed 2026-12-16)
 - [x] **Phase 999.1: kMeet video preset — zero-API room URLs** - Infomaniak hosts get first-class zero-API kMeet room links at booking time (promoted from backlog 2026-12-16) (completed 2026-12-16)
 - [x] **Phase 3: Race-Proof Booking + Tokenized Self-Service** - Double-booking impossible under concurrency; visitor reschedules/cancels via secure token links (completed 2026-12-17)
-- [ ] **Phase 4: Email & Durable Outbox** - Confirmation/.ics, cancellation/reschedule notices, idempotent reminders — all side effects via outbox + scheduler loop
+- [x] **Phase 4: Email & Durable Outbox** - Confirmation/.ics, cancellation/reschedule notices, idempotent reminders — all side effects via outbox + scheduler loop (completed 2026-12-17)
 - [ ] **Phase 5: Calendar Write-Back Saga** - Confirmed bookings appear on the host's CalDAV calendar with ETag discipline and compensation
 - [ ] **Phase 6: Host Dashboard & Admin Auth** - Single-admin login and CRUD over event types, availability, calendars, templates; booking list; troubleshooter
 - [ ] **Phase 7: Packaging & Deploy Proof** - musl static binaries (x86_64 + aarch64), FROM scratch container, /healthz, systemd + deploy/backup docs
@@ -97,7 +97,7 @@ UI hint: yes
 - [x] 04-04-PLAN.md — Booking Outbox Seeding: Confirmation + Reminders in the Claim Transaction (wave 3)
 - [x] 04-05-PLAN.md — Email Rendering: askama Templates, Text Alternative, .ics Reuse, Override Dir (wave 3)
 - [x] 04-06-PLAN.md — Drain Loop + Startup Tick + POST /api/cron/run (CRON_SECRET) (wave 4)
-- [ ] 04-07-PLAN.md — Cancellation + Reschedule Notices, Host Copies, Phase E2E Close-Out (wave 5)
+- [x] 04-07-PLAN.md — Cancellation + Reschedule Notices, Host Copies, Phase E2E Close-Out (wave 5)
 
 ### Phase 5: Calendar Write-Back Saga
 **Goal:** The booking promise completes: a confirmed booking writes a VEVENT into the host's chosen CalDAV calendar, reschedule/cancel update it in place with verbatim ETag discipline, and a failed write never unbooks the visitor.
@@ -146,7 +146,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | 1. Walking Skeleton — End-to-End Booking | 4/4 | Complete    | 2026-11-22 |
 | 2. Real Availability — CalDAV Busy Read + Rules Engine | 6/6 | Complete    | 2026-12-16 |
 | 3. Race-Proof Booking + Tokenized Self-Service | 3/3 | Complete   | 2026-12-17 |
-| 4. Email & Durable Outbox | 6/7 | In Progress|  |
+| 4. Email & Durable Outbox | 7/7 | Complete   | 2026-12-17 |
 | 5. Calendar Write-Back Saga | 0/? | Not started | - |
 | 6. Host Dashboard & Admin Auth | 0/? | Not started | - |
 | 7. Packaging & Deploy Proof | 0/? | Not started | - |
