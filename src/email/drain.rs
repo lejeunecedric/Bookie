@@ -19,6 +19,10 @@
 //! here is static text (the TransportError/RenderError Displays are
 //! sanitized constants); logs carry row id + kind + attempt only, never
 //! the recipient, subject, or the CRON/SMTP secrets.
+//!
+//! Every write to `last_error` funnels through `sanitize_class` — the
+//! 200-char truncate cap from PD-42 — at the single `resolve_failure`
+//! chokepoint.
 
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
@@ -146,6 +150,13 @@ async fn render_for_send(
     render_email(kind, &ctx, cfg).map_err(|e| format!("render: {e}"))
 }
 
+/// PD-42 truncate cap for `last_error` (the column contract from 04-01).
+/// Inputs are already sanitized static classes; the cap is the belt to
+/// that braces — nothing longer than 200 chars can ever reach the row.
+fn sanitize_class(class: &str) -> String {
+    class.chars().take(200).collect()
+}
+
 /// Retry-vs-dead for a failed attempt: the 5th consecutive failure
 /// (outbox::MAX_ATTEMPTS) marks the row dead with a visible class;
 /// attempts 1–4 go back to pending on the outbox::BACKOFF_SECS schedule
@@ -158,8 +169,10 @@ async fn resolve_failure(
     class: &str,
     report: &mut DrainedReport,
 ) {
+    // The single chokepoint for EVERY last_error write (PD-42).
+    let class = sanitize_class(class);
     if attempt >= outbox::MAX_ATTEMPTS as i64 {
-        let outcome = outbox::mark_dead(pool, row.id, class).await;
+        let outcome = outbox::mark_dead(pool, row.id, &class).await;
         report.dead += 1;
         match outcome {
             Ok(()) => tracing::warn!(
@@ -175,7 +188,7 @@ async fn resolve_failure(
             ),
         }
     } else {
-        let outcome = outbox::mark_retry(pool, row.id, now, class).await;
+        let outcome = outbox::mark_retry(pool, row.id, now, &class).await;
         report.failed += 1;
         match outcome {
             Ok(()) => tracing::warn!(
