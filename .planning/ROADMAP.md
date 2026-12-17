@@ -93,7 +93,7 @@ UI hint: yes
 **Plans**:
 - [x] 04-01-PLAN.md — Durable Outbox Foundation: Migration 0008 + Outbox Store Layer (wave 1)
 - [x] 04-02-PLAN.md — Reschedule Move Flow: BOOK-04 Catch-Up (wave 1)
-- [ ] 04-03-PLAN.md — Email Config Sections + SMTP Transport (lettre + Test Seam) (wave 2)
+- [x] 04-03-PLAN.md — Email Config Sections + SMTP Transport (lettre + Test Seam) (wave 2)
 - [ ] 04-04-PLAN.md — Booking Outbox Seeding: Confirmation + Reminders in the Claim Transaction (wave 3)
 - [ ] 04-05-PLAN.md — Email Rendering: askama Templates, Text Alternative, .ics Reuse, Override Dir (wave 3)
 - [ ] 04-06-PLAN.md — Drain Loop + Startup Tick + POST /api/cron/run (CRON_SECRET) (wave 4)
@@ -146,7 +146,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | 1. Walking Skeleton — End-to-End Booking | 4/4 | Complete    | 2026-11-22 |
 | 2. Real Availability — CalDAV Busy Read + Rules Engine | 6/6 | Complete    | 2026-12-16 |
 | 3. Race-Proof Booking + Tokenized Self-Service | 3/3 | Complete   | 2026-12-17 |
-| 4. Email & Durable Outbox | 2/7 | In Progress|  |
+| 4. Email & Durable Outbox | 3/7 | In Progress|  |
 | 5. Calendar Write-Back Saga | 0/? | Not started | - |
 | 6. Host Dashboard & Admin Auth | 0/? | Not started | - |
 | 7. Packaging & Deploy Proof | 0/? | Not started | - |
