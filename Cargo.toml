@@ -62,6 +62,15 @@ quick-xml = "0.42" # String-Ergonomics release: Cow events, no decoder(), Reader
 # the runtime trust-store wiring for the static binary lands with the
 # HTTPS/musl phase (Phase 7). See 02-02-SUMMARY deviations.
 webpki-roots = "0.26"
+# 04-03 / D-26: SMTP transport — rustls ONLY, native-tls is forbidden (musl
+# static builds). Feature names VERIFIED against the lettre 0.11.23 manifest
+# (the 02-02 reqwest lesson): `tokio1-rustls-tls` = tokio1 + rustls + ring +
+# webpki-roots, but it does NOT pull `smtp-transport` (AsyncSmtpTransport) or
+# `builder` (Message::builder) — both live in `default` next to native-tls,
+# so they are named explicitly here. NOTE: lettre needs webpki-roots ^1.0
+# while the project pins 0.26 for the reqwest platform-verifier reason above;
+# semver-incompatible, so both versions coexist in the lock (additive only).
+lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -271,3 +271,67 @@ pub fn temp_dir(tag: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+// ── 04-03 / PD-34: the SMTP transport test seam ────────────────────────────
+// FakeTransport records sends IN MEMORY ONLY and never touches a real SMTP
+// server; `inject_failure` flips sends to Err so the 04-06 drain and the
+// 04-07 e2e suites can exercise retry / dead-letter paths without network.
+
+/// Re-export so test files need one import for the whole seam.
+pub use bookie::email::transport::{OutboundEmail, SmtpTransport, TransportError};
+
+pub struct FakeTransport {
+    /// Every send that was NOT failure-injected, in order.
+    pub sends: std::sync::Mutex<Vec<OutboundEmail>>,
+    /// When true, `send` returns Err(Connect) and records nothing.
+    pub inject_failure: std::sync::atomic::AtomicBool,
+}
+
+impl FakeTransport {
+    pub fn new() -> Self {
+        Self {
+            sends: std::sync::Mutex::new(Vec::new()),
+            inject_failure: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Snapshot of the recorded sends (the mutex is never held across await).
+    pub fn recorded(&self) -> Vec<OutboundEmail> {
+        self.sends.lock().unwrap().clone()
+    }
+
+    pub fn count(&self) -> usize {
+        self.sends.lock().unwrap().len()
+    }
+
+    /// Flip failure injection (04-06 retry / dead-letter tests).
+    pub fn set_failure(&self, fail: bool) {
+        self.inject_failure
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Default for FakeTransport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl SmtpTransport for FakeTransport {
+    async fn send(&self, msg: OutboundEmail) -> Result<(), TransportError> {
+        if self
+            .inject_failure
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(TransportError::Connect);
+        }
+        self.sends.lock().unwrap().push(msg);
+        Ok(())
+    }
+}
+
+/// Arc-shared fake for AppState-style injection.
+pub fn fake_transport() -> Arc<FakeTransport> {
+    Arc::new(FakeTransport::new())
+}

@@ -11,6 +11,7 @@ pub mod booking;
 pub mod calendar;
 pub mod config;
 pub mod db;
+pub mod email;
 pub mod http;
 pub mod ics;
 pub mod secrets;
