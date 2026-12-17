@@ -7,6 +7,17 @@ verifier: GSD phase verifier (execution-proof, read-only over source)
 head: 9dd69e9
 ---
 
+> **UPDATE 2026-12-17 (post-verification, orchestrator):** the code review returned
+> CHANGES_REQUESTED (CR-01 HIGH: cancelled bookings kept receiving reminders; CR-02
+> MEDIUM: stale reminder on <24 h reschedule; CR-03 MEDIUM: cancel token burned before
+> the flip transaction). All three closed TDD in commit `7e63b8d` with RED/GREEN
+> evidence in `04-REVIEW-FIX.md` (regression tests: cancel_retires_pending_reminders,
+> reschedule_near_slot_retires_stale_reminder, failed_cancel_keeps_token_retryable).
+> Full gate re-run by the orchestrator at HEAD `7e63b8d`: **283 passed / 0 failed /
+> 0 ignored** (+3 vs the 280 recorded here), fmt + clippy --all-targets clean.
+> CR-04/CR-05 (LOW) accepted as documented residuals in 04-REVIEW.md. Verification
+> verdict stands: PASSED, no gaps.
+
 # Phase 04 Verification — Email & Durable Outbox
 
 Method: PROVE BY EXECUTION. Full gate at HEAD, then live proofs against the real

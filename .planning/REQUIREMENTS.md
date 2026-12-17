@@ -24,9 +24,9 @@
 
 - [x] **BOOK-01**: Visitor can open `/h/{host-slug}/{event-slug}` and see open slots, with visitor timezone auto-detected and a visible manual override
 - [x] **BOOK-02**: Visitor can book a slot providing name, email, notes, and optional extra attendees
-- [ ] **BOOK-03**: Two visitors can never hold the same slot — DB partial unique index inside the claim transaction is the arbiter (proven by a 20-way parallel booking test asserting exactly one winner)
-- [ ] **BOOK-04**: Visitor can reschedule a booking via a tokenized link from the confirmation email
-- [ ] **BOOK-05**: Booking can be cancelled via tokenized link (visitor) or dashboard (host)
+- [x] **BOOK-03** (completed 2026-12-17): Two visitors can never hold the same slot — DB partial unique index inside the claim transaction is the arbiter (proven by a 20-way parallel booking test asserting exactly one winner)
+- [x] **BOOK-04**: Visitor can reschedule a booking via a tokenized link from the confirmation email
+- [x] **BOOK-05** (completed 2026-12-17): Booking can be cancelled via tokenized link (visitor) or dashboard (host)
 - [x] **BOOK-06**: "No slots" presentation distinguishes calendar-unreachable vs fully-booked vs rules-exclude
 
 ### CalDAV (CAL)
@@ -47,11 +47,11 @@
 
 ### Email (MAIL)
 
-- [ ] **MAIL-01**: Confirmation email with .ics attachment is sent to the visitor
-- [ ] **MAIL-02**: Cancellation and reschedule notifications are sent to the affected parties
-- [ ] **MAIL-03**: Reminder emails (24 h and 1 h before) are sent idempotently — no double-send after process restart
-- [ ] **MAIL-04**: SMTP is configured via TOML/env (:587 authenticated submission, rustls); each email type can be enabled/disabled and its template customized
-- [ ] **MAIL-05**: All outbound side effects (email, calendar writes, reminders) go through a durable SQLite outbox with status/attempts/next_retry_at — never inline in a request
+- [x] **MAIL-01**: Confirmation email with .ics attachment is sent to the visitor
+- [x] **MAIL-02**: Cancellation and reschedule notifications are sent to the affected parties
+- [x] **MAIL-03**: Reminder emails (24 h and 1 h before) are sent idempotently — no double-send after process restart
+- [x] **MAIL-04**: SMTP is configured via TOML/env (:587 authenticated submission, rustls); each email type can be enabled/disabled and its template customized
+- [x] **MAIL-05**: All outbound side effects (email, calendar writes, reminders) go through a durable SQLite outbox with status/attempts/next_retry_at — never inline in a request
 
 ### Dashboard (DASH)
 
@@ -65,11 +65,11 @@
 - [ ] **DEPLOY-02**: `FROM scratch` container image with bundled tzdata
 - [ ] **DEPLOY-03**: `/healthz` distinguishes process-up from calendar-reachable and DB-writable
 - [ ] **DEPLOY-04**: TOML + env config; systemd unit and deploy/backup docs (incl. "DB on local disk — WAL breaks on NFS" warning)
-- [ ] **DEPLOY-05**: Reminders/outbox drain run on an in-process scheduler tick; optional external cron via `POST /api/cron/run` gated by a **required** CRON_SECRET
+- [x] **DEPLOY-05**: Reminders/outbox drain run on an in-process scheduler tick; optional external cron via `POST /api/cron/run` gated by a **required** CRON_SECRET
 
 ### Security (SEC)
 
-- [ ] **SEC-01**: Reschedule/cancel tokens are ≥128-bit, scoped, expiring, single-use
+- [x] **SEC-01** (completed 2026-12-17): Reschedule/cancel tokens are ≥128-bit, scoped, expiring, single-use
 - [x] **SEC-02**: SSRF guard on admin-supplied CalDAV URLs — private ranges blocked by default with an explicit opt-in flag for LAN calendars
 - [x] **SEC-03**: Public booking routes are rate-limited
 - [x] **SEC-04**: CalDAV/SMTP secrets are stored in opaque byte columns, file perms 0600, never logged
@@ -113,9 +113,9 @@
 | AVAIL-05 | Phase 999.1 | Complete |
 | BOOK-01 | Phase 1 | Complete |
 | BOOK-02 | Phase 1 | Complete |
-| BOOK-03 | Phase 3 | Pending |
-| BOOK-04 | Phase 4 | Pending |
-| BOOK-05 | Phase 3 | Pending |
+| BOOK-03 | Phase 3 | Complete |
+| BOOK-04 | Phase 4 | Complete |
+| BOOK-05 | Phase 3 | Complete |
 | BOOK-06 | Phase 2 | Complete |
 | CAL-01 | Phase 2 | Complete |
 | CAL-02 | Phase 2 | Complete |
@@ -127,11 +127,11 @@
 | TIME-01 | Phase 1 | Complete |
 | TIME-02 | Phase 1 | Complete |
 | TIME-03 | Phase 1 | Complete |
-| MAIL-01 | Phase 4 | Pending |
-| MAIL-02 | Phase 4 | Pending |
-| MAIL-03 | Phase 4 | Pending |
-| MAIL-04 | Phase 4 | Pending |
-| MAIL-05 | Phase 4 | Pending |
+| MAIL-01 | Phase 4 | Complete |
+| MAIL-02 | Phase 4 | Complete |
+| MAIL-03 | Phase 4 | Complete |
+| MAIL-04 | Phase 4 | Complete |
+| MAIL-05 | Phase 4 | Complete |
 | DASH-01 | Phase 6 | Pending |
 | DASH-02 | Phase 6 | Pending |
 | DASH-03 | Phase 6 | Pending |
@@ -139,8 +139,8 @@
 | DEPLOY-02 | Phase 7 | Pending |
 | DEPLOY-03 | Phase 7 | Pending |
 | DEPLOY-04 | Phase 7 | Pending |
-| DEPLOY-05 | Phase 4 | Pending |
-| SEC-01 | Phase 3 | Pending |
+| DEPLOY-05 | Phase 4 | Complete |
+| SEC-01 | Phase 3 | Complete |
 | SEC-02 | Phase 2 | Complete |
 | SEC-03 | Phase 1 | Complete |
 | SEC-04 | Phase 2 | Complete |
