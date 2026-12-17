@@ -17,7 +17,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 1: Walking Skeleton — End-to-End Booking** - Binary boots, config, full schema, time model, a real booking persisted from a minimal public slot page (calendar-blind) (completed 2026-11-22)
 - [x] **Phase 2: Real Availability — CalDAV Busy Read + Rules Engine** - Visitor sees open slots from the host's actual calendar and full availability rules, fail-closed (completed 2026-12-16)
 - [x] **Phase 999.1: kMeet video preset — zero-API room URLs** - Infomaniak hosts get first-class zero-API kMeet room links at booking time (promoted from backlog 2026-12-16) (completed 2026-12-16)
-- [ ] **Phase 3: Race-Proof Booking + Tokenized Self-Service** - Double-booking impossible under concurrency; visitor reschedules/cancels via secure token links
+- [x] **Phase 3: Race-Proof Booking + Tokenized Self-Service** - Double-booking impossible under concurrency; visitor reschedules/cancels via secure token links (completed 2026-12-17)
 - [ ] **Phase 4: Email & Durable Outbox** - Confirmation/.ics, cancellation/reschedule notices, idempotent reminders — all side effects via outbox + scheduler loop
 - [ ] **Phase 5: Calendar Write-Back Saga** - Confirmed bookings appear on the host's CalDAV calendar with ETag discipline and compensation
 - [ ] **Phase 6: Host Dashboard & Admin Auth** - Single-admin login and CRUD over event types, availability, calendars, templates; booking list; troubleshooter
@@ -76,8 +76,8 @@ UI hint: yes
   4. Reschedule/cancel tokens are ≥128-bit, scoped, expiring, and single-use — expired, reused, or cross-scoped tokens are rejected with a clear page state.
 **Plans**:
 - [x] 03-01-PLAN.md — Race Proof — 20-Way Concurrent Booking, Exactly One Winner (wave 1)
-- [ ] 03-02-PLAN.md — Ownership Proof — Per-Booking Confirmation Secret Gates the Booking Pages (wave 2)
-- [ ] 03-03-PLAN.md — Tokenized Self-Service — Reschedule + Cancel on the Confirmation Page (wave 3)
+- [x] 03-02-PLAN.md — Ownership Proof — Per-Booking Confirmation Secret Gates the Booking Pages (wave 2)
+- [x] 03-03-PLAN.md — Tokenized Self-Service — Reschedule + Cancel on the Confirmation Page (wave 3)
 
 ### Phase 4: Email & Durable Outbox
 **Goal:** Every outbound side effect (confirmation with .ics, cancellation/reschedule notices, reminders) flows through a durable SQLite outbox drained by a scheduler loop — never inline in a request — and survives restarts without double-sending.
@@ -137,7 +137,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 |-------|----------------|--------|-----------|
 | 1. Walking Skeleton — End-to-End Booking | 4/4 | Complete    | 2026-11-22 |
 | 2. Real Availability — CalDAV Busy Read + Rules Engine | 6/6 | Complete    | 2026-12-16 |
-| 3. Race-Proof Booking + Tokenized Self-Service | 1/3 | In Progress|  |
+| 3. Race-Proof Booking + Tokenized Self-Service | 3/3 | Complete   | 2026-12-17 |
 | 4. Email & Durable Outbox | 0/? | Not started | - |
 | 5. Calendar Write-Back Saga | 0/? | Not started | - |
 | 6. Host Dashboard & Admin Auth | 0/? | Not started | - |
