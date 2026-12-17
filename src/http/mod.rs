@@ -18,6 +18,7 @@ use crate::email::drain::DrainGate;
 use crate::email::transport::SmtpTransport;
 
 pub mod assets;
+pub mod cron;
 pub mod middleware;
 pub mod public;
 pub mod templates;
@@ -81,6 +82,10 @@ pub fn build_router(state: AppState) -> Router {
             "/h/{host_slug}/{event_slug}/book/{booking_id}/reschedule",
             get(public::reschedule_page).post(public::reschedule_submit),
         )
+        // 04-06 / D-25: the operator drain trigger — inside the limiter
+        // wrap like every route; auth is the handler's own (PD-40:
+        // constant-time CRON_SECRET compare, 503-when-unset, bare 401).
+        .route("/api/cron/run", post(cron::cron_run))
         .fallback(public::not_found)
         .with_state(state);
     // SEC-03: the limiter is the OUTERMOST layer on the whole public Router —
