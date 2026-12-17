@@ -4,8 +4,8 @@ milestone: v1.0
 milestone_name: milestone
 status: executing
 stopped_at: Phase 999.1 execution complete — verified passed (203 tests); migration 0006 widens video_mode CHECK to admit kmeet
-last_updated: "2026-12-17T11:31:14.774Z"
-last_activity: 2026-12-17 -- Phase 4 planning complete
+last_updated: "2026-12-17T11:31:31.719Z"
+last_activity: 2026-12-17 -- Phase 4 execution started
 progress:
   total_phases: 8
   completed_phases: 4
@@ -21,14 +21,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** A visitor can book a real slot that respects the host's actual calendar (via CalDAV) and availability rules, and the event appears on the host's calendar — deployed by copying one binary to any machine.
-**Current focus:** Phase 999.1 complete — mainline Phase 3 (Race-Proof Booking) next
+**Current focus:** Phase 4
 
 ## Current Position
 
-Phase: 999.1 (complete — verified passed)
-Plan: 2/2 complete
-Status: Ready to execute
-Last activity: 2026-12-17 -- Phase 4 planning complete
+Phase: 4 — EXECUTING
+Plan: 1 of ?
+Status: Executing Phase 4
+Last activity: 2026-12-17 -- Phase 4 execution started
 
 Progress: [████░░░░░░] 38%
 
