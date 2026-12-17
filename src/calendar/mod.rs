@@ -20,6 +20,11 @@ pub mod caldav;
 pub mod discovery;
 pub mod rrule;
 pub mod ssrf;
+/// 05-02 (CAL-05): the write-back seam — a SEPARATE trait from the read
+/// seam above (PD-45), so `CalendarProvider`'s fail-closed contract (D-13)
+/// and its wiremock tests stay untouched. Exports: `CalendarWriter`,
+/// `CaldavWriter`, `WriteOutcome`, `ReadOutcome`, `NoopWriter`.
+pub mod writer;
 
 /// A busy interval on the host's calendar, as UTC instants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
