@@ -48,6 +48,8 @@ pub struct FileConfig {
     pub availability: AvailabilitySection,
     pub smtp: SmtpSection,
     pub caldav: Vec<CaldavSection>,
+    /// 05-03 / D-28: `[calendar]` write-back target selector (absent = off).
+    pub calendar: CalendarSection,
     pub email: EmailSection,
     pub cron: CronSection,
 }
@@ -269,6 +271,22 @@ pub struct CaldavSection {
     pub exclude_calendars: Vec<String>,
 }
 
+/// `[calendar]` section (05-03 / D-28): write-back target selection.
+/// `write_to` is a SELECTOR ONLY — it picks among the calendars already
+/// DISCOVERED from the `[[caldav]]` connections (whose URLs passed the
+/// Phase-2 SSRF guard): matched case-insensitively by URL substring or
+/// display_name equality, mirroring `exclude_calendars`. It never invents
+/// a host (SEC-02/SSRF: the value never reaches a request path) and never
+/// blocks the booking flow. Fail-safe: EXACTLY ONE discovered match ⇒
+/// `write_back = 1` on that row at boot; ZERO or MORE-THAN-ONE matches ⇒
+/// write-back stays disabled for the whole boot (counts-only warn). An
+/// empty string is treated as no match. Absent section ⇒ default (None).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct CalendarSection {
+    pub write_to: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Stage 2: validated runtime shape
 // ---------------------------------------------------------------------------
@@ -402,6 +420,8 @@ pub struct RuntimeConfig {
     pub smtp: SmtpSection,
     /// Inert until Phase 2.
     pub caldav: Vec<CaldavSection>,
+    /// 05-03 / D-28: write-back target selector over discovered calendars.
+    pub calendar: CalendarSection,
     /// 04-03: per-kind email enable flags + template-override hook (MAIL-04).
     pub email: EmailSection,
     /// 04-03: cron endpoint secret (D-25); unset → 04-06 answers 503.
@@ -671,6 +691,7 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
         },
         smtp: fc.smtp,
         caldav: fc.caldav,
+        calendar: fc.calendar,
         email: fc.email,
         cron: fc.cron,
     })

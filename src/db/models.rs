@@ -981,6 +981,70 @@ pub async fn write_back_calendars(pool: &SqlitePool) -> Result<Vec<(i64, String,
     Ok(rows)
 }
 
+// ── 05-03: write-back selection (D-28) ────────────────────────────────────
+
+/// 05-03 (D-28): write-back target matching — mirrors [`excluded_by_list`]
+/// semantics for a single needle: case-insensitive URL substring OR
+/// display_name equality. An empty needle matches nothing. Pure function —
+/// no DB access — so the match rules are unit-testable directly. The
+/// selector only picks among calendars ALREADY discovered from [[caldav]]
+/// connections; it never invents a request target (TM-P5-02s / SEC-02).
+pub fn write_back_match(url: &str, display_name: Option<&str>, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let needle_lc = needle.to_lowercase();
+    url.to_lowercase().contains(&needle_lc)
+        || display_name.is_some_and(|name| name.to_lowercase() == needle_lc)
+}
+
+/// 05-03 (D-28): set or clear the write_back flag on one calendars row
+/// (the boot selection's only write; executor-friendly like
+/// [`set_calendar_pointer`]).
+pub async fn set_write_back<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    calendar_id: i64,
+    flag: bool,
+) -> Result<()> {
+    sqlx::query("UPDATE calendars SET write_back = ? WHERE id = ?")
+        .bind(i64::from(flag))
+        .bind(calendar_id)
+        .execute(exec)
+        .await?;
+    Ok(())
+}
+
+/// 05-03 (D-28): how many calendars rows carry write_back = 1 — the
+/// post-seed global guard 05-06 also reads (PD-39 seed-time discipline).
+pub async fn write_back_count<'e, E: Executor<'e, Database = Sqlite>>(exec: E) -> Result<i64> {
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM calendars WHERE write_back = 1")
+        .fetch_one(exec)
+        .await?;
+    Ok(count)
+}
+
+/// 05-03 (D-28): clear write_back on EVERY calendars row — the global
+/// 0/>1-match fail-safe (D-28: write-back stays disabled for the whole
+/// boot, never a coin-flip pick). Returns the number of rows reset.
+pub async fn reset_write_back_all<'e, E: Executor<'e, Database = Sqlite>>(exec: E) -> Result<u64> {
+    let res = sqlx::query("UPDATE calendars SET write_back = 0")
+        .execute(exec)
+        .await?;
+    Ok(res.rows_affected())
+}
+
+/// 05-03 (D-28): every calendars row (id, url, display_name) — the
+/// selection input; mirrors [`write_back_calendars`] without the flag
+/// filter. The boot selection runs over ALL rows so the exactly-one rule
+/// is global across connections, not per-connection.
+pub async fn all_calendars(pool: &SqlitePool) -> Result<Vec<(i64, String, Option<String>)>> {
+    let rows: Vec<(i64, String, Option<String>)> =
+        sqlx::query_as("SELECT id, url, display_name FROM calendars ORDER BY id")
+            .fetch_all(pool)
+            .await?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

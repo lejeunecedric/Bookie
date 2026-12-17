@@ -106,6 +106,56 @@ async fn seed_calendars_from_config(store: &Store, cfg: &RuntimeConfig) {
             tracing::warn!(error = %e, "calendars discovery seeding failed — continuing");
         }
     }
+    // 05-03 (D-28): write-back selection runs AFTER the calendars rows
+    // exist — warn-and-continue like every seeder above: a selection
+    // failure must not brick boot, and the booking flow is NEVER blocked
+    // by calendar config (D-28).
+    if let Err(e) = select_write_back_target(store, cfg.calendar.write_to.as_deref()).await {
+        tracing::warn!(error = %e, "write-back selection failed — continuing (write-back disabled)");
+    }
+}
+
+/// 05-03 (D-28): boot write-back selection over the persisted `calendars`
+/// rows. `write_to` is a SELECTOR ONLY (TM-P5-02s / SEC-02): it matches a
+/// discovered calendar by URL substring or display_name equality
+/// (case-insensitive, mirroring `excluded_by_list`) and never invents a
+/// request target — the value stays out of every request path.
+///
+/// Exactly one match ⇒ `write_back = 1` on that row. ZERO or MORE-THAN-ONE
+/// matches ⇒ write-back disabled for the WHOLE boot (every row 0 —
+/// fail-safe, never a coin-flip pick; TM-P5-06s) with a counts-only warn
+/// (TM-P5-07s / PD-42: no URLs, no display names in the log line).
+///
+/// The selection runs over ALL persisted rows (not just rows seeded this
+/// boot) so restarts re-derive the flag from the current config; every
+/// boot starts from a full reset so a stale flag from a previous boot —
+/// or a removed `[calendar]` section — can never leak into this boot.
+pub async fn select_write_back_target(store: &Store, write_to: Option<&str>) -> db::Result<()> {
+    let pool = store.pool();
+    // Fail-safe base: write-back starts disabled every boot.
+    models::reset_write_back_all(pool).await?;
+    let Some(needle) = write_to else {
+        // No selector configured = the default state = disabled, silent.
+        return Ok(());
+    };
+    let rows = models::all_calendars(pool).await?;
+    for (id, url, display_name) in &rows {
+        if models::write_back_match(url, display_name.as_deref(), needle) {
+            models::set_write_back(pool, *id, true).await?;
+        }
+    }
+    // Global exactly-one guard (D-28): the count is across ALL
+    // connections, never per-connection. 0 or >1 matches ⇒ disable for
+    // the whole boot. Counts-only warn — never URLs or display names.
+    let count = models::write_back_count(pool).await?;
+    if count != 1 {
+        models::reset_write_back_all(pool).await?;
+        tracing::warn!(
+            matches = count,
+            "write-back disabled: write_to matched {count} calendars (need exactly 1)"
+        );
+    }
+    Ok(())
 }
 
 async fn seed_calendars_for_one(store: &Store, cal: &config::CaldavSection) -> db::Result<()> {

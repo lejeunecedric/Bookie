@@ -154,3 +154,17 @@ end = "17:00"
 # # the discovered calendar display_name (equality) or URL (substring), e.g.
 # # shared read-only calendars or holidays lists.
 # exclude_calendars = ["Holidays", "https://caldav.example.com/shared/"]
+
+# --- Write-back target selection (05-03 / D-28) ----------------------------
+# [calendar] picks WHICH discovered calendar receives event write-back.
+# write_to is a SELECTOR ONLY: it matches a calendar already DISCOVERED from
+# the [[caldav]] connections above — case-insensitively, by URL substring or
+# display_name equality (same rules as exclude_calendars). It never points
+# Bookie at a new host: request URLs come exclusively from discovered
+# calendars and server responses (SEC-02/SSRF).
+# Fail-safe: EXACTLY ONE discovered match is required. Zero matches, or more
+# than one, disables write-back for the WHOLE boot (a counts-only warning is
+# logged — never a coin-flip pick). The booking flow is NEVER blocked by
+# calendar config. An empty string selects nothing. Absent section = off.
+# [calendar]
+# write_to = ""
