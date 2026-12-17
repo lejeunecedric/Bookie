@@ -28,6 +28,9 @@ slug = "host"
 display_name = "Your Name"
 # IANA timezone name (validated at boot; unknown zones abort startup).
 timezone = "UTC"
+# Optional recipient for cancellation/reschedule notices (D-24).
+# Unset → notices go to the visitor only. Plain address, not a secret.
+# notify_email = "ops@example.com"
 
 # Global video settings (inert when absent — every section is optional).
 # [video]
@@ -97,13 +100,34 @@ end = "17:00"
 # date = "2026-12-25"
 # kind = "blocked"
 
-# --- Inert in Phase 1: parsed and validated, used from Phases 2/4 ---
+# --- Wired in Phase 4 (email lands here): consumed by src/email/transport.rs
+# --- (LettreTransport, STARTTLS on :587); the drain that sends lands in 04-06.
 [smtp]
 # host = "smtp.example.com"
 # port = 587
 # username = "bookie@example.com"
 # password = "app-password"   # stored only in config/env, redacted in logs
 # from = "bookie@example.com"
+
+# --- Email per-kind flags + template overrides (04-03 / MAIL-04) ----------
+# All kinds default to enabled = true; disabling is an explicit opt-out
+# (PD-39) and stops that kind's rows from ever being seeded.
+[email]
+# template_dir = "/srv/bookie/templates"   # optional on-disk override dir
+# [email.confirmation]
+# enabled = true
+# [email.reminder]
+# enabled = true
+# [email.cancellation]
+# enabled = true
+# [email.reschedule]
+# enabled = true
+
+# --- Cron drain endpoint secret (04-03 / D-25) ------------------------------
+# REQUIRED for POST /api/cron/run; unset → the endpoint answers 503.
+# Override: BOOKIE__CRON__SECRET. Never logged (SecretString).
+[cron]
+# secret = "***"
 
 # [[caldav]]
 # url = "https://caldav.example.com/dav/"

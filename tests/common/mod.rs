@@ -50,6 +50,7 @@ pub fn test_file_config() -> FileConfig {
             slug: "host".into(),
             display_name: "Test Host".into(),
             timezone: "Europe/Paris".into(),
+            notify_email: None,
         },
         event_types: vec![EventTypeDef {
             slug: "30min".into(),

@@ -48,6 +48,8 @@ pub struct FileConfig {
     pub availability: AvailabilitySection,
     pub smtp: SmtpSection,
     pub caldav: Vec<CaldavSection>,
+    pub email: EmailSection,
+    pub cron: CronSection,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -93,6 +95,10 @@ pub struct HostSection {
     pub slug: String,
     pub display_name: String,
     pub timezone: String,
+    /// Optional recipient for cancellation/reschedule notices (D-24).
+    /// Plain String — a recipient address, not a secret. Unset →
+    /// visitor-only notices, no error.
+    pub notify_email: Option<String>,
 }
 
 impl Default for HostSection {
@@ -101,6 +107,7 @@ impl Default for HostSection {
             slug: "host".into(),
             display_name: "Host".into(),
             timezone: "UTC".into(),
+            notify_email: None,
         }
     }
 }
@@ -188,6 +195,8 @@ pub struct AvailabilitySection {
 }
 
 /// Inert in Phase 1 (email lands Phase 4); parsed so config is schema-ready.
+/// WIRED by 04-03: `src/email/transport.rs` (LettreTransport) consumes
+/// host/port/credentials/from; the drain that sends lands in 04-06 (D-26).
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct SmtpSection {
@@ -196,6 +205,52 @@ pub struct SmtpSection {
     pub username: String,
     pub password: SecretString,
     pub from: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Per-kind enable flag (PD-39): defaults TRUE — MAIL-01/MAIL-02 are core
+/// phase features and disabling is an explicit operator opt-out. The flags
+/// are enforced AT SEED TIME (04-04/04-07 never create rows for disabled
+/// kinds); this struct only carries them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct EmailKind {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for EmailKind {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// `[email]` section (04-03 / MAIL-04): per-kind enable flags + the
+/// optional on-disk template-override directory hook (PD-35) consumed by
+/// 04-05's override resolution. Absent section = all kinds enabled.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct EmailSection {
+    /// Optional template-override dir shadowing the embedded templates.
+    pub template_dir: Option<PathBuf>,
+    pub confirmation: EmailKind,
+    pub reminder: EmailKind,
+    pub cancellation: EmailKind,
+    pub reschedule: EmailKind,
+}
+
+/// `[cron]` section (04-03 / D-25): the secret gating `POST /api/cron/run`
+/// (constant-time compare + 503-when-unset land in 04-06, TM-P4-10).
+/// NO default value — absent stays unset and must remain distinguishable
+/// for that 503. Env override: `BOOKIE__CRON__SECRET`. SecretString keeps
+/// it out of Debug/logs (TM-P4-08).
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct CronSection {
+    pub secret: SecretString,
 }
 
 /// CalDAV connection (Phase 2, D-10): config-driven, seeded into
@@ -324,6 +379,8 @@ pub struct HostConfig {
     pub slug: String,
     pub display_name: String,
     pub timezone: Tz,
+    /// Carried through from `[host].notify_email` (D-24); None = unset.
+    pub notify_email: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -340,10 +397,15 @@ pub struct RuntimeConfig {
     pub video: VideoSection,
     pub event_types: Vec<EventTypeDef>,
     pub availability: AvailabilityConfig,
-    /// Inert until Phase 4 (kept for Debug-safety: secrets are SecretString).
+    /// Wired by 04-03: consumed by src/email/transport.rs (LettreTransport);
+    /// the drain that sends lands in 04-06. Debug-safe: secrets are SecretString.
     pub smtp: SmtpSection,
     /// Inert until Phase 2.
     pub caldav: Vec<CaldavSection>,
+    /// 04-03: per-kind email enable flags + template-override hook (MAIL-04).
+    pub email: EmailSection,
+    /// 04-03: cron endpoint secret (D-25); unset → 04-06 answers 503.
+    pub cron: CronSection,
 }
 
 // ---------------------------------------------------------------------------
@@ -599,6 +661,7 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
             slug: fc.host.slug,
             display_name: fc.host.display_name,
             timezone,
+            notify_email: fc.host.notify_email,
         },
         video: fc.video,
         event_types: fc.event_types,
@@ -608,6 +671,8 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
         },
         smtp: fc.smtp,
         caldav: fc.caldav,
+        email: fc.email,
+        cron: fc.cron,
     })
 }
 
@@ -971,6 +1036,7 @@ password_hash = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$fake"
 slug = "alice"
 display_name = "Alice Example"
 timezone = "Europe/Paris"
+notify_email = "ops@example.com"
 
 [[event_types]]
 slug = "30min"
@@ -996,13 +1062,17 @@ username = "book@example.com"
 password = "smtp-secret"
 from = "book@example.com"
 
+[cron]
+secret = "***"
+
 [[caldav]]
 url = "https://caldav.example.com/dav/"
 username = "alice"
 password = "caldav-secret"
 "##,
         );
-        let rt = resolve(load_config(&path).unwrap()).expect("full config resolves");
+        let fc = load_config(&path).unwrap();
+        let rt = resolve(fc.clone()).expect("full config resolves");
         assert_eq!(rt.host.slug, "alice");
         assert_eq!(rt.event_types[0].slug, "30min");
         assert_eq!(rt.caldav.len(), 1);
@@ -1014,6 +1084,132 @@ password = "caldav-secret"
             "Debug leaked caldav password"
         );
         assert!(!dbg.contains("fake"), "Debug leaked admin hash");
+        // 04-03 / TM-P4-08: the cron secret must not ride Debug on EITHER
+        // config shape (SecretString *** pattern holds for the new section).
+        let fc_dbg = format!("{fc:?}");
+        assert!(
+            !fc_dbg.contains("cron-plaintext-secret") && !dbg.contains("cron-plaintext-secret"),
+            "Debug leaked the cron secret"
+        );
+        assert!(dbg.contains("***"), "Debug must render ***: {dbg}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ── 04-03: [email] / [cron] / notify_email config surface ────────────
+
+    /// Full TOML with every new field present → RuntimeConfig matches.
+    #[test]
+    fn email_cron_sections_full_parse() {
+        // ENV_LOCK: the env-override test below sets BOOKIE__HOST__* /
+        // BOOKIE__EMAIL__* / BOOKIE__CRON__* process-wide; env is global.
+        let _lock = ENV_LOCK.lock().unwrap();
+        let dir = tmp_dir("emailfull");
+        let path = write_file(
+            &dir,
+            "config.toml",
+            r##"
+[host]
+slug = "alice"
+display_name = "Alice"
+timezone = "UTC"
+notify_email = "ops@example.com"
+
+[email]
+template_dir = "/srv/bookie/templates"
+
+[email.confirmation]
+enabled = true
+
+[email.reminder]
+enabled = false
+
+[email.cancellation]
+enabled = true
+
+[email.reschedule]
+enabled = false
+
+[cron]
+secret = "***"
+"##,
+        );
+        let rt = resolve(load_config(&path).unwrap()).expect("full email/cron config resolves");
+        assert_eq!(rt.host.notify_email.as_deref(), Some("ops@example.com"));
+        assert_eq!(
+            rt.email.template_dir,
+            Some(PathBuf::from("/srv/bookie/templates"))
+        );
+        assert!(rt.email.confirmation.enabled);
+        assert!(!rt.email.reminder.enabled);
+        assert!(rt.email.cancellation.enabled);
+        assert!(!rt.email.reschedule.enabled);
+        assert!(
+            !rt.cron.secret.is_empty(),
+            "cron secret must be carried through"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Old-style TOML WITHOUT [email]/[cron]/notify_email → defaults: all
+    /// kinds enabled (PD-39), template_dir None, cron secret unset,
+    /// notify_email None. Backward compatibility is proven here.
+    #[test]
+    fn email_cron_sections_absent_defaults() {
+        // ENV_LOCK: see email_cron_sections_full_parse.
+        let _lock = ENV_LOCK.lock().unwrap();
+        let dir = tmp_dir("emailmin");
+        let path = write_file(
+            &dir,
+            "config.toml",
+            "[host]\nslug = \"alice\"\ndisplay_name = \"Alice\"\ntimezone = \"UTC\"\n",
+        );
+        let rt = resolve(load_config(&path).unwrap()).expect("old-style config resolves");
+        assert_eq!(rt.host.notify_email, None);
+        assert_eq!(rt.email.template_dir, None);
+        assert!(
+            rt.email.confirmation.enabled,
+            "PD-39: kinds default enabled"
+        );
+        assert!(rt.email.reminder.enabled);
+        assert!(rt.email.cancellation.enabled);
+        assert!(rt.email.reschedule.enabled);
+        assert!(
+            rt.cron.secret.is_empty(),
+            "absent [cron].secret must stay unset (D-25: 04-06 answers 503)"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Env overrides reach the new sections through the shipped
+    /// BOOKIE__SECTION__KEY pattern (D-25's named variable).
+    #[test]
+    fn email_cron_env_overrides() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let dir = tmp_dir("emailenv");
+        let path = write_file(&dir, "config.toml", "");
+        // SAFETY: test-only, serialized behind ENV_LOCK.
+        unsafe {
+            std::env::set_var("BOOKIE__CRON__SECRET", "env-cron-secret");
+            std::env::set_var("BOOKIE__HOST__NOTIFY_EMAIL", "env-ops@example.com");
+            std::env::set_var("BOOKIE__EMAIL__TEMPLATE_DIR", "/tmp/env-templates");
+        }
+        let rt = resolve(load_config(&path).unwrap()).expect("env overrides resolve");
+        unsafe {
+            std::env::remove_var("BOOKIE__CRON__SECRET");
+            std::env::remove_var("BOOKIE__HOST__NOTIFY_EMAIL");
+            std::env::remove_var("BOOKIE__EMAIL__TEMPLATE_DIR");
+        }
+        assert!(!rt.cron.secret.is_empty(), "BOOKIE__CRON__SECRET must land");
+        assert_eq!(
+            rt.host.notify_email.as_deref(),
+            Some("env-ops@example.com"),
+            "BOOKIE__HOST__NOTIFY_EMAIL must land"
+        );
+        assert_eq!(
+            rt.email.template_dir,
+            Some(PathBuf::from("/tmp/env-templates")),
+            "BOOKIE__EMAIL__TEMPLATE_DIR must land"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }
