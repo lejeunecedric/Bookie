@@ -5,6 +5,7 @@
 
 use chrono::{DateTime, Utc};
 use sqlx::Connection;
+use sqlx::sqlite::SqliteConnection;
 use sqlx::sqlite::SqlitePool;
 
 use crate::db::Result as DbResult;
@@ -29,9 +30,23 @@ pub async fn issue_pair(
 ) -> DbResult<(String, String)> {
     let mut conn = pool.acquire().await?;
     let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+    let pair = issue_pair_in(&mut tx, booking_id, expires_at_utc).await?;
+    tx.commit().await?;
+    Ok(pair)
+}
 
+/// Issue a fresh pair inside an ALREADY-OPEN transaction (04-02: the
+/// reschedule move mints its pair in the move's own tx — one issuance path,
+/// PD-27/D-17). Same tombstone+insert logic as [`issue_pair`], no tx of its
+/// own (a nested BEGIN IMMEDIATE on a second connection would deadlock
+/// against the move's write lock).
+pub async fn issue_pair_in(
+    conn: &mut SqliteConnection,
+    booking_id: i64,
+    expires_at_utc: &str,
+) -> DbResult<(String, String)> {
     // Tombstone any existing unused tokens for this booking.
-    models::tombstone_unused_for_booking(&mut *tx, booking_id).await?;
+    models::tombstone_unused_for_booking(&mut *conn, booking_id).await?;
 
     // Issue fresh pair.
     let reschedule_token = new_token();
@@ -40,16 +55,22 @@ pub async fn issue_pair(
     let cancel_hash = models::sha256_hex(&cancel_token);
 
     models::insert_token(
-        &mut *tx,
+        &mut *conn,
         booking_id,
         "reschedule",
         &reschedule_hash,
         expires_at_utc,
     )
     .await?;
-    models::insert_token(&mut *tx, booking_id, "cancel", &cancel_hash, expires_at_utc).await?;
+    models::insert_token(
+        &mut *conn,
+        booking_id,
+        "cancel",
+        &cancel_hash,
+        expires_at_utc,
+    )
+    .await?;
 
-    tx.commit().await?;
     Ok((reschedule_token, cancel_token))
 }
 
@@ -73,6 +94,104 @@ pub struct ConsumedToken {
     pub kind: String,
 }
 
+/// PD-29 classify on a fetched row — the ONE rulebook shared by
+/// [`verify_token`], [`verify_and_consume`] and [`verify_and_consume_in_tx`]
+/// (04-02: the reschedule GET peek and POST arbiter can never diverge).
+/// Returns the row when the token is valid, unused and unexpired — WITHOUT
+/// consuming (consumption is the caller's).
+fn classify_row(
+    row: models::TokenRow,
+    booking_id: i64,
+    required_kind: &str,
+    now: DateTime<Utc>,
+) -> Result<models::TokenRow, TokenRejectionOrNotFound> {
+    // Cross-booking token → 404 (no existence oracle).
+    if row.booking_id != booking_id {
+        return Err(TokenNotFound.into());
+    }
+
+    // Wrong action → WrongAction state.
+    if row.kind != required_kind {
+        return Err(TokenRejection::WrongAction.into());
+    }
+
+    // Already used → Used state.
+    if row.used_at.is_some() {
+        return Err(TokenRejection::Used.into());
+    }
+
+    // Expired → Expired state (D-18: expires_at <= now).
+    let now_str = now.format(DATETIME_FMT).to_string();
+    if row.expires_at.as_str() <= now_str.as_str() {
+        return Err(TokenRejection::Expired.into());
+    }
+
+    Ok(row)
+}
+
+/// Read-side peek (04-02 GET reschedule picker, 03-03 Task 2 spec): the SAME
+/// classify rules as [`verify_and_consume`] but WITHOUT consuming — a picker
+/// reload never burns the token; consumption happens on POST only.
+pub async fn verify_token(
+    pool: &SqlitePool,
+    token: &str,
+    booking_id: i64,
+    required_kind: &str,
+    now: DateTime<Utc>,
+) -> DbResult<Result<(), TokenRejectionOrNotFound>> {
+    let token_hash = models::sha256_hex(token);
+    let row = models::token_by_hash(pool, &token_hash).await?;
+
+    let row = match row {
+        Some(r) => r,
+        None => return Ok(Err(TokenNotFound.into())),
+    };
+
+    match classify_row(row, booking_id, required_kind, now) {
+        Ok(_valid) => Ok(Ok(())),
+        Err(e) => Ok(Err(e)),
+    }
+}
+
+/// Token gate on an already-open transaction executor (04-02 TM-P4-04): the
+/// reschedule move runs verify_and_consume INSIDE its ONE BEGIN IMMEDIATE —
+/// the atomic single-use arbiter and the move share one write lock, so a
+/// rejected or failed move rolls the consumption back (retryable). Same
+/// classify rules as [`verify_and_consume`].
+pub async fn verify_and_consume_in_tx(
+    conn: &mut SqliteConnection,
+    token: &str,
+    booking_id: i64,
+    required_kind: &str,
+    now: DateTime<Utc>,
+) -> DbResult<Result<ConsumedToken, TokenRejectionOrNotFound>> {
+    let token_hash = models::sha256_hex(token);
+    let row = models::token_by_hash(&mut *conn, &token_hash).await?;
+
+    let row = match row {
+        Some(r) => r,
+        None => return Ok(Err(TokenNotFound.into())),
+    };
+    let row = match classify_row(row, booking_id, required_kind, now) {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(e)),
+    };
+
+    // Atomic consume: UPDATE ... WHERE used_at IS NULL.
+    let now_str = now.format(DATETIME_FMT).to_string();
+    let rows_affected = models::consume_token(&mut *conn, row.id, &now_str).await?;
+    if rows_affected == 0 {
+        // Race: another consumer got it first.
+        return Ok(Err(TokenRejection::Used.into()));
+    }
+
+    Ok(Ok(ConsumedToken {
+        id: row.id,
+        booking_id: row.booking_id,
+        kind: row.kind,
+    }))
+}
+
 /// Verify and consume a token. Returns Ok(ConsumedToken) on success,
 /// Err(TokenRejection) for the three friendly states, or Err(TokenNotFound) for 404.
 /// DbError is propagated separately (caller maps to 500).
@@ -91,27 +210,10 @@ pub async fn verify_and_consume(
         None => return Ok(Err(TokenNotFound.into())),
     };
 
-    // Cross-booking token → 404 (no existence oracle).
-    if row.booking_id != booking_id {
-        return Ok(Err(TokenNotFound.into()));
-    }
-
-    // Wrong action → WrongAction state.
-    if row.kind != required_kind {
-        return Ok(Err(TokenRejection::WrongAction.into()));
-    }
-
-    // Already used → Used state.
-    if row.used_at.is_some() {
-        return Ok(Err(TokenRejection::Used.into()));
-    }
-
-    // Expired → Expired state (D-18: expires_at <= now).
-    let expires_at = &row.expires_at;
-    let now_str = now.format(DATETIME_FMT).to_string();
-    if expires_at.as_str() <= now_str.as_str() {
-        return Ok(Err(TokenRejection::Expired.into()));
-    }
+    let row = match classify_row(row, booking_id, required_kind, now) {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(e)),
+    };
 
     // Atomic consume: UPDATE ... WHERE used_at IS NULL.
     let now_str = now.format(DATETIME_FMT).to_string();

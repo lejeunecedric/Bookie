@@ -240,22 +240,82 @@ pub async fn active_bookings_between<'e, E: Executor<'e, Database = Sqlite>>(
 /// Cross-event-type overlap re-check (ARCHITECTURE Pattern 2): any active
 /// booking whose local range overlaps `[local_start, local_end)`. Runs inside
 /// the claim transaction, where SQLite's single-writer lock makes it race-free.
+/// Delegates to [`overlap_exists_except`] with no exclusion (03-01's race
+/// tests exercise exactly this path).
 pub async fn overlap_exists<'e, E: Executor<'e, Database = Sqlite>>(
     exec: E,
     local_start: &str,
     local_end: &str,
 ) -> Result<bool> {
-    let row: Option<(i64,)> = sqlx::query_as(
-        "SELECT 1 FROM bookings \
-         WHERE status IN ('pending', 'confirmed') AND local_start < ? AND local_end > ? \
-         LIMIT 1",
-    )
-    .bind(local_end)
-    .bind(local_start)
-    .fetch_optional(exec)
-    .await
-    .map_err(DbError::from)?;
+    overlap_exists_except(exec, local_start, local_end, None).await
+}
+
+/// Self-excluding overlap re-check for the reschedule move (04-02, TM-P4-04):
+/// identical to [`overlap_exists`] plus `AND id != ?` when
+/// `exclude_booking_id` is Some — a booking never blocks its OWN target slot,
+/// but any other active booking still does.
+pub async fn overlap_exists_except<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    local_start: &str,
+    local_end: &str,
+    exclude_booking_id: Option<i64>,
+) -> Result<bool> {
+    let row: Option<(i64,)> = match exclude_booking_id {
+        Some(id) => sqlx::query_as(
+            "SELECT 1 FROM bookings \
+                 WHERE status IN ('pending', 'confirmed') AND local_start < ? AND local_end > ? \
+                   AND id != ? \
+                 LIMIT 1",
+        )
+        .bind(local_end)
+        .bind(local_start)
+        .bind(id)
+        .fetch_optional(exec)
+        .await
+        .map_err(DbError::from)?,
+        None => sqlx::query_as(
+            "SELECT 1 FROM bookings \
+                 WHERE status IN ('pending', 'confirmed') AND local_start < ? AND local_end > ? \
+                 LIMIT 1",
+        )
+        .bind(local_end)
+        .bind(local_start)
+        .fetch_optional(exec)
+        .await
+        .map_err(DbError::from)?,
+    };
     Ok(row.is_some())
+}
+
+/// In-place move (04-02, D-17): UPDATE the booking row — SAME booking_id,
+/// new slot times + video URL. status/attendee/email/confirm_secret_hash
+/// untouched; the partial unique index (ux_bookings_slot) remains the arbiter
+/// of the move (a UNIQUE violation surfaces to the caller as-is). Returns
+/// whether a row was updated — false means the booking was cancelled or
+/// removed concurrently (the status guard held).
+pub async fn move_booking_in_place<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+    local_start: &str,
+    local_end: &str,
+    utc_start: &str,
+    utc_end: &str,
+    video_url: Option<&str>,
+) -> Result<bool> {
+    let result = sqlx::query(
+        "UPDATE bookings SET local_start = ?, local_end = ?, utc_start = ?, utc_end = ?, \
+         video_url = ? \
+         WHERE id = ? AND status IN ('pending', 'confirmed')",
+    )
+    .bind(local_start)
+    .bind(local_end)
+    .bind(utc_start)
+    .bind(utc_end)
+    .bind(video_url)
+    .bind(booking_id)
+    .execute(exec)
+    .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -878,5 +938,172 @@ mod tests {
             is_unique_violation(sqlx_err),
             "expected UNIQUE violation, got: {dup}"
         );
+    }
+
+    /// 04-02: self-excluding overlap re-check — the reschedule move's own row
+    /// must not block its target slot, but any OTHER booking still does.
+    #[tokio::test]
+    async fn overlap_exists_except_excludes_self() {
+        let store = crate::db::Store::connect_memory().await.unwrap();
+        seed_event_types(
+            store.pool(),
+            &[EventTypeDef {
+                slug: "t".into(),
+                title: "T".into(),
+                ..Default::default()
+            }],
+        )
+        .await
+        .unwrap();
+        let b1 = insert_booking(
+            store.pool(),
+            1,
+            "2026-12-07T09:00:00",
+            "2026-12-07T09:30:00",
+            "UTC",
+            "2026-12-07T09:00:00",
+            "2026-12-07T09:30:00",
+            "A",
+            "a@x.com",
+            "[]",
+            "",
+            None,
+            "dummy_hash_1",
+        )
+        .await
+        .unwrap();
+        // Overlapping window: the plain check sees the row...
+        assert!(
+            overlap_exists(store.pool(), "2026-12-07T09:15:00", "2026-12-07T09:45:00")
+                .await
+                .unwrap()
+        );
+        // ...the self-excluding check does not (the move's own row).
+        assert!(
+            !overlap_exists_except(
+                store.pool(),
+                "2026-12-07T09:15:00",
+                "2026-12-07T09:45:00",
+                Some(b1.id)
+            )
+            .await
+            .unwrap()
+        );
+        // Another booking's row still blocks the move.
+        let b2 = insert_booking(
+            store.pool(),
+            1,
+            "2026-12-07T11:00:00",
+            "2026-12-07T11:30:00",
+            "UTC",
+            "2026-12-07T11:00:00",
+            "2026-12-07T11:30:00",
+            "B",
+            "b@x.com",
+            "[]",
+            "",
+            None,
+            "dummy_hash_2",
+        )
+        .await
+        .unwrap();
+        assert!(
+            overlap_exists_except(
+                store.pool(),
+                "2026-12-07T11:15:00",
+                "2026-12-07T11:45:00",
+                Some(b1.id)
+            )
+            .await
+            .unwrap()
+        );
+        // None behaves exactly like the plain check (03-01 race tests' path).
+        assert!(
+            overlap_exists_except(
+                store.pool(),
+                "2026-12-07T09:15:00",
+                "2026-12-07T09:45:00",
+                None
+            )
+            .await
+            .unwrap()
+        );
+        let _ = b2;
+    }
+
+    /// 04-02: in-place move — same booking_id, new slot times + video URL;
+    /// a cancelled booking is never moved (arbiter holds).
+    #[tokio::test]
+    async fn move_booking_in_place_updates_slot_and_respects_status() {
+        let store = crate::db::Store::connect_memory().await.unwrap();
+        seed_event_types(
+            store.pool(),
+            &[EventTypeDef {
+                slug: "t".into(),
+                title: "T".into(),
+                ..Default::default()
+            }],
+        )
+        .await
+        .unwrap();
+        let b1 = insert_booking(
+            store.pool(),
+            1,
+            "2026-12-07T09:00:00",
+            "2026-12-07T09:30:00",
+            "UTC",
+            "2026-12-07T09:00:00",
+            "2026-12-07T09:30:00",
+            "A",
+            "a@x.com",
+            "[]",
+            "",
+            None,
+            "dummy_hash_1",
+        )
+        .await
+        .unwrap();
+        let moved = move_booking_in_place(
+            store.pool(),
+            b1.id,
+            "2026-12-07T10:00:00",
+            "2026-12-07T10:30:00",
+            "2026-12-07T08:00:00",
+            "2026-12-07T08:30:00",
+            Some("https://kmeet.example.org/bookie-t-abc12345"),
+        )
+        .await
+        .unwrap();
+        assert!(moved);
+        let row: (String, String, Option<String>, String) = sqlx::query_as(
+            "SELECT local_start, utc_start, video_url, status FROM bookings WHERE id = ?",
+        )
+        .bind(b1.id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(row.0, "2026-12-07T10:00:00");
+        assert_eq!(row.1, "2026-12-07T08:00:00");
+        assert_eq!(
+            row.2.as_deref(),
+            Some("https://kmeet.example.org/bookie-t-abc12345")
+        );
+        assert_eq!(row.3, "confirmed");
+        // Cancelled bookings are never moved.
+        cancel_booking(store.pool(), b1.id, "2026-12-07T08:05:00")
+            .await
+            .unwrap();
+        let moved_again = move_booking_in_place(
+            store.pool(),
+            b1.id,
+            "2026-12-07T11:00:00",
+            "2026-12-07T11:30:00",
+            "2026-12-07T09:00:00",
+            "2026-12-07T09:30:00",
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!moved_again);
     }
 }
