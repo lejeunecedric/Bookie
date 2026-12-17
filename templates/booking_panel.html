@@ -5,8 +5,8 @@
    (hx-on::before:request / hx-on::after:request), per the UI-SPEC flag:
    the form's own htmx processing must stay enabled. #}
 {% if let Some(f) = form %}
-<form class="booking-form stack-sm" method="post" action="/h/{{ host_slug }}/{{ event_slug }}/book"
-  hx-post="/h/{{ host_slug }}/{{ event_slug }}/book" hx-target="#booking-panel" hx-swap="innerHTML"
+<form class="booking-form stack-sm" method="post" action="{{ form_action }}"
+  hx-post="{{ form_action }}" hx-target="#booking-panel" hx-swap="innerHTML"
   hx-on::before:request="var b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Booking…';b.style.cursor='progress';}"
   hx-on::after:request="var b=this.querySelector('button[type=submit]');if(b){b.disabled=false;b.textContent='Confirm booking';b.style.cursor='pointer';}">
   <h2 class="group" tabindex="-1">Your details</h2>

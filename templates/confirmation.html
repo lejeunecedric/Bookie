@@ -15,6 +15,9 @@
     <dt>Notes</dt><dd>{% if let Some(n) = notes %}{{ n }}{% else %}—{% endif %}</dd>
   </dl>
   <p><a class="btn" href="{{ ics_url }}">Add to calendar (.ics)</a></p>
+  {% if let Some(banner) = banner %}
+  <p class="notice" role="status">{{ banner }}</p>
+  {% endif %}
   <p class="muted">A confirmation email will arrive at {{ email }} once the host enables email.</p>
   <p>
     <a href="{{ reschedule_url }}">Reschedule</a> ·

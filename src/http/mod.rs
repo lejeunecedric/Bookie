@@ -65,6 +65,14 @@ pub fn build_router(state: AppState) -> Router {
             "/h/{host_slug}/{event_slug}/book/{booking_id}/cancel",
             get(public::cancel_booking),
         )
+        // BOOK-04 catch-up (04-02): the confirmation page's tokenized
+        // reschedule link (D-20 single emission path) resolves here — GET
+        // renders the picker (read-side peek), POST performs the move.
+        // Inside the limiter wrap like every public route (TM-P1-02).
+        .route(
+            "/h/{host_slug}/{event_slug}/book/{booking_id}/reschedule",
+            get(public::reschedule_page).post(public::reschedule_submit),
+        )
         .fallback(public::not_found)
         .with_state(state);
     // SEC-03: the limiter is the OUTERMOST layer on the whole public Router —

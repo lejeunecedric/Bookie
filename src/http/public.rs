@@ -21,7 +21,7 @@ use crate::availability::engine::{
 };
 use crate::availability::tz::{day_boundaries_in_zone, local_to_utc, visitor_zone_or_default};
 use crate::booking::error::BookingError;
-use crate::booking::service::{self, NewBooking};
+use crate::booking::service::{self, NewBooking, RescheduleError};
 use crate::booking::tokens::{self, TokenRejection, TokenRejectionOrNotFound};
 use crate::calendar::{CalendarHealth, Interval};
 use crate::config::valid_slug;
@@ -38,6 +38,11 @@ pub const SLOT_TAKEN_COPY: &str =
 pub const GENERIC_SUBMIT_COPY: &str = "Something went wrong and your booking wasn't saved. \
     Try again — if it keeps happening, let the host know.";
 pub const SERVER_ERROR_COPY: &str = "The server hit an unexpected error. Try again in a moment.";
+
+/// Reschedule success banner (PD-28 inline confirmation, 04-02 Task 2):
+/// rendered above the fresh self-service links on the moved booking's
+/// inline confirmation.
+pub const RESCHEDULED_BANNER: &str = "Your meeting has been rescheduled.";
 
 /// Visitor-timezone cookie name (D-04). Deliberately NOT HttpOnly — see
 /// `slot_page`'s Set-Cookie construction.
@@ -120,6 +125,13 @@ pub struct SlotsPanelView {
 pub struct BookingPanelView {
     pub host_slug: String,
     pub event_slug: String,
+    /// FULL endpoint path the form posts to (booking_panel.html action +
+    /// hx-post) — 04-02 form_action threading: the booking page passes the
+    /// current `/h/{host}/{event}/book` path (byte-identical to the old
+    /// hardcoded value); the reschedule picker passes the full
+    /// `/h/{host}/{event}/book/{id}/reschedule?t=…` path. A bare `/book`
+    /// default would 404 the form silently.
+    pub form_action: String,
     pub form: Option<FormState>,
 }
 
@@ -232,6 +244,11 @@ pub struct SlotPageView {
     /// Booking form state (`None` until a slot is selected — the form is
     /// revealed by the htmx swap into #booking-panel).
     pub form: Option<FormState>,
+    /// FULL endpoint path the (revealed) form posts to — the DEFAULT is the
+    /// current `/h/{host}/{event}/book` path (byte-compatible with the old
+    /// hardcoded template value); the reschedule picker overrides it with the
+    /// full `/book/{id}/reschedule?t=…` path (04-02 form_action threading).
+    pub form_action: String,
     /// D-06 inline accent :root block (computed in Rust at render time).
     pub accent_css: String,
 }
@@ -373,6 +390,10 @@ pub struct ConfirmationView {
     /// Tokenized self-service links (D-16, BOOK-04, BOOK-05).
     pub reschedule_url: String,
     pub cancel_url: String,
+    /// Optional status banner — `Some` only on the reschedule success render
+    /// (PD-28 inline confirmation); `None` on the plain confirmation page
+    /// keeps every existing render byte-identical.
+    pub banner: Option<String>,
 }
 
 #[derive(Template)]
@@ -527,16 +548,58 @@ pub async fn form_fragment(
         return not_found_view(&state);
     };
     let echo = selection_echo(&et, local_start, state.cfg.host.timezone, visitor);
+    // 04-02 reschedule context: a slot click on the reschedule picker
+    // carries the picker URL (incl. ?t=) in Referer — verify it with the
+    // read-side peek and, when valid, point the revealed form at the
+    // reschedule POST and pre-fill the booking's details. A forged or dead
+    // Referer falls through to the DEFAULT /book form: no reschedule
+    // context, no PII without a valid token. TM-P3-06: never log the
+    // Referer or the token.
+    let mut form_action = format!("/h/{}/{}/book", state.cfg.host.slug, event_slug);
+    let mut prefill: Option<(String, String, String, String)> = None;
+    if let Some(referer) = headers.get("referer").and_then(|v| v.to_str().ok())
+        && let Some((bid, token)) = parse_reschedule_referer(referer)
+    {
+        // Read-side peek — the SAME classify rules as the POST-side arbiter.
+        let peek = matches!(
+            tokens::verify_token(
+                state.store.pool(),
+                &token,
+                bid,
+                "reschedule",
+                (state.clock)()
+            )
+            .await,
+            Ok(Ok(()))
+        );
+        if peek
+            && let Ok(Some(booking)) = models::booking_by_id(state.store.pool(), bid, et.id).await
+            && booking.status != "cancelled"
+        {
+            form_action = format!(
+                "/h/{}/{}/book/{}/reschedule?t={}",
+                state.cfg.host.slug, event_slug, bid, token
+            );
+            prefill = Some((
+                booking.attendee_name.clone(),
+                booking.attendee_email.clone(),
+                booking.notes.clone(),
+                attendees_csv(&booking.attendees_json),
+            ));
+        }
+    }
+    let (name, email, notes, attendees) = prefill.unwrap_or_default();
     let view = BookingPanelView {
         host_slug: state.cfg.host.slug.clone(),
         event_slug: et.slug.clone(),
+        form_action,
         form: Some(FormState {
             slot: raw.clone(),
             echo: Some(echo),
-            name: String::new(),
-            email: String::new(),
-            notes: String::new(),
-            attendees: String::new(),
+            name,
+            email,
+            notes,
+            attendees,
             name_err: None,
             email_err: None,
             attendees_err: None,
@@ -620,10 +683,12 @@ fn panel_html(
     errors: (Option<String>, Option<String>, Option<String>),
     form_error: Option<String>,
     echo: Option<String>,
+    form_action: String,
 ) -> String {
     let view = BookingPanelView {
         host_slug: state.cfg.host.slug.clone(),
         event_slug: event_slug.to_string(),
+        form_action,
         form: Some(FormState {
             slot: form.slot.clone(),
             echo,
@@ -657,6 +722,9 @@ pub async fn book(
         return not_found_view(&state);
     };
     let is_hx = is_htmx(&headers);
+    // 04-02 form_action: the FULL /book endpoint path — the value
+    // booking_panel.html hardcoded before parameterization.
+    let book_action = format!("/h/{}/{}/book", state.cfg.host.slug, event_slug);
     // Re-renders keep the visitor's zone (cookie only — a POST carries no
     // ?tz= query; the form action is zone-agnostic by design).
     let visitor =
@@ -680,6 +748,7 @@ pub async fn book(
                 (name_err, email_err, attendees_err),
                 None,
                 echo,
+                book_action.clone(),
             );
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -706,6 +775,7 @@ pub async fn book(
                 (None, None, None),
                 Some(GENERIC_SUBMIT_COPY.to_string()),
                 None,
+                book_action.clone(),
             );
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -777,6 +847,7 @@ pub async fn book(
                     (None, None, None),
                     Some(SLOT_TAKEN_COPY.to_string()),
                     echo,
+                    book_action.clone(),
                 );
                 let oob = match render_slot(&state, &et, None, visitor, Some(local_start.date()))
                     .await
@@ -835,6 +906,7 @@ pub async fn book(
                     (None, None, None),
                     Some(GENERIC_SUBMIT_COPY.to_string()),
                     echo,
+                    book_action.clone(),
                 );
                 return (
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -865,6 +937,7 @@ pub async fn book(
                     (None, None, None),
                     Some(GENERIC_SUBMIT_COPY.to_string()),
                     echo,
+                    book_action.clone(),
                 );
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1021,6 +1094,349 @@ pub async fn cancel_booking(
             tracing::error!(error = %e, "token verification failed");
             server_error_response()
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reschedule flow (BOOK-04 catch-up, 04-02; D-17/D-19, PD-27/PD-28/PD-29).
+// TM-P3-06: the reschedule handlers' tracing fields carry method/path/status
+// only — NEVER the ?t= query string or a token value (rule pinned here).
+// ---------------------------------------------------------------------------
+
+/// Flatten the stored attendees JSON array into the form's comma-separated
+/// contract (BOOK-02). Unparseable or empty → empty string.
+fn attendees_csv(attendees_json: &str) -> String {
+    serde_json::from_str::<Vec<String>>(attendees_json)
+        .map(|v| v.join(", "))
+        .unwrap_or_default()
+}
+
+/// Parse a reschedule picker URL from the browser `Referer` header into
+/// (booking_id, token). The htmx slot click on the picker carries the picker
+/// URL (incl. ?t=) in Referer — that is how the revealed /form fragment
+/// learns it belongs to a reschedule (04-02 Task 2). Shape:
+/// /h/host/event/book/id/reschedule with a t= query pair. Only the shape is
+/// trusted here — the token is verified with the read-side peek before any
+/// reschedule context is used, so a forged Referer with a dead token falls
+/// back to the DEFAULT /book form (no PII without a valid token).
+fn parse_reschedule_referer(referer: &str) -> Option<(i64, String)> {
+    // Referers may be absolute URLs — take the path from "/h/" on.
+    let rest = &referer[referer.find("/h/")?..];
+    let (path, query) = match rest.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (rest, ""),
+    };
+    let segs: Vec<&str> = path.split('/').collect();
+    // ["", "h", host, event, "book", id, "reschedule"]
+    if segs.len() != 7 || segs[1] != "h" || segs[4] != "book" || segs[6] != "reschedule" {
+        return None;
+    }
+    let booking_id = segs[5].parse().ok()?;
+    let token = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("t="))?
+        .to_string();
+    if token.is_empty() {
+        return None;
+    }
+    Some((booking_id, token))
+}
+
+/// PD-29 distinct rejection pages for the reschedule routes (D-19): Expired /
+/// Used / WrongAction each get their own copy; unknown-or-cross-booking → 404
+/// (no existence oracle). Shared by GET (peek) and POST (consume) — both go
+/// through the SAME classify rules in tokens.rs, so the two sides can never
+/// diverge.
+fn reschedule_rejected_response(state: &AppState, rejection: TokenRejectionOrNotFound) -> Response {
+    match rejection {
+        TokenRejectionOrNotFound::Rejection(rejection) => {
+            let (cause, issuing_action) = match rejection {
+                TokenRejection::Expired => ("expired", "reschedule or cancel"),
+                TokenRejection::Used => ("used", "reschedule or cancel"),
+                TokenRejection::WrongAction => ("wrong_action", "the other action"),
+            };
+            HtmlTemplate(TokenRejectedView {
+                accent_css: accent_css(&state.cfg.server.accent_color),
+                cause: cause.to_string(),
+                issuing_action: issuing_action.to_string(),
+            })
+            .into_response()
+        }
+        TokenRejectionOrNotFound::NotFound(_) => not_found_response(),
+    }
+}
+
+/// The reschedule picker view (04-02 Task 2): the event's slot grid for the
+/// booking's day through the EXISTING `render_slot` machinery, with the form
+/// action pointed at the reschedule POST URL (incl. ?t=) and the booking's
+/// details pre-filled. The hidden slot input carries the CURRENT slot, so a
+/// no-JS submit is a valid no-op move. Error re-renders (409 race copy / 422
+/// generic copy) use the SAME surface — the grid re-renders without the taken
+/// slot because busy intervals come from the engine. Returns the view so the
+/// callers can apply their own status via `with_status`.
+async fn reschedule_picker(
+    state: &AppState,
+    et: &EventTypeRow,
+    booking: &BookingRow,
+    action: String,
+    error: Option<String>,
+    visitor: Tz,
+) -> DbResult<SlotPageView> {
+    let day = NaiveDate::parse_from_str(
+        booking.local_start.get(..10).unwrap_or_default(),
+        "%Y-%m-%d",
+    )
+    .ok();
+    let mut view = render_slot(state, et, error, visitor, day).await?;
+    view.form_action = action;
+    let Ok(local_start) = NaiveDateTime::parse_from_str(&booking.local_start, DATETIME_FMT) else {
+        // Defensive: booking rows are written in DATETIME_FMT by book()/the
+        // move — an unparseable value means corruption, not user input.
+        // Surfaced as a DB error (with_status maps it to the 500 copy); no
+        // new DbError variant — src/db/mod.rs is outside this plan's files.
+        tracing::error!("reschedule booking local_start not in DATETIME_FMT");
+        return Err(crate::db::DbError::Sqlx(sqlx::Error::RowNotFound));
+    };
+    view.form = Some(FormState {
+        slot: booking.local_start.clone(),
+        echo: Some(selection_echo(
+            et,
+            local_start,
+            state.cfg.host.timezone,
+            visitor,
+        )),
+        name: booking.attendee_name.clone(),
+        email: booking.attendee_email.clone(),
+        notes: booking.notes.clone(),
+        attendees: attendees_csv(&booking.attendees_json),
+        name_err: None,
+        email_err: None,
+        attendees_err: None,
+        form_error: None,
+    });
+    Ok(view)
+}
+
+/// GET /h/host/event/book/id/reschedule?t=… — the reschedule picker
+/// (BOOK-04 / TM-P4-05): the token-gated slot grid for ONE booking through
+/// the EXISTING slot template. Read-side peek only ([tokens::verify_token] —
+/// a picker reload never burns the token; consumption is POST-side). PD-29:
+/// distinct rejection pages; cancelled source → the cancelled page with NO
+/// form (the cancel-side state wins, 04-02 Task 2). TM-P3-06: never log ?t=.
+pub async fn reschedule_page(
+    State(state): State<AppState>,
+    Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
+        return not_found_view(&state);
+    };
+    let Ok(bid) = booking_id.parse::<i64>() else {
+        return not_found_view(&state);
+    };
+    let Some(token) = query.get("t").map(String::as_str) else {
+        return not_found_view(&state);
+    };
+    let now = (state.clock)();
+    // Read-side peek — the SAME classify rules as the POST-side arbiter, so
+    // the picker can never show a state the POST would not honour.
+    match tokens::verify_token(state.store.pool(), token, bid, "reschedule", now).await {
+        Ok(Ok(())) => {}
+        Ok(Err(rejection)) => return reschedule_rejected_response(&state, rejection),
+        Err(e) => {
+            tracing::error!(error = %e, "reschedule token peek failed");
+            return server_error_response();
+        }
+    }
+    // The booking row (event-scoped): missing → 404 (no existence oracle).
+    let booking = match models::booking_by_id(state.store.pool(), bid, et.id).await {
+        Ok(Some(b)) => b,
+        Ok(None) => return not_found_view(&state),
+        Err(e) => {
+            tracing::error!(error = %e, "reschedule booking lookup failed");
+            return server_error_response();
+        }
+    };
+    let visitor =
+        visitor_zone_or_default(cookie_value(&headers, TZ_COOKIE), state.cfg.host.timezone);
+    // Cancelled source → the cancel-side state wins: the cancelled page,
+    // NO picker form (04-02 Task 2).
+    if booking.status == "cancelled" {
+        return HtmlTemplate(CancelledView {
+            accent_css: accent_css(&state.cfg.server.accent_color),
+            attendee_email: booking.attendee_email.clone(),
+            back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
+        })
+        .into_response();
+    }
+    let action = format!(
+        "/h/{}/{}/book/{}/reschedule?t={}",
+        state.cfg.host.slug, event_slug, bid, token
+    );
+    match reschedule_picker(&state, &et, &booking, action, None, visitor).await {
+        Ok(view) => HtmlTemplate(view).into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "reschedule picker render failed");
+            server_error_response()
+        }
+    }
+}
+
+/// POST /h/host/event/book/id/reschedule?t=… — the move (BOOK-04, D-17):
+/// form field `slot` (BookForm — the shared booking-form contract; the
+/// 03-03 Task 2 spec names the same field) → service::reschedule — ONE
+/// BEGIN IMMEDIATE around token gate → revalidation → in-place UPDATE →
+/// fresh pair (TM-P4-04). Success renders ConfirmationView INLINE (200,
+/// PD-28 — no redirect) with the rescheduled banner + the fresh links from
+/// the move transaction (single emission path, PD-27/D-17). Error taxonomy
+/// mirrors book(): SlotTaken → 409 race copy on the picker re-render,
+/// InvalidSlot/OutsideWindow → 422 generic copy, token states → PD-29 pages /
+/// 404, cancelled source → cancelled page. The move preserves the original
+/// attendee/email (D-17) — the form's detail fields are display-only here.
+/// TM-P3-06: never log ?t=.
+pub async fn reschedule_submit(
+    State(state): State<AppState>,
+    Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    Form(form): Form<BookForm>,
+) -> Response {
+    let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
+        return not_found_view(&state);
+    };
+    let Ok(bid) = booking_id.parse::<i64>() else {
+        return not_found_view(&state);
+    };
+    let Some(token) = query.get("t").map(String::as_str) else {
+        return not_found_view(&state);
+    };
+    let now = (state.clock)();
+    let visitor =
+        visitor_zone_or_default(cookie_value(&headers, TZ_COOKIE), state.cfg.host.timezone);
+    let action = format!(
+        "/h/{}/{}/book/{}/reschedule?t={}",
+        state.cfg.host.slug, event_slug, bid, token
+    );
+
+    // The booking row — drives the picker re-renders + the cancelled page.
+    let booking = match models::booking_by_id(state.store.pool(), bid, et.id).await {
+        Ok(Some(b)) => b,
+        Ok(None) => return not_found_view(&state),
+        Err(e) => {
+            tracing::error!(error = %e, "reschedule booking lookup failed");
+            return server_error_response();
+        }
+    };
+
+    // Slot parse — unparseable → 422 generic copy on the picker (spec).
+    let Ok(local_start) = NaiveDateTime::parse_from_str(&form.slot, DATETIME_FMT) else {
+        return with_status(
+            reschedule_picker(
+                &state,
+                &et,
+                &booking,
+                action.clone(),
+                Some(GENERIC_SUBMIT_COPY.to_string()),
+                visitor,
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        );
+    };
+
+    // The move — host zone: the slot value is host wall-clock (submit
+    // contract), exactly as service::book receives it.
+    match service::reschedule(
+        state.store.pool(),
+        &et,
+        token,
+        bid,
+        local_start,
+        now,
+        &state.cfg.host.timezone,
+        state.cfg.video.kmeet_host.as_deref(),
+    )
+    .await
+    {
+        Ok(res) => {
+            // PD-28: inline confirmation (200) — the fresh pair minted in the
+            // move transaction renders here (no redirect, no second issuance).
+            HtmlTemplate(ConfirmationView {
+                host_name: state.cfg.host.display_name.clone(),
+                event_title: et.title.clone(),
+                when: format_when(&res.row, visitor),
+                you: format!("{} <{}>", res.row.attendee_name, res.row.attendee_email),
+                video: res.row.video_url.clone(),
+                notes: {
+                    let n = res.row.notes.trim();
+                    if n.is_empty() {
+                        None
+                    } else {
+                        Some(res.row.notes.clone())
+                    }
+                },
+                ics_url: format!(
+                    "/h/{}/{}/book/{}/calendar.ics",
+                    state.cfg.host.slug, event_slug, res.row.id
+                ),
+                back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
+                email: res.row.attendee_email.clone(),
+                accent_css: accent_css(&state.cfg.server.accent_color),
+                reschedule_url: format!(
+                    "/h/{}/{}/book/{}/reschedule?t={}",
+                    state.cfg.host.slug, event_slug, res.row.id, res.reschedule_token
+                ),
+                cancel_url: format!(
+                    "/h/{}/{}/book/{}/cancel?t={}",
+                    state.cfg.host.slug, event_slug, res.row.id, res.cancel_token
+                ),
+                banner: Some(RESCHEDULED_BANNER.to_string()),
+            })
+            .into_response()
+        }
+        Err(RescheduleError::Token(rejection)) => reschedule_rejected_response(&state, rejection),
+        Err(RescheduleError::Cancelled) => HtmlTemplate(CancelledView {
+            accent_css: accent_css(&state.cfg.server.accent_color),
+            attendee_email: booking.attendee_email.clone(),
+            back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
+        })
+        .into_response(),
+        Err(RescheduleError::Booking(BookingError::SlotTaken)) => {
+            // Race contract (same UX as book): 409 + the race copy; the grid
+            // re-renders without the taken slot (busy comes from the engine).
+            with_status(
+                reschedule_picker(
+                    &state,
+                    &et,
+                    &booking,
+                    action,
+                    Some(SLOT_TAKEN_COPY.to_string()),
+                    visitor,
+                )
+                .await,
+                StatusCode::CONFLICT,
+            )
+        }
+        Err(RescheduleError::Booking(BookingError::InvalidSlot | BookingError::OutsideWindow)) => {
+            with_status(
+                reschedule_picker(
+                    &state,
+                    &et,
+                    &booking,
+                    action,
+                    Some(GENERIC_SUBMIT_COPY.to_string()),
+                    visitor,
+                )
+                .await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+        }
+        Err(RescheduleError::Booking(BookingError::Db(e))) => {
+            tracing::error!(error = %e, "reschedule move failed");
+            server_error_response()
+        }
+        Err(RescheduleError::Booking(BookingError::UnknownEvent)) => not_found_view(&state),
     }
 }
 
@@ -1289,6 +1705,9 @@ async fn render_slot(
         day_state,
         error,
         form: None,
+        // 04-02 form_action default: the FULL current /book endpoint path,
+        // byte-identical to the value booking_panel.html hardcoded before.
+        form_action: format!("/h/{}/{}/book", state.cfg.host.slug, et.slug),
         accent_css: accent_css(&state.cfg.server.accent_color),
     })
 }
@@ -1354,6 +1773,7 @@ async fn confirmation_view(
         accent_css: accent_css(&state.cfg.server.accent_color),
         reschedule_url,
         cancel_url,
+        banner: None,
     })
 }
 
