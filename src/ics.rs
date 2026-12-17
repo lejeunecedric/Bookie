@@ -273,6 +273,8 @@ mod tests {
             status: "confirmed".into(),
             created_at: "2026-12-01 10:00:00".into(),
             cancelled_at: None,
+            calendar_href: None,
+            calendar_etag: None,
         }
     }
 

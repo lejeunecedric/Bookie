@@ -47,6 +47,12 @@ pub struct BookingRow {
     pub status: String,
     pub created_at: String,
     pub cancelled_at: Option<String>,
+    /// 05-01 (D-27): CalDAV event pointer — NULL until the write-back
+    /// saga (05-02) stores it, cleared on cancel-retry (05-05/05-06).
+    pub calendar_href: Option<String>,
+    /// D-31/TM-P5-04: server ETag stored BYTE-FOR-BYTE, never
+    /// re-encoded at the storage layer.
+    pub calendar_etag: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -156,7 +162,7 @@ pub async fn booking_by_id<'e, E: Executor<'e, Database = Sqlite>>(
     sqlx::query_as::<_, BookingRow>(
         "SELECT id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
          attendee_name, attendee_email, attendees_json, notes, video_url, status, \
-         created_at, cancelled_at \
+         created_at, cancelled_at, calendar_href, calendar_etag \
          FROM bookings WHERE id = ? AND event_type_id = ?",
     )
     .bind(booking_id)
@@ -176,7 +182,7 @@ pub async fn booking_row_by_id<'e, E: Executor<'e, Database = Sqlite>>(
     sqlx::query_as::<_, BookingRow>(
         "SELECT id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
          attendee_name, attendee_email, attendees_json, notes, video_url, status, \
-         created_at, cancelled_at \
+         created_at, cancelled_at, calendar_href, calendar_etag \
          FROM bookings WHERE id = ?",
     )
     .bind(booking_id)
@@ -196,7 +202,7 @@ pub async fn booking_by_id_and_secret<'e, E: Executor<'e, Database = Sqlite>>(
     sqlx::query_as::<_, BookingRow>(
         "SELECT id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
          attendee_name, attendee_email, attendees_json, notes, video_url, status, \
-         created_at, cancelled_at \
+         created_at, cancelled_at, calendar_href, calendar_etag \
          FROM bookings WHERE id = ? AND event_type_id = ? AND confirm_secret_hash = ?",
     )
     .bind(booking_id)
@@ -264,7 +270,7 @@ pub async fn active_bookings_between<'e, E: Executor<'e, Database = Sqlite>>(
     sqlx::query_as::<_, BookingRow>(
         "SELECT id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
          attendee_name, attendee_email, attendees_json, notes, video_url, status, \
-         created_at, cancelled_at \
+         created_at, cancelled_at, calendar_href, calendar_etag \
          FROM bookings \
          WHERE status IN ('pending', 'confirmed') AND utc_start < ? AND utc_end > ?",
     )
@@ -787,7 +793,7 @@ pub async fn insert_booking<'e, E: Executor<'e, Database = Sqlite>>(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          RETURNING id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
          attendee_name, attendee_email, attendees_json, notes, video_url, status, \
-         created_at, cancelled_at",
+         created_at, cancelled_at, calendar_href, calendar_etag",
     )
     .bind(event_type_id)
     .bind(local_start)
@@ -914,6 +920,65 @@ pub async fn cancel_booking<'e, E: Executor<'e, Database = Sqlite>>(
         .execute(exec)
         .await?;
     Ok(())
+}
+
+// ── 05-01: write-back schema foundation (D-27 / D-28 / D-31) ──────────
+// Verbatim discipline (TM-P5-04a): href and etag strings are stored and
+// returned BYTE-FOR-BYTE — no whitespace trimming, no re-quoting, no
+// quote/W- handling, no case folding at the storage layer.
+// Comparison/normalization discipline lives in the writer (05-02), never here.
+
+/// Store the CalDAV event pointer on a booking (05-02 create/update
+/// path). Both values pass through untouched — the server's etag must
+/// survive byte-identical for a later If-Match to work.
+pub async fn set_calendar_pointer<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+    href: &str,
+    etag: &str,
+) -> Result<()> {
+    sqlx::query("UPDATE bookings SET calendar_href = ?, calendar_etag = ? WHERE id = ?")
+        .bind(href)
+        .bind(etag)
+        .bind(booking_id)
+        .execute(exec)
+        .await?;
+    Ok(())
+}
+
+/// Clear the pointer on a booking (the cancel-retry path 05-05/05-06
+/// relies on): both columns back to NULL, never a half-cleared pair.
+pub async fn clear_calendar_pointer(pool: &SqlitePool, booking_id: i64) -> Result<()> {
+    sqlx::query("UPDATE bookings SET calendar_href = NULL, calendar_etag = NULL WHERE id = ?")
+        .bind(booking_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Read the pointer back; `None` when either column is NULL (a
+/// half-set pointer is treated as no pointer — fail closed).
+pub async fn calendar_pointer(
+    pool: &SqlitePool,
+    booking_id: i64,
+) -> Result<Option<(String, String)>> {
+    let row: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT calendar_href, calendar_etag FROM bookings WHERE id = ?")
+            .bind(booking_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.and_then(|(href, etag)| Some((href?, etag?))))
+}
+
+/// Calendars opted into write-back (D-28): (id, url, display_name)
+/// where `write_back = 1`. Empty until the 05-03 seeder flips rows.
+pub async fn write_back_calendars(pool: &SqlitePool) -> Result<Vec<(i64, String, Option<String>)>> {
+    let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, url, display_name FROM calendars WHERE write_back = 1 ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }
 
 #[cfg(test)]

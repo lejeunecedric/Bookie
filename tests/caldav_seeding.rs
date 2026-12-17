@@ -244,21 +244,23 @@ async fn debug_output_never_contains_password() {
 }
 
 #[tokio::test]
-async fn migration_version_count_is_eight() {
+async fn migration_version_count_is_nine() {
     // 02-01 adds 0005 and "no later Phase 2 plan adds a migration" — a
     // Phase-2 scope guard, not a freeze on all future phases. 999.1-02 adds
     // 0006 (kmeet widens the event_types.video_mode CHECK; a rebuild is the
     // only SQLite-legal way, and editing applied 0001 would break checksums).
     // 04-01 adds 0008 (widens the email_outbox status CHECK to admit
     // 'sending' for D-22 claim-before-send + the ux_outbox_one_shot partial
-    // unique index). A Phase-4 plan adding another migration must update
-    // this test again — it is a scope guard, never a freeze.
+    // unique index). 05-01 adds 0009 (PD-46: ALL Phase-5 write-back schema
+    // in ONE file — bookings pointer columns, calendars.write_back,
+    // calendar_reconcile_issues). 0009 is the LAST Phase-5 migration: no
+    // later plan may add one, so this guard stops moving after it.
     let store = Store::connect_memory().await.unwrap();
     let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM _sqlx_migrations")
         .fetch_one(store.pool())
         .await
         .unwrap();
-    assert_eq!(count, 8, "expected exactly 8 embedded migrations");
+    assert_eq!(count, 9, "expected exactly 9 embedded migrations");
 }
 
 /// 02-03 (D-12): discovered calendars are seeded with `check_busy = 1`
