@@ -30,7 +30,9 @@ use axum::http::StatusCode;
 use bookie::db::models::DATETIME_FMT;
 use bookie::db::outbox::OutboxRow;
 use bookie::email::drain::{DRAIN_LIMIT, drain_once};
+use chrono::{TimeZone, Utc};
 use common::*;
+use sqlx::Row;
 use sqlx::sqlite::SqlitePool;
 
 /// Query the outbox rows for one booking + kind (house style: SQL via
@@ -456,5 +458,209 @@ async fn confirmation_e2e_phase_close() {
     assert!(
         page.contains("cancelled") || page.contains("cancel"),
         "emailed cancel link cancels"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 04-REVIEW fixes: CR-01 / CR-02 / CR-03 (cancel + reminder lifecycle).
+// ---------------------------------------------------------------------------
+
+/// CR-01 (HIGH): a cancelled booking must NEVER receive reminder emails.
+/// The cancel transaction retires the pending reminder rows (dead + static
+/// class 'booking cancelled'), so a drain at a reminder fire instant sends
+/// only the confirmation + the cancellation notice.
+#[tokio::test]
+async fn cancel_retires_pending_reminders() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    let mail = fake_transport();
+    let app = router_with_mail(Arc::new(store.clone()), Arc::new(cfg.clone()), mail.clone());
+
+    // Far slot (Wed 2026-12-09 10:00 Paris = 09:00Z): the reminder fire
+    // instants are 2026-12-08T09:00Z (24 h) and 2026-12-09T08:00Z (1 h) —
+    // both still in the future at the fixed clock.
+    let (booking_id, body) = book_and_confirm(&app, "2026-12-09T10:00:00", "Alice").await;
+
+    // Cancel via the confirmation page's tokenized link.
+    let cancel_url = extract_link(&body, "Cancel");
+    let (status, _) = get(&app, &cancel_url).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The cancel transaction retired BOTH pending reminder rows: dead +
+    // static class — visible, never re-selected by the drain.
+    for kind in ["reminder_24h", "reminder_1h"] {
+        let rows = outbox_rows(&pool, booking_id, kind).await;
+        assert_eq!(rows.len(), 1, "{kind} row exists");
+        assert_eq!(rows[0].status, "dead", "{kind} retired on cancel (CR-01)");
+        assert_eq!(rows[0].last_error.as_deref(), Some("booking cancelled"));
+    }
+
+    // Drain at an instant where BOTH reminders would be due
+    // (2026-12-09T08:30Z): only the confirmation + cancellation may send.
+    let reminder_instant = Utc.with_ymd_and_hms(2026, 12, 9, 8, 30, 0).unwrap();
+    let report = drain_once(&pool, &*mail, &cfg, reminder_instant, DRAIN_LIMIT)
+        .await
+        .expect("drain pass");
+    assert_eq!(report.sent, 2, "confirmation + cancellation only");
+    let sends = mail.recorded();
+    assert!(
+        sends.iter().all(|m| !m.subject.starts_with("Reminder")),
+        "a cancelled booking receives NO reminder email (CR-01)"
+    );
+}
+
+/// CR-02 (MEDIUM): rescheduling to a slot <24 h away makes reminder_24h
+/// instantly due — the drain would send the hardcoded "starts in 24 hours"
+/// countdown for a meeting starting in hours (exactly the stale-reminder
+/// class PD-37 prevents at seed time). The re-timing guard re-arms a
+/// reminder ONLY while its new fire time is strictly in the future; a stale
+/// row is dead-lettered with the static class 'reminder stale after
+/// reschedule' so it can never fire late.
+#[tokio::test]
+async fn reschedule_near_slot_retires_stale_reminder() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    let mail = fake_transport();
+    let app = router_with_mail(Arc::new(store.clone()), Arc::new(cfg.clone()), mail.clone());
+    let now = fixed_now(); // Mon 2026-12-07 08:00Z
+
+    // Far booking (Wed 2026-12-09 10:00 Paris = 09:00Z).
+    let (booking_id, body) = book_and_confirm(&app, "2026-12-09T10:00:00", "Alice").await;
+
+    // Reschedule to TODAY 15:00 Paris = 14:00Z — ~6 h out:
+    // reminder_24h's new fire time (2026-12-06T14:00Z) is in the PAST →
+    // stale; reminder_1h's new fire time (2026-12-07T13:00Z) is still in
+    // the future → re-timed.
+    let reschedule_url = extract_link(&body, "Reschedule");
+    let form = "name=Alice&email=Alice@example.com&slot=2026-12-07T15:00:00";
+    let (status, page, _) = post_form(&app, &reschedule_url, form).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("Your meeting has been rescheduled"));
+
+    let stale = outbox_rows(&pool, booking_id, "reminder_24h").await;
+    assert_eq!(
+        stale[0].status, "dead",
+        "stale reminder_24h dead-lettered, never fires late (CR-02)"
+    );
+    assert_eq!(
+        stale[0].last_error.as_deref(),
+        Some("reminder stale after reschedule")
+    );
+
+    let retimed = outbox_rows(&pool, booking_id, "reminder_1h").await;
+    assert_eq!(
+        retimed[0].status, "pending",
+        "future reminder still re-armed"
+    );
+    assert_eq!(
+        retimed[0].next_retry_at, "2026-12-07T13:00:00",
+        "reminder_1h re-timed to new_start − 1 h"
+    );
+
+    // Drain at the fixed now: confirmation + reschedule notice only — the
+    // stale 24 h reminder must NOT fire with a wrong countdown.
+    let report = drain_once(&pool, &*mail, &cfg, now, DRAIN_LIMIT)
+        .await
+        .expect("drain pass");
+    assert_eq!(report.sent, 2, "confirmation + reschedule notice only");
+    let sends = mail.recorded();
+    assert!(
+        sends.iter().all(|m| !m.subject.starts_with("Reminder")),
+        "no stale reminder fires after a near reschedule (CR-02)"
+    );
+
+    // The re-timed reminder that IS still future keeps its honest fire
+    // time: at 13:30Z the 1 h reminder (due 13:00Z) fires exactly once.
+    let later = Utc.with_ymd_and_hms(2026, 12, 7, 13, 30, 0).unwrap();
+    let report2 = drain_once(&pool, &*mail, &cfg, later, DRAIN_LIMIT)
+        .await
+        .expect("drain pass 2");
+    assert_eq!(report2.sent, 1, "the re-timed 1 h reminder fires once");
+    let sends = mail.recorded();
+    assert_eq!(
+        sends
+            .iter()
+            .filter(|m| m.subject.starts_with("Reminder"))
+            .count(),
+        1,
+        "exactly one reminder email, with the honest 1-hour countdown"
+    );
+}
+
+/// CR-03 (MEDIUM): the cancel token must be consumed INSIDE the flip's
+/// BEGIN IMMEDIATE (TM-P4-04 parity with service::reschedule). With the
+/// flip made to fail (an injected trigger aborting every UPDATE on
+/// bookings), the consumption rolls back with the transaction: the token
+/// stays valid, the booking stays live, and the SAME link retries
+/// successfully once the failure is removed. This proves consumption is
+/// transactional with the flip; the single-use Used-state on SUCCESS is
+/// covered by the self_service replay test.
+#[tokio::test]
+async fn failed_cancel_keeps_token_retryable() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    let app = router_with_mail(
+        Arc::new(store.clone()),
+        Arc::new(cfg.clone()),
+        fake_transport(),
+    );
+
+    let (booking_id, body) = book_and_confirm(&app, "2026-12-09T10:00:00", "Alice").await;
+    let cancel_url = extract_link(&body, "Cancel");
+
+    // Inject the flip failure: every UPDATE on bookings aborts.
+    sqlx::query(
+        "CREATE TRIGGER injected_flip_failure BEFORE UPDATE ON bookings \
+         BEGIN SELECT RAISE(ABORT, 'injected flip failure'); END",
+    )
+    .execute(&pool)
+    .await
+    .expect("create trigger");
+
+    let (status, _) = get(&app, &cancel_url).await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the failed flip surfaces as 500"
+    );
+
+    // The failed cancel must NOT have burned the token …
+    let row =
+        sqlx::query("SELECT used_at FROM booking_tokens WHERE booking_id = ? AND kind = 'cancel'")
+            .bind(booking_id)
+            .fetch_one(&pool)
+            .await
+            .expect("token row");
+    let used_at: Option<String> = row.get("used_at");
+    assert!(
+        used_at.is_none(),
+        "a failed cancel must not consume the token (CR-03)"
+    );
+
+    // … and the booking must still be live.
+    let row = sqlx::query("SELECT status FROM bookings WHERE id = ?")
+        .bind(booking_id)
+        .fetch_one(&pool)
+        .await
+        .expect("booking row");
+    let booking_status: String = row.get("status");
+    assert_ne!(
+        booking_status, "cancelled",
+        "the booking survives the failed flip"
+    );
+
+    // Remove the injected failure → the SAME link works (retryable).
+    sqlx::query("DROP TRIGGER injected_flip_failure")
+        .execute(&pool)
+        .await
+        .expect("drop trigger");
+    let (status, page) = get(&app, &cancel_url).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        page.contains("cancelled") || page.contains("cancel"),
+        "the retried link cancels the booking"
     );
 }

@@ -97,26 +97,82 @@ pub async fn seed_notice<'e, E: Executor<'e, Database = Sqlite>>(
 /// touched — a fired reminder is not re-sent (TM-P4-20 recorded MVP
 /// limitation). NOT enable-flag gated: this is move hygiene, not a seed —
 /// a committed move must never leave pending reminders pointing at the
-/// old slot. Returns the number of rows re-timed (logging only; PD-42:
-/// never log row content).
+/// old slot. CR-02 (04-REVIEW): a reminder is re-armed ONLY while its new
+/// fire time is strictly in the future (`new fire > now` — the PD-37
+/// invariant at re-timing time); a row whose new fire time is already past
+/// (reschedule to a slot <24 h out) is dead-lettered in the SAME statement
+/// with the static class 'reminder stale after reschedule' so it can NEVER
+/// fire late with a wrong hardcoded countdown. ONE UPDATE (the executor is
+/// move-consumed): re-time the future rows, retire the stale ones. Returns
+/// the rows touched (logging only; PD-42: never log row content).
 pub async fn retiming_pending_reminders<'e, E: Executor<'e, Database = Sqlite>>(
     exec: E,
     booking_id: i64,
     new_start_24h: DateTime<Utc>,
     new_start_1h: DateTime<Utc>,
+    now: DateTime<Utc>,
 ) -> Result<u64> {
+    let t24 = fmt(new_start_24h);
+    let t1 = fmt(new_start_1h);
+    let now_s = fmt(now);
+    // Guard (CR-02 / PD-37): lexicographic compare on the single
+    // DATETIME_FMT. `fire` below is the row's NEW fire time:
+    // `CASE kind WHEN 'reminder_24h' THEN t24 ELSE t1 END`.
     let result = sqlx::query(
         "UPDATE email_outbox \
-         SET next_retry_at = CASE kind \
-             WHEN 'reminder_24h' THEN ? \
-             WHEN 'reminder_1h' THEN ? \
-         END \
+         SET next_retry_at = CASE \
+                 WHEN CASE kind WHEN 'reminder_24h' THEN ? ELSE ? END > ? \
+                 THEN CASE kind WHEN 'reminder_24h' THEN ? ELSE ? END \
+                 ELSE next_retry_at \
+             END, \
+             status = CASE \
+                 WHEN CASE kind WHEN 'reminder_24h' THEN ? ELSE ? END <= ? \
+                 THEN 'dead' ELSE status \
+             END, \
+             last_error = CASE \
+                 WHEN CASE kind WHEN 'reminder_24h' THEN ? ELSE ? END <= ? \
+                 THEN 'reminder stale after reschedule' ELSE last_error \
+             END \
          WHERE booking_id = ? \
            AND kind IN ('reminder_24h', 'reminder_1h') \
            AND status = 'pending'",
     )
-    .bind(fmt(new_start_24h))
-    .bind(fmt(new_start_1h))
+    .bind(&t24)
+    .bind(&t1)
+    .bind(&now_s)
+    .bind(&t24)
+    .bind(&t1)
+    .bind(&t24)
+    .bind(&t1)
+    .bind(&now_s)
+    .bind(&t24)
+    .bind(&t1)
+    .bind(&now_s)
+    .bind(booking_id)
+    .execute(exec)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// CR-01 (04-REVIEW): retire a booking's PENDING reminder rows when the
+/// booking is cancelled — status 'dead' + the static class 'booking
+/// cancelled' (no interpolation; same last_error discipline as
+/// [`recover_orphans`]). Dead, not deleted: visible, never re-selected by
+/// the drain — a cancelled booking can never receive a reminder email.
+/// `done` rows (already sent) and notice kinds are NEVER touched. Called
+/// INSIDE the cancel handler's flip transaction (atomic with the status
+/// flip + the cancellation notice seed). Returns the retired count for
+/// logging only.
+pub async fn cancel_pending_reminders<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+) -> Result<u64> {
+    let result = sqlx::query(
+        "UPDATE email_outbox SET status = 'dead', last_error = 'booking cancelled' \
+         WHERE booking_id = ? \
+           AND kind IN ('reminder_24h', 'reminder_1h') \
+           AND status = 'pending'",
+    )
     .bind(booking_id)
     .execute(exec)
     .await?;

@@ -421,8 +421,11 @@ pub async fn reschedule(
     //    [email.reschedule] false → NO notice row (no send, no Cc). The
     //    PD-36 UPDATE is NOT gated: a committed move must never leave
     //    pending reminders pointing at the old slot (TM-P4-20); done/dead
-    //    rows are never re-armed. TM-P4-13: log booking id + kind + counts
-    //    only — never attendee data.
+    //    rows are never re-armed. CR-02 (04-REVIEW): the re-timing itself
+    //    is guarded — a reminder whose NEW fire time is already past (a
+    //    reschedule to a slot <24 h out) is dead-lettered instead of armed
+    //    to fire instantly with a stale countdown (PD-37 invariant).
+    //    TM-P4-13: log booking id + kind + counts only — never attendee data.
     if email.reschedule.enabled {
         outbox::seed_notice(&mut *tx, booking_id, "reschedule", now)
             .await
@@ -438,13 +441,14 @@ pub async fn reschedule(
         booking_id,
         utc_start - chrono::Duration::hours(24),
         utc_start - chrono::Duration::hours(1),
+        now,
     )
     .await
     .map_err(|e| RescheduleError::Booking(e.into()))?;
     tracing::debug!(
         booking_id,
         retimed,
-        "pending reminders re-timed to the new start (PD-36)"
+        "pending reminders re-timed / stale-retired to the new start (PD-36, CR-02)"
     );
 
     // 7. Fresh token pair for the NEW slot, minted in THIS tx (D-17/PD-27:

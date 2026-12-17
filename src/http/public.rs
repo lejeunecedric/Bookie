@@ -1045,11 +1045,14 @@ pub async fn calendar_ics(
 }
 
 /// GET …/book/{booking_id}/cancel?t=<token> — cancel via tokenized link (BOOK-05).
-/// Verifies scope/expiry/single-use inside BEGIN IMMEDIATE, then the status
-/// flip and the cancellation notice seed commit ATOMICALLY in ONE further
-/// BEGIN IMMEDIATE (04-07, MAIL-02, TM-P4-11): a committed cancel ALWAYS has
-/// its notice row, a failed cancel NEVER does. PD-39 gates the seed on
-/// [email.cancellation].enabled. TM-P3-06: never log the ?t= query string.
+/// ONE BEGIN IMMEDIATE around EVERYTHING (CR-03/CR-01, 04-REVIEW; TM-P4-04
+/// parity with service::reschedule): token verify + consume-in-tx, the status
+/// flip, the pending-reminder retirement (CR-01) and the cancellation notice
+/// seed all commit or roll back TOGETHER (04-07, MAIL-02, TM-P4-11) — a
+/// committed cancel ALWAYS has its notice row and retired reminders; a failed
+/// cancel NEVER consumes the token (the link stays retryable). PD-39 gates
+/// the seed on [email.cancellation].enabled. TM-P3-06: never log the ?t=
+/// query string.
 pub async fn cancel_booking(
     State(state): State<AppState>,
     Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
@@ -1065,18 +1068,41 @@ pub async fn cancel_booking(
         return not_found_response();
     };
     let now = (state.clock)();
-    match tokens::verify_and_consume(state.store.pool(), token, booking_id, "cancel", now).await {
+    // CR-03 (04-REVIEW): acquire + BEGIN IMMEDIATE FIRST, token gate inside
+    // the same write lock (TM-P4-04 parity with service::reschedule): a
+    // failed flip rolls the consumption back — the visitor's link stays
+    // retryable. The rejection/NotFound arms simply drop the tx (rollback;
+    // nothing was consumed on those paths anyway).
+    let mut conn = match state.store.pool().acquire().await {
+        Ok(conn) => conn,
+        Err(e) => {
+            tracing::error!(error = %e, "cancel_booking: pool acquire failed");
+            return server_error_response();
+        }
+    };
+    let mut tx = match conn.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => tx,
+        Err(e) => {
+            tracing::error!(error = %e, "cancel_booking: BEGIN IMMEDIATE failed");
+            return server_error_response();
+        }
+    };
+    match tokens::verify_and_consume_in_tx(&mut tx, token, booking_id, "cancel", now).await {
         Ok(Ok(_consumed)) => {
-            // Token valid: cancel the booking. TM-P4-11 atomicity (04-07):
-            // the status flip and the cancellation notice seed commit in ONE
-            // BEGIN IMMEDIATE. PD-39: [email.cancellation] false → no row,
-            // no send, no Cc. TM-P4-13: log booking id + kind only.
+            // Token valid: cancel the booking. TM-P4-11 atomicity (04-07) +
+            // CR-03: the status flip, the pending-reminder retirement
+            // (CR-01) and the cancellation notice seed commit in THIS ONE
+            // BEGIN IMMEDIATE — the same one that consumed the token.
+            // PD-39: [email.cancellation] false → no row, no send, no Cc.
+            // TM-P4-13: log booking id + kind + counts only.
             let now_str = now.format(DATETIME_FMT).to_string();
             let cancel_seed = state.cfg.email.cancellation.enabled;
             let flip = async {
-                let mut conn = state.store.pool().acquire().await?;
-                let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
                 models::cancel_booking(&mut *tx, booking_id, &now_str).await?;
+                // CR-01 (04-REVIEW): retire the pending reminders — a
+                // cancelled booking never receives a reminder email (.ics
+                // included); dead rows are visible, never re-selected.
+                let retired = outbox::cancel_pending_reminders(&mut *tx, booking_id).await?;
                 if cancel_seed {
                     outbox::seed_notice(&mut *tx, booking_id, "cancellation", now).await?;
                     tracing::debug!(
@@ -1085,6 +1111,11 @@ pub async fn cancel_booking(
                         "cancellation notice seeded in cancel transaction"
                     );
                 }
+                tracing::debug!(
+                    booking_id,
+                    retired,
+                    "pending reminders retired in cancel transaction (CR-01)"
+                );
                 tx.commit().await?;
                 Ok::<(), crate::db::DbError>(())
             }
