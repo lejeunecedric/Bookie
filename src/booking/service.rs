@@ -20,8 +20,10 @@ use sqlx::sqlite::SqlitePool;
 use crate::availability::engine::{SlotSpec, compute_slots};
 use crate::availability::tz::local_to_utc;
 use crate::calendar::Interval;
+use crate::config::EmailSection;
 use crate::db::Result as DbResult;
 use crate::db::models::{self, BookingRow, DATETIME_FMT};
+use crate::db::outbox;
 use crate::video::video_url_for;
 
 use super::error::BookingError;
@@ -51,6 +53,36 @@ pub struct NewBooking<'a> {
 pub struct ClaimedBooking {
     pub row: BookingRow,
     pub confirm_secret: String,
+}
+
+/// PD-39 seed-time policy: which one-shot email kinds a booking may seed.
+/// Derived from the `[email]` config section at the http boundary; a
+/// disabled kind creates NO row at seed time (no zombie pending rows, no
+/// drain-side skipping). Cancellation/reschedule seeding (04-07) is out of
+/// scope for this struct.
+#[derive(Debug, Clone, Copy)]
+pub struct OutboxSeedPolicy {
+    pub confirmation: bool,
+    pub reminders: bool,
+}
+
+impl OutboxSeedPolicy {
+    /// Derive from the resolved `[email]` config section (04-03).
+    pub fn from_email_section(email: &EmailSection) -> Self {
+        Self {
+            confirmation: email.confirmation.enabled,
+            reminders: email.reminder.enabled,
+        }
+    }
+
+    /// All kinds on — the config default; used by tests that don't exercise
+    /// the PD-39 flags (race_proof et al).
+    pub fn all_enabled() -> Self {
+        Self {
+            confirmation: true,
+            reminders: true,
+        }
+    }
 }
 
 /// PD-30 extraction of book()'s inline slot revalidation (03-03 Task 2 spec):
@@ -127,7 +159,8 @@ pub(crate) async fn revalidate_slot(
 }
 
 /// Claim a slot: BEGIN IMMEDIATE → overlap re-check → re-validate via the same
-/// `compute_slots` the page uses → INSERT (utc_* derived via tz.rs) → commit.
+/// `compute_slots` the page uses → INSERT (utc_* derived via tz.rs) → seed the
+/// outbox rows (04-04) → commit.
 /// A UNIQUE violation (ux_bookings_slot) maps to `BookingError::SlotTaken`.
 /// Issues a 128-bit confirmation secret inside the transaction (SEC-01).
 pub async fn book(
@@ -136,6 +169,7 @@ pub async fn book(
     zone: &Tz,
     now: DateTime<Utc>,
     kmeet_host: Option<&str>,
+    seed_policy: OutboxSeedPolicy,
 ) -> Result<ClaimedBooking, BookingError> {
     let et = req.event_type;
     let duration_min = et.duration_min;
@@ -198,6 +232,35 @@ pub async fn book(
         }
         Err(e) => return Err(BookingError::Db(e)),
     };
+
+    // 4. Outbox seeding (04-04; MAIL-01/MAIL-05, D-21, TM-P4-11/12): INSIDE
+    //    the SAME claim transaction, same executor as the booking INSERT —
+    //    booking success implies the rows exist atomically; a seeding error
+    //    fails the whole transaction (no silent partial state). INSERT OR
+    //    IGNORE against ux_outbox_one_shot makes duplicate seeds no-ops.
+    //    PD-39: a disabled kind creates NO row (flags enforced AT SEED TIME,
+    //    never drain-side). PD-37: a reminder is seeded ONLY while its fire
+    //    time is still strictly in the future — the confirmation is exempt
+    //    (due at booking by the locked decision: next_retry_at = now).
+    let mut seeded: Vec<&str> = Vec::new();
+    if seed_policy.confirmation {
+        outbox::seed_one_shot(&mut *tx, row.id, "confirmation", now).await?;
+        seeded.push("confirmation");
+    }
+    if seed_policy.reminders {
+        let fire_24h = utc_start - chrono::Duration::hours(24);
+        let fire_1h = utc_start - chrono::Duration::hours(1);
+        if fire_24h > now {
+            outbox::seed_one_shot(&mut *tx, row.id, "reminder_24h", fire_24h).await?;
+            seeded.push("reminder_24h");
+        }
+        if fire_1h > now {
+            outbox::seed_one_shot(&mut *tx, row.id, "reminder_1h", fire_1h).await?;
+            seeded.push("reminder_1h");
+        }
+    }
+    // TM-P4-13: log booking id + seeded kinds ONLY — never attendee data.
+    tracing::debug!(booking_id = row.id, kinds = ?seeded, "outbox rows seeded in claim transaction");
 
     tx.commit().await.map_err(crate::db::DbError::from)?;
     Ok(ClaimedBooking {
@@ -454,6 +517,7 @@ mod tests {
             &zone(),
             now(),
             None,
+            OutboxSeedPolicy::all_enabled(),
         )
         .await
         .expect("book");

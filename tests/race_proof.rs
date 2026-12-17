@@ -12,7 +12,7 @@ mod common;
 use std::sync::Arc;
 
 use bookie::booking::error::BookingError;
-use bookie::booking::service::{self, NewBooking};
+use bookie::booking::service::{self, NewBooking, OutboxSeedPolicy};
 use bookie::db::{Store, models};
 use chrono::NaiveDateTime;
 use chrono_tz::Tz;
@@ -68,7 +68,15 @@ async fn twenty_way_race_single_slot_yields_exactly_one_winner() {
                     notes: String::new(),
                 };
                 barrier.wait().await;
-                service::book(&pool, req, &zone, now, None).await
+                service::book(
+                    &pool,
+                    req,
+                    &zone,
+                    now,
+                    None,
+                    OutboxSeedPolicy::all_enabled(),
+                )
+                .await
             });
             handles.push(handle);
         }
@@ -205,7 +213,15 @@ async fn twenty_way_race_distinct_slots_all_succeed() {
                 notes: String::new(),
             };
             barrier.wait().await;
-            service::book(&pool, req, &zone, now, None).await
+            service::book(
+                &pool,
+                req,
+                &zone,
+                now,
+                None,
+                OutboxSeedPolicy::all_enabled(),
+            )
+            .await
         });
         handles.push(handle);
     }

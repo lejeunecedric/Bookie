@@ -21,7 +21,7 @@ use crate::availability::engine::{
 };
 use crate::availability::tz::{day_boundaries_in_zone, local_to_utc, visitor_zone_or_default};
 use crate::booking::error::BookingError;
-use crate::booking::service::{self, NewBooking, RescheduleError};
+use crate::booking::service::{self, NewBooking, OutboxSeedPolicy, RescheduleError};
 use crate::booking::tokens::{self, TokenRejection, TokenRejectionOrNotFound};
 use crate::calendar::{CalendarHealth, Interval};
 use crate::config::valid_slug;
@@ -809,12 +809,16 @@ pub async fn book(
         notes: form.notes.clone(),
     };
     let _redirect = format!("/h/{}/{}/book/{}", state.cfg.host.slug, event_slug, "{id}");
+    // 04-04 / PD-39: the seed policy is derived from the [email] config
+    // section HERE, at the http boundary — disabled kinds create no rows.
+    let seed_policy = OutboxSeedPolicy::from_email_section(&state.cfg.email);
     match service::book(
         state.store.pool(),
         req,
         &state.cfg.host.timezone,
         now,
         state.cfg.video.kmeet_host.as_deref(),
+        seed_policy,
     )
     .await
     {
