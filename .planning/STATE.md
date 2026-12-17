@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: ready_to_plan
-stopped_at: Phase 4 complete (7/7, 283/0/0 gate) — next: Phase 5 (Calendar Write-Back Saga)
-last_updated: 2026-12-17T19:24:40.496Z
-last_activity: 2026-12-17 -- Phase 4 execution started
+status: executing
+stopped_at: Phase 4 complete — 7/7 plans, verifier PASSED (live fake-SMTP proofs, cron matrix, restart no-double-send), code-review gaps CR-01/02/03 closed TDD (7e63b8d), gate 283 passed / 0 failed / 0 ignored
+last_updated: "2026-12-17T20:11:32.519Z"
+last_activity: 2026-12-17 -- Phase 5 execution started
 progress:
   total_phases: 8
-  completed_phases: 4
-  total_plans: 22
+  completed_phases: 5
+  total_plans: 30
   completed_plans: 22
-  percent: 50
+  percent: 63
 ---
 
 # Project State
@@ -21,14 +21,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** A visitor can book a real slot that respects the host's actual calendar (via CalDAV) and availability rules, and the event appears on the host's calendar — deployed by copying one binary to any machine.
-**Current focus:** Phase 5 — Calendar Write-Back Saga (Phase 4 email/outbox closed 2026-12-17; 999.1 kmeet closed earlier)
+**Current focus:** Phase 5
 
 ## Current Position
 
-Phase: 5
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-17
+Phase: 5 — EXECUTING
+Plan: 1 of ?
+Status: Executing Phase 5
+Last activity: 2026-12-17 -- Phase 5 execution started
 
 Progress: [█████░░░░░] 50%
 
