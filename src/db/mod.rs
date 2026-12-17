@@ -9,6 +9,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePo
 use thiserror::Error;
 
 pub mod models;
+pub mod outbox;
 
 #[derive(Debug, Error)]
 pub enum DbError {

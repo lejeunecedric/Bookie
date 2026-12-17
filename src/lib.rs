@@ -19,6 +19,7 @@ pub mod video;
 use config::RuntimeConfig;
 use db::Store;
 use db::models;
+use db::outbox;
 
 #[derive(Debug, Error)]
 pub enum BootError {
@@ -35,6 +36,20 @@ pub enum BootError {
 /// (returned as Err); seed steps warn and continue.
 pub async fn boot_open(cfg: RuntimeConfig) -> Result<(Store, RuntimeConfig), BootError> {
     let store = Store::connect(&cfg.server.db_path).await?;
+
+    // 04-01 / TM-P4-02 (D-22): a crash mid-send leaves rows stuck in
+    // 'sending'. Recover them to 'dead' BEFORE anything can drain, so a
+    // restart can never double-send — the loss is visible (dead +
+    // last_error + this log line), never silent. Warn-and-continue like
+    // the seeders: a failed recovery must not brick boot.
+    match outbox::recover_orphans(store.pool()).await {
+        Ok(0) => {}
+        Ok(n) => tracing::warn!(
+            recovered = n,
+            "outbox orphan recovery: rows stuck in 'sending' marked dead (previous run died mid-send)"
+        ),
+        Err(e) => tracing::warn!(error = %e, "outbox orphan recovery failed — continuing"),
+    }
 
     if let Err(e) = models::seed_event_types(store.pool(), &cfg.event_types).await {
         tracing::warn!(error = %e, "seeding event_types failed — continuing with existing rows");
