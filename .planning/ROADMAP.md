@@ -96,7 +96,7 @@ UI hint: yes
 - [x] 04-03-PLAN.md — Email Config Sections + SMTP Transport (lettre + Test Seam) (wave 2)
 - [x] 04-04-PLAN.md — Booking Outbox Seeding: Confirmation + Reminders in the Claim Transaction (wave 3)
 - [x] 04-05-PLAN.md — Email Rendering: askama Templates, Text Alternative, .ics Reuse, Override Dir (wave 3)
-- [ ] 04-06-PLAN.md — Drain Loop + Startup Tick + POST /api/cron/run (CRON_SECRET) (wave 4)
+- [x] 04-06-PLAN.md — Drain Loop + Startup Tick + POST /api/cron/run (CRON_SECRET) (wave 4)
 - [ ] 04-07-PLAN.md — Cancellation + Reschedule Notices, Host Copies, Phase E2E Close-Out (wave 5)
 
 ### Phase 5: Calendar Write-Back Saga
@@ -146,7 +146,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | 1. Walking Skeleton — End-to-End Booking | 4/4 | Complete    | 2026-11-22 |
 | 2. Real Availability — CalDAV Busy Read + Rules Engine | 6/6 | Complete    | 2026-12-16 |
 | 3. Race-Proof Booking + Tokenized Self-Service | 3/3 | Complete   | 2026-12-17 |
-| 4. Email & Durable Outbox | 5/7 | In Progress|  |
+| 4. Email & Durable Outbox | 6/7 | In Progress|  |
 | 5. Calendar Write-Back Saga | 0/? | Not started | - |
 | 6. Host Dashboard & Admin Auth | 0/? | Not started | - |
 | 7. Packaging & Deploy Proof | 0/? | Not started | - |
