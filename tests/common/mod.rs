@@ -18,6 +18,7 @@ use bookie::config::{
     WeeklyHoursRaw, resolve,
 };
 use bookie::db::{Store, models};
+use bookie::email::drain::DrainGate;
 use bookie::http::middleware::RateState;
 use bookie::http::{AppState, build_router};
 
@@ -185,6 +186,31 @@ pub fn router_with_calendar(
         calendar,
         clock: fixed_now,
         rate: Arc::new(RateState::default()),
+        // 04-06 seam: booking requests never send SMTP (seeding only,
+        // PD-39), so the default builders inject a recording fake; the
+        // drain/cron tests use router_with_mail to observe sends.
+        mail: Arc::new(FakeTransport::default()),
+        drain_gate: Arc::new(DrainGate::new()),
+    };
+    build_router(state)
+}
+
+/// 04-06 seam: the same production router with an OBSERVABLE mail fake —
+/// drain/cron tests inject their own Arc<FakeTransport> and assert on
+/// recorded sends (ROADMAP criterion 4: visitor requests never send).
+pub fn router_with_mail(
+    store: Arc<Store>,
+    cfg: Arc<RuntimeConfig>,
+    mail: Arc<FakeTransport>,
+) -> Router {
+    let state = AppState {
+        store,
+        cfg,
+        calendar: Arc::new(NoopProvider),
+        clock: fixed_now,
+        rate: Arc::new(RateState::default()),
+        mail,
+        drain_gate: Arc::new(DrainGate::new()),
     };
     build_router(state)
 }
@@ -334,4 +360,50 @@ impl SmtpTransport for FakeTransport {
 /// Arc-shared fake for AppState-style injection.
 pub fn fake_transport() -> Arc<FakeTransport> {
     Arc::new(FakeTransport::new())
+}
+
+// ── 04-06: single-flight proofs ────────────────────────────────────────────
+// A transport whose send() blocks until the test releases it, signalling
+// entry first. Lets one test hold a DrainGate pass open while a second
+// caller contends for it (PD-32: concurrent callers get already_running,
+// passes never stack).
+
+/// Watch `entered_rx` for the send to start, then `release_tx.send(())`
+/// to let it finish. Dropping the sender unblocks the send too.
+pub struct GatedHandle {
+    pub entered_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
+    pub release_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+pub struct GatedTransport {
+    entered: tokio::sync::mpsc::UnboundedSender<()>,
+    release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+pub fn gated_transport() -> (Arc<GatedTransport>, GatedHandle) {
+    let (entered_tx, entered_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    (
+        Arc::new(GatedTransport {
+            entered: entered_tx,
+            release: std::sync::Mutex::new(Some(release_rx)),
+        }),
+        GatedHandle {
+            entered_rx,
+            release_tx: Some(release_tx),
+        },
+    )
+}
+
+#[async_trait::async_trait]
+impl SmtpTransport for GatedTransport {
+    async fn send(&self, _msg: OutboundEmail) -> Result<(), TransportError> {
+        let _ = self.entered.send(());
+        // Take the receiver so the guard is never held across the await.
+        let rx = { self.release.lock().unwrap().take() };
+        if let Some(rx) = rx {
+            let _ = rx.await; // dropped sender → proceed rather than hang
+        }
+        Ok(())
+    }
 }

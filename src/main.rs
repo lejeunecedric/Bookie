@@ -110,13 +110,27 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     let store = std::sync::Arc::new(store);
     let cfg = std::sync::Arc::new(rt_cfg);
     let calendar = bookie::boot_provider(store.clone(), cfg.clone());
+    // PD-34 mail seam (04-06): the production transport. Construction
+    // never touches the network (04-03); send failures land in the
+    // per-row retry/dead path, so a misconfigured SMTP host degrades
+    // email delivery, never the server.
+    let mail: std::sync::Arc<dyn bookie::email::transport::SmtpTransport> = std::sync::Arc::new(
+        bookie::email::transport::LettreTransport::new(&cfg.smtp)
+            .context("building SMTP transport")?,
+    );
     let state = bookie::http::AppState {
         store,
         cfg,
         calendar,
         clock: || chrono::Utc::now(),
         rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
+        mail: mail.clone(),
+        drain_gate: std::sync::Arc::new(bookie::email::drain::DrainGate::new()),
     };
+    // PD-32: the drain tick below and POST /api/cron/run share ONE gate —
+    // the tick runs off a clone of the state before it moves into the
+    // router.
+    let tick_state = state.clone();
     let app = bookie::http::build_router(state);
 
     // ConnectInfo<IpAddr> feeds the SEC-03 limiter's socket-IP key —
@@ -126,6 +140,55 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         .context("binding listener")?;
     let addr = listener.local_addr().context("listener address")?;
     tracing::info!(addr = %addr, version = env!("CARGO_PKG_VERSION"), "bookie serving");
+    // PD-32 / D-25: ONE detached drain tick — 60 s interval, each tick a
+    // bounded single-flight pass through the SAME gate the cron endpoint
+    // uses. Detached by design: a send killed mid-shutdown leaves the row
+    // `sending`, and the next boot's recover_orphans marks it dead (D-22 —
+    // visible loss, never a double-send). The tick never panics the
+    // server: every outcome is logged and the loop keeps going.
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            // The first tick fires immediately: a startup drain of rows
+            // that came due while the process was down.
+            ticker.tick().await;
+            let now = (tick_state.clock)();
+            match tick_state
+                .drain_gate
+                .try_drain(
+                    tick_state.store.pool(),
+                    &*tick_state.mail,
+                    &tick_state.cfg,
+                    now,
+                    bookie::email::drain::DRAIN_LIMIT,
+                )
+                .await
+            {
+                Ok(None) => {
+                    // A pass is already running (most likely the cron
+                    // endpoint) — try again next tick.
+                    tracing::debug!("drain tick: a pass is already running");
+                }
+                Ok(Some(report)) => {
+                    if report.failed + report.dead > 0 {
+                        tracing::warn!(
+                            processed = report.processed,
+                            sent = report.sent,
+                            failed = report.failed,
+                            dead = report.dead,
+                            "drain tick: failures recorded"
+                        );
+                    } else if report.processed > 0 {
+                        tracing::info!(sent = report.sent, "drain tick: outbox emails sent");
+                    }
+                }
+                Err(e) => {
+                    // Warn, never panic (D-25): the next tick retries.
+                    tracing::warn!(error = %e, "drain tick failed");
+                }
+            }
+        }
+    });
     // Graceful shutdown: SIGTERM (systemd stop) or Ctrl-C drains in-flight
     // requests, then the process exits 0 ("copy one file, run anywhere").
     axum::serve(

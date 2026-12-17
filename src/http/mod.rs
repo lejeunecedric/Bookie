@@ -14,6 +14,8 @@ use crate::booking::error::BookingError;
 use crate::calendar::CalendarProvider;
 use crate::config::RuntimeConfig;
 use crate::db::Store;
+use crate::email::drain::DrainGate;
+use crate::email::transport::SmtpTransport;
 
 pub mod assets;
 pub mod middleware;
@@ -23,6 +25,10 @@ pub mod templates;
 /// Shared state. `clock` is injected so tests drive a fixed instant
 /// (MoriNet injected-clock precedent). `rate` is the SEC-03 limiter map —
 /// one shared fixed-window counter for every clone of the public Router.
+/// `mail` is the PD-34 transport seam (04-06): the drain and every e2e
+/// test inject through this one Arc — tests inject FakeTransport, never
+/// live SMTP. `drain_gate` is the PD-32 single-flight home shared by the
+/// 60 s tick (main.rs) and POST /api/cron/run.
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<Store>,
@@ -30,6 +36,8 @@ pub struct AppState {
     pub calendar: Arc<dyn CalendarProvider>,
     pub clock: fn() -> DateTime<Utc>,
     pub rate: Arc<middleware::RateState>,
+    pub mail: Arc<dyn SmtpTransport>,
+    pub drain_gate: Arc<DrainGate>,
 }
 
 /// Assemble the public router (slot page, book POST, confirmation, .ics,

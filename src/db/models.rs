@@ -129,6 +129,25 @@ pub async fn event_type_by_slug<'e, E: Executor<'e, Database = Sqlite>>(
     .map_err(DbError::from)
 }
 
+/// 04-06 drain seam: event type by primary key, NO active filter — a
+/// booking made while an event type was active must still render its
+/// emails after the type is deactivated (the 04-05 handoff note).
+pub async fn event_type_by_id<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    event_type_id: i64,
+) -> Result<Option<EventTypeRow>> {
+    sqlx::query_as::<_, EventTypeRow>(
+        "SELECT id, slug, title, description, duration_min, slot_increment_min, \
+         buffer_before_min, buffer_after_min, min_notice_min, booking_window_days, \
+         video_mode, jitsi_host, video_url_template, active \
+         FROM event_types WHERE id = ?",
+    )
+    .bind(event_type_id)
+    .fetch_optional(exec)
+    .await
+    .map_err(DbError::from)
+}
+
 pub async fn booking_by_id<'e, E: Executor<'e, Database = Sqlite>>(
     exec: E,
     booking_id: i64,
@@ -142,6 +161,25 @@ pub async fn booking_by_id<'e, E: Executor<'e, Database = Sqlite>>(
     )
     .bind(booking_id)
     .bind(event_type_id)
+    .fetch_optional(exec)
+    .await
+    .map_err(DbError::from)
+}
+
+/// 04-06 drain seam: booking lookup by primary key ONLY. `booking_by_id`
+/// scopes by event type (the SEC-01 visitor flows); the outbox drain holds
+/// only the row's booking_id, so it needs the unscoped variant.
+pub async fn booking_row_by_id<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+) -> Result<Option<BookingRow>> {
+    sqlx::query_as::<_, BookingRow>(
+        "SELECT id, event_type_id, local_start, local_end, zone_id, utc_start, utc_end, \
+         attendee_name, attendee_email, attendees_json, notes, video_url, status, \
+         created_at, cancelled_at \
+         FROM bookings WHERE id = ?",
+    )
+    .bind(booking_id)
     .fetch_optional(exec)
     .await
     .map_err(DbError::from)

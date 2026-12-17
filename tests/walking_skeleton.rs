@@ -304,6 +304,10 @@ async fn visitor_day_boundaries() {
         calendar: Arc::new(NoopProvider),
         clock: late_clock,
         rate: Arc::new(bookie::http::middleware::RateState::default()),
+        // 04-06 seam stubs: the skeleton never drains or sends — the
+        // recording fake and a fresh gate just satisfy the AppState shape.
+        mail: Arc::new(FakeTransport::default()),
+        drain_gate: Arc::new(bookie::email::drain::DrainGate::new()),
     });
 
     // Visitor in New York: today there is Sun 6 Dec — it must be day 0.

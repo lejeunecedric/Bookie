@@ -8,5 +8,6 @@
 //! `LettreTransport` owns the credentialed lettre builder; everything
 //! above it sees only `OutboundEmail` and a sanitized `TransportError`.
 
+pub mod drain;
 pub mod render;
 pub mod transport;
