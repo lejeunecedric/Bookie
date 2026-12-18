@@ -159,37 +159,72 @@ fn fold_ics_line(line: &str) -> String {
     out
 }
 
-/// Build the `text/calendar` payload for one booking.
-pub fn build_ics(booking: &BookingRow, event_title: &str, host_name: &str) -> String {
-    let local_start = NaiveDateTime::parse_from_str(&booking.local_start, DATETIME_FMT);
-    let local_end = NaiveDateTime::parse_from_str(&booking.local_end, DATETIME_FMT);
+/// RFC 5545 §3.3.11 TEXT escaping (SEC-03 / TM-P5-03v): backslash FIRST so
+/// pre-existing escapes are never double-escaped, then `;`, `,`, and CR/LF
+/// folded to the literal `\n` sequence — no raw CRLF ever reaches a value.
+pub fn escape_rfc5545(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace(';', "\\;")
+        .replace(',', "\\,")
+        .replace("\r\n", "\\n")
+        .replace(['\n', '\r'], "\\n")
+}
 
-    let mut event = Event::new();
-    event.timestamp(Utc::now());
-    let uid = format!("bookie-booking-{}@bookie", booking.id);
-    event.uid(&uid);
-    event.summary(event_title);
-    // DESCRIPTION carries the host line + notes + video link (plan Task 2).
-    let mut desc = format!("Booked with Bookie · host: {host_name}");
+/// PD-50 shared VEVENT field map: the time/summary/description/video
+/// assembly both the email-attachment builder (`build_ics`) and the
+/// calendar write-back builder (`build_writeback_vevent`) emit — extracted
+/// so the two cannot drift. Values are raw; each builder owns escaping of
+/// its hand-spliced lines (see `escape_rfc5545`).
+struct WritebackFields {
+    summary: String,
+    description: String,
+    video_url: Option<String>,
+    local_start: Option<NaiveDateTime>,
+    local_end: Option<NaiveDateTime>,
+    zone: Option<Tz>,
+    year: i32,
+}
+
+fn writeback_fields(booking: &BookingRow, event_title: &str, host_name: &str) -> WritebackFields {
+    let local_start = NaiveDateTime::parse_from_str(&booking.local_start, DATETIME_FMT).ok();
+    let local_end = NaiveDateTime::parse_from_str(&booking.local_end, DATETIME_FMT).ok();
+    // DESCRIPTION carries the host line + notes + video link.
+    let mut description = format!("Booked with Bookie · host: {host_name}");
     let notes = booking.notes.trim();
     if !notes.is_empty() {
-        desc.push_str(&format!("\nNotes: {notes}"));
+        description.push_str(&format!("\nNotes: {notes}"));
     }
     if let Some(url) = &booking.video_url {
-        desc.push_str(&format!("\nVideo: {url}"));
+        description.push_str(&format!("\nVideo: {url}"));
     }
-    event.description(&desc);
-    if let Some(url) = &booking.video_url {
+    WritebackFields {
+        summary: event_title.to_string(),
+        description,
+        video_url: booking.video_url.clone(),
+        local_start,
+        local_end,
+        zone: booking.zone_id.parse::<Tz>().ok(),
+        year: local_start.map(|s| s.year()).unwrap_or(2026),
+    }
+}
+
+/// Apply the shared field map to an icalendar `Event` (PD-50). Property
+/// insertion order mirrors the pre-extraction `build_ics` exactly:
+/// summary, description, video URL, then times — TZID-qualified host-zone
+/// wall time (never Z; floating local time when the stored zone does not
+/// parse — should be impossible, config validates at the boundary).
+fn apply_writeback_fields(event: &mut Event, fields: &WritebackFields) {
+    event.summary(fields.summary.as_str());
+    event.description(&fields.description);
+    if let Some(url) = &fields.video_url {
         event.url(url.as_str());
     }
-
-    let zone = booking.zone_id.parse::<Tz>().ok();
-    let year = local_start.map(|s| s.year()).unwrap_or(2026);
-    if let Some(z) = zone {
-        if let (Ok(start), Ok(end)) = (local_start, local_end) {
-            // TZID-qualified wall time (never Z). If the stored zone is not a
-            // known IANA zone (should be impossible — config validates at the
-            // boundary), fall back to floating local time, still never Z.
+    match (fields.zone, fields.local_start, fields.local_end) {
+        (Some(z), Some(start), Some(end)) => {
+            // TZID-qualified wall time (never Z). If the TZID conversion
+            // fails (should be impossible — config validates zones at the
+            // boundary), no times are set, matching pre-extraction behavior.
             if let (Some(s), Some(e)) = (
                 CalendarDateTime::from_ymd_hm_tzid(
                     start.year(),
@@ -212,12 +247,37 @@ pub fn build_ics(booking: &BookingRow, event_title: &str, host_name: &str) -> St
                 event.ends(e);
             }
         }
-    } else {
-        if let (Ok(start), Ok(end)) = (local_start, local_end) {
+        (None, Some(start), Some(end)) => {
+            // Unknown zone: floating local time, still never Z.
             event.starts(start);
             event.ends(end);
         }
+        _ => {}
     }
+}
+
+/// Splice the hand-rolled VTIMEZONE block right after BEGIN:VCALENDAR
+/// (icalendar 0.17 cannot emit one; TZID references must resolve —
+/// PITFALLS 1). Shared by both builders — no duplicated splice logic.
+fn splice_vtimezone(out: &mut String, zone: Option<Tz>, year: i32) {
+    if let Some(z) = zone
+        && out.starts_with("BEGIN:VCALENDAR")
+        && let Some(pos) = out.find("\r\n")
+    {
+        out.insert_str(pos + 2, &vtimezone_block(z, year));
+    }
+}
+
+/// Build the `text/calendar` payload for one booking.
+pub fn build_ics(booking: &BookingRow, event_title: &str, host_name: &str) -> String {
+    let fields = writeback_fields(booking, event_title, host_name);
+
+    let mut event = Event::new();
+    event.timestamp(Utc::now());
+    let uid = format!("bookie-booking-{}@bookie", booking.id);
+    event.uid(&uid);
+    // PD-50: shared field map — attachment and write-back cannot drift.
+    apply_writeback_fields(&mut event, &fields);
 
     let mut calendar = Calendar::new();
     calendar.push(event);
@@ -225,12 +285,7 @@ pub fn build_ics(booking: &BookingRow, event_title: &str, host_name: &str) -> St
 
     // Splice the VTIMEZONE block right after BEGIN:VCALENDAR (icalendar 0.17
     // cannot emit one; TZID references must resolve — PITFALLS 1).
-    if let Some(z) = zone
-        && out.starts_with("BEGIN:VCALENDAR")
-        && let Some(pos) = out.find("\r\n")
-    {
-        out.insert_str(pos + 2, &vtimezone_block(z, year));
-    }
+    splice_vtimezone(&mut out, fields.zone, fields.year);
 
     // ATTENDEE lines: primary attendee (with CN) + attendees_json emails.
     let mut emails: Vec<String> = vec![booking.attendee_email.clone()];
@@ -248,6 +303,102 @@ pub fn build_ics(booking: &BookingRow, event_title: &str, host_name: &str) -> St
         .collect();
     if let Some(pos) = out.rfind("END:VEVENT") {
         out.insert_str(pos, &attendees);
+    }
+    out
+}
+
+/// The write-back VEVENT (D-30 / CAL-04): the payload the 05-05 saga PUTs
+/// to the host's calendar. Same shared field map as the email attachment
+/// (PD-50 — `writeback_fields`), but with the machine-generated
+/// reconciliation UID `bookie-{booking.id}@bookie` (integer id from the
+/// DB, never user-controlled), an ORGANIZER line from the caller-passed
+/// organizer (`cfg.smtp.from` in production), and escaped ATTENDEE lines
+/// for the visitor + every attendees_json extra.
+///
+/// TM-P5-03v: every free-text value reaching a hand-spliced line goes
+/// through `escape_rfc5545` (backslash first); the crate-serialized
+/// SUMMARY/DESCRIPTION/times are escaped by icalendar itself (PD-50 probe,
+/// recorded in the 05-04 SUMMARY). attendees_json is parsed defensively
+/// (PD-42): malformed JSON or non-string entries are skipped with a
+/// counted warn — counts only, never values, never panic.
+pub fn build_writeback_vevent(
+    booking: &BookingRow,
+    event_title: &str,
+    host_name: &str,
+    organizer: &str,
+) -> String {
+    let fields = writeback_fields(booking, event_title, host_name);
+
+    let mut event = Event::new();
+    event.timestamp(Utc::now());
+    // D-30: the reconciliation key — machine-generated from the integer id.
+    let uid = format!("bookie-{}@bookie", booking.id);
+    event.uid(&uid);
+    apply_writeback_fields(&mut event, &fields);
+
+    let mut calendar = Calendar::new();
+    calendar.push(event);
+    let mut out = calendar.done().to_string();
+
+    // Splice the VTIMEZONE block right after BEGIN:VCALENDAR — the same
+    // helper build_ics uses (no duplicated time-formatting logic).
+    splice_vtimezone(&mut out, fields.zone, fields.year);
+
+    // Hand-spliced tail (the crate exposes neither property): ORGANIZER +
+    // ATTENDEE lines before END:VEVENT, every value escaped (TM-P5-03v),
+    // folded per RFC 5545 (fold_ics_line convention).
+    let mut tail = String::new();
+    if organizer.is_empty() {
+        // D-30 defensive branch: smtp.from is required config, so this is
+        // unreachable in practice — degrade to no ORGANIZER line + warn.
+        tracing::warn!("write-back organizer empty — ORGANIZER line omitted");
+    } else {
+        tail.push_str(&fold_ics_line(&format!(
+            "ORGANIZER:mailto:{}",
+            escape_rfc5545(organizer)
+        )));
+        tail.push_str("\r\n");
+    }
+
+    // Visitor ATTENDEE first — CN from the booking row's name column.
+    tail.push_str(&fold_ics_line(&format!(
+        "ATTENDEE;CN=\"{}\";RSVP=TRUE:mailto:{}",
+        escape_rfc5545(&booking.attendee_name),
+        escape_rfc5545(&booking.attendee_email)
+    )));
+    tail.push_str("\r\n");
+
+    // Extras from attendees_json — the stored shape is a JSON array of
+    // email strings (book() validates via parse_attendees). PD-42
+    // defensive parse: malformed JSON or non-string entries are skipped,
+    // warned with counts only — never values, never panic.
+    let mut extras: Vec<String> = Vec::new();
+    let mut skipped = 0usize;
+    match serde_json::from_str::<serde_json::Value>(&booking.attendees_json) {
+        Ok(serde_json::Value::Array(items)) => {
+            for item in items {
+                match item.as_str() {
+                    Some(email) => extras.push(email.to_string()),
+                    None => skipped += 1,
+                }
+            }
+        }
+        // Malformed JSON or a non-array value: skip the whole field.
+        Ok(_) | Err(_) => skipped = 1,
+    }
+    if skipped > 0 {
+        tracing::warn!(skipped, "write-back attendees_json entries skipped");
+    }
+    for email in &extras {
+        tail.push_str(&fold_ics_line(&format!(
+            "ATTENDEE;RSVP=TRUE:mailto:{}",
+            escape_rfc5545(email)
+        )));
+        tail.push_str("\r\n");
+    }
+
+    if let Some(pos) = out.rfind("END:VEVENT") {
+        out.insert_str(pos, &tail);
     }
     out
 }
