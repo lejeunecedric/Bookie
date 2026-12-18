@@ -131,8 +131,8 @@ UI hint: yes
   3. Host browses bookings with statuses and calendar-sync warnings, and can cancel a booking from the dashboard.
   4. The availability troubleshooter explains "why is this slot/day unavailable" using the engine's reason codes.
 **Plans**:
-- [ ] 06-01-PLAN.md — Admin authentication, sessions, CSRF and logout (wave 1)
-- [ ] 06-02-PLAN.md — Authenticated dashboard CRUD (wave 2)
+- [x] 06-01-PLAN.md — Admin authentication, sessions, CSRF and logout (wave 1)
+- [x] 06-02-PLAN.md — Authenticated dashboard CRUD (wave 2)
 - [ ] 06-03-PLAN.md — Booking list, sync warnings and cancellation (wave 2)
 - [ ] 06-04-PLAN.md — Availability troubleshooter (wave 2)
 
@@ -160,7 +160,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | 3. Race-Proof Booking + Tokenized Self-Service | 3/3 | Complete   | 2026-12-17 |
 | 4. Email & Durable Outbox | 7/7 | Complete    | 2026-12-17 |
 | 5. Calendar Write-Back Saga | 8/8 | Complete    | 2026-12-18 |
-| 6. Host Dashboard & Admin Auth | 0/? | Not started | - |
+| 6. Host Dashboard & Admin Auth | 2/4 | In Progress|  |
 | 7. Packaging & Deploy Proof | 0/? | Not started | - |
 
 ## Backlog
