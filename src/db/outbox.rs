@@ -179,6 +179,65 @@ pub async fn cancel_pending_reminders<'e, E: Executor<'e, Database = Sqlite>>(
     Ok(result.rows_affected())
 }
 
+/// D-28/D-29 seed gate: write-back is enabled iff exactly one calendars
+/// row carries write_back = 1 ([`models::write_back_count`] == 1). The
+/// single seed-time vocabulary for book/reschedule/cancel (PD-39 applied
+/// to the D-28 config): disabled write-back seeds NOTHING — no row, no
+/// per-kind flag involved (calendar kinds are governed by this one
+/// config; drain-side flags stay email-only). Executor-generic so the
+/// gate can read through the surrounding transaction.
+pub async fn write_back_enabled<'e, E: Executor<'e, Database = Sqlite>>(exec: E) -> Result<bool> {
+    Ok(super::models::write_back_count(exec).await? == 1)
+}
+
+/// CR-01 calendar idiom (D-29): retire a booking's PENDING calendar rows
+/// when the booking is cancelled — status 'dead' + the static class
+/// 'booking cancelled' (no interpolation; same last_error discipline as
+/// [`cancel_pending_reminders`]). Dead, not deleted: visible, never
+/// re-selected by the drain — a cancelled booking can never write its
+/// event. `done`/`dead` rows and EMAIL kinds are NEVER touched. Called
+/// INSIDE the cancel handler's flip transaction (atomic with the status
+/// flip + the calendar_delete seed). Returns the retired count for
+/// logging only.
+pub async fn cancel_pending_calendar_rows<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+) -> Result<u64> {
+    let result = sqlx::query(
+        "UPDATE email_outbox SET status = 'dead', last_error = 'booking cancelled' \
+         WHERE booking_id = ? \
+           AND kind IN ('calendar_create', 'calendar_update') \
+           AND status = 'pending'",
+    )
+    .bind(booking_id)
+    .execute(exec)
+    .await?;
+    Ok(result.rows_affected())
+}
+
+/// PD-36 UPDATE-not-reseed for the calendar saga (D-29): re-target a
+/// booking's PENDING calendar_create row IN PLACE to calendar_update when
+/// a reschedule move commits — preserves attempts history and cannot
+/// collide with a reseed; atomic with the move, so a committed move can
+/// never leave a row pointing at the old slot. `done`/`dead` rows and
+/// EMAIL kinds are NEVER touched. Returns the rows touched (0 ⇒ the
+/// caller takes the pointer/update or the re-create leg). Logging only.
+pub async fn retarget_pending_calendar_create<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+) -> Result<u64> {
+    let result = sqlx::query(
+        "UPDATE email_outbox SET kind = 'calendar_update' \
+         WHERE booking_id = ? \
+           AND kind = 'calendar_create' \
+           AND status = 'pending'",
+    )
+    .bind(booking_id)
+    .execute(exec)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// D-22 claim-before-send: atomically flip a pending row to 'sending' and
 /// bump attempts. The returned rows_affected IS the verdict — 1 means this
 /// caller owns the row and may send; 0 means someone else claimed it (or it
