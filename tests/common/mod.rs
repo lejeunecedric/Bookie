@@ -187,6 +187,7 @@ pub fn router_with_calendar(
         calendar,
         clock: fixed_now,
         rate: Arc::new(RateState::default()),
+        login_rate: Arc::new(RateState::default()),
         // 04-06 seam: booking requests never send SMTP (seeding only,
         // PD-39), so the default builders inject a recording fake; the
         // drain/cron tests use router_with_mail to observe sends.
@@ -211,6 +212,7 @@ pub fn router_with_mail(
         calendar: Arc::new(NoopProvider),
         clock: fixed_now,
         rate: Arc::new(RateState::default()),
+        login_rate: Arc::new(RateState::default()),
         mail,
         calendar_writer: Arc::new(NoopWriter),
         drain_gate: Arc::new(DrainGate::new()),

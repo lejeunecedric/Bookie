@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Host login · Bookie{% endblock %}
+{% block content %}
+<section class="card" aria-labelledby="login-title">
+  <h1 id="login-title">Host login</h1>
+  {% if error %}<p role="alert">Invalid password. Try again.</p>{% endif %}
+  <form method="post" action="/admin/login">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button class="btn" type="submit">Sign in</button>
+  </form>
+</section>
+{% endblock %}

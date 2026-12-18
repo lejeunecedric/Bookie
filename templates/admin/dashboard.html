@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Host dashboard · Bookie{% endblock %}
+{% block content %}
+<section>
+  <h1>Host dashboard</h1>
+  <form method="post" action="/admin/logout">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <button class="btn" type="submit">Log out</button>
+  </form>
+</section>
+{% endblock %}

@@ -11,11 +11,15 @@ use argon2::{Argon2, PasswordHasher};
 use chrono::Duration;
 use common::*;
 
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode};
 use bookie::config::{RuntimeConfig, resolve};
 use bookie::db::models::sha256_hex;
 use bookie::db::{SessionStore, Store};
+use bookie::http::AppState;
 use bookie::http::admin::auth::verify_admin_password;
 use bookie::secrets::SecretString;
+use tower::ServiceExt;
 
 pub const ADMIN_PASSWORD: &str = "correct horse battery staple";
 
@@ -154,5 +158,306 @@ async fn destroy_invalidates_server_side() {
             .await
             .expect("destroy again"),
         "destroying a missing session reports false"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Task 2 — real router login/logout, hardened cookies, and CSRF
+// ---------------------------------------------------------------------------
+
+struct AdminResponse {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: String,
+}
+
+async fn admin_request(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    form: Option<&str>,
+    cookie: Option<&str>,
+) -> AdminResponse {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if form.is_some() {
+        builder = builder.header("content-type", "application/x-www-form-urlencoded");
+    }
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", cookie);
+    }
+    let body = form.map_or_else(Body::empty, |value| Body::from(value.to_string()));
+    let response = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    AdminResponse {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    }
+}
+
+fn session_cookie(headers: &HeaderMap) -> String {
+    let values: Vec<String> = headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter(|value| value.starts_with("bookie_admin=") || value.starts_with("bookie_csrf="))
+        .map(|value| value.split(';').next().unwrap().to_string())
+        .collect();
+    assert_eq!(values.len(), 2, "session and CSRF cookies must be issued");
+    let all_set_cookie = headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_lowercase();
+    for flag in ["secure", "httponly", "samesite=strict", "path=/"] {
+        assert!(all_set_cookie.contains(flag), "missing {flag} in cookies");
+    }
+    values.join("; ")
+}
+
+async fn login(app: &axum::Router, password: &str) -> AdminResponse {
+    admin_request(
+        app,
+        "POST",
+        "/admin/login",
+        Some(&format!("password={password}")),
+        None,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn login_sets_hardened_cookie_and_logout_revokes_session() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    let page = admin_request(&app, "GET", "/admin/login", None, None).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("password"));
+
+    let response = login(&app, ADMIN_PASSWORD).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    let cookie = session_cookie(&response.headers);
+    let token = cookie
+        .split(';')
+        .map(str::trim)
+        .find_map(|value| value.strip_prefix("bookie_admin="))
+        .unwrap();
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    let (stored,): (String,) = sqlx::query_as("SELECT token_hash FROM sessions")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, sha256_hex(token));
+    assert_ne!(stored, token);
+
+    let dashboard = admin_request(&app, "GET", "/admin", None, Some(&cookie)).await;
+    assert_eq!(dashboard.status, StatusCode::OK);
+    let csrf = dashboard
+        .body
+        .split("name=\"csrf\" value=\"")
+        .nth(1)
+        .and_then(|tail| tail.split('"').next())
+        .expect("dashboard CSRF field");
+    let (stored_csrf,): (String,) = sqlx::query_as("SELECT csrf_hash FROM sessions")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored_csrf, sha256_hex(csrf));
+
+    let logout = admin_request(
+        &app,
+        "POST",
+        "/admin/logout",
+        Some(&format!("csrf={csrf}")),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(logout.status, StatusCode::SEE_OTHER);
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "logout must delete the server-side session");
+
+    let after = admin_request(&app, "GET", "/admin", None, Some(&cookie)).await;
+    assert_eq!(after.status, StatusCode::SEE_OTHER);
+    assert_eq!(after.headers.get("location").unwrap(), "/admin/login");
+}
+
+#[tokio::test]
+async fn unauthenticated_pages_redirect_and_fragments_fail_closed() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    let page = admin_request(&app, "GET", "/admin", None, None).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER);
+    assert_eq!(page.headers.get("location").unwrap(), "/admin/login");
+
+    let fragment = admin_request(&app, "GET", "/admin?format=json", None, None).await;
+    assert_eq!(fragment.status, StatusCode::SEE_OTHER);
+
+    let forged = admin_request(
+        &app,
+        "GET",
+        "/admin",
+        None,
+        Some("bookie_admin=attacker-chosen; bookie_csrf=attacker-chosen"),
+    )
+    .await;
+    assert_eq!(
+        forged.status,
+        StatusCode::SEE_OTHER,
+        "cookie fixation must fail"
+    );
+
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "an arbitrary cookie must never create a session");
+}
+
+#[tokio::test]
+async fn logout_requires_matching_csrf_and_rejects_cross_session_token() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    let first = login(&app, ADMIN_PASSWORD).await;
+    let first_cookie = session_cookie(&first.headers);
+    let first_page = admin_request(&app, "GET", "/admin", None, Some(&first_cookie)).await;
+    let first_csrf = first_page
+        .body
+        .split("name=\"csrf\" value=\"")
+        .nth(1)
+        .and_then(|tail| tail.split('"').next())
+        .unwrap();
+
+    let missing = admin_request(
+        &app,
+        "POST",
+        "/admin/logout",
+        Some("csrf=wrong"),
+        Some(&first_cookie),
+    )
+    .await;
+    assert_eq!(missing.status, StatusCode::FORBIDDEN);
+
+    let second = login(&app, ADMIN_PASSWORD).await;
+    let second_cookie = session_cookie(&second.headers);
+    let second_page = admin_request(&app, "GET", "/admin", None, Some(&second_cookie)).await;
+    let second_csrf = second_page
+        .body
+        .split("name=\"csrf\" value=\"")
+        .nth(1)
+        .and_then(|tail| tail.split('"').next())
+        .unwrap();
+    assert_ne!(
+        first_csrf, second_csrf,
+        "each session needs an independent CSRF secret"
+    );
+
+    let cross = admin_request(
+        &app,
+        "POST",
+        "/admin/logout",
+        Some(&format!("csrf={first_csrf}")),
+        Some(&second_cookie),
+    )
+    .await;
+    assert_eq!(cross.status, StatusCode::FORBIDDEN);
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 2, "rejected CSRF attempts must not destroy sessions");
+
+    let valid = admin_request(
+        &app,
+        "POST",
+        "/admin/logout",
+        Some(&format!("csrf={second_csrf}")),
+        Some(&second_cookie),
+    )
+    .await;
+    assert_eq!(valid.status, StatusCode::SEE_OTHER);
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn login_failures_are_rate_limited_and_success_resets_bucket() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let state = AppState {
+        store: std::sync::Arc::new(store.clone()),
+        cfg: std::sync::Arc::new(cfg),
+        calendar: std::sync::Arc::new(bookie::calendar::NoopProvider),
+        clock: fixed_now,
+        rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
+        login_rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
+        mail: std::sync::Arc::new(FakeTransport::default()),
+        calendar_writer: std::sync::Arc::new(bookie::calendar::writer::NoopWriter),
+        drain_gate: std::sync::Arc::new(bookie::email::drain::DrainGate::new()),
+    };
+    let app = bookie::http::build_router(state);
+
+    for _ in 0..5 {
+        let response = login(&app, "wrong-password").await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+        assert!(!response.body.contains(ADMIN_PASSWORD));
+    }
+    let limited = login(&app, "wrong-password").await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(limited.headers.contains_key("retry-after"));
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "limited attempts must not create sessions");
+
+    // A fresh router has a fresh dedicated bucket; successful authentication
+    // clears prior failures so the next five failures are allowed again.
+    let reset_store = memory_store_seeded(&admin_cfg(ADMIN_PASSWORD)).await;
+    let reset_app = router_for(reset_store.clone(), admin_cfg(ADMIN_PASSWORD));
+    for _ in 0..4 {
+        assert_eq!(
+            login(&reset_app, "wrong-password").await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        login(&reset_app, ADMIN_PASSWORD).await.status,
+        StatusCode::SEE_OTHER
+    );
+    for _ in 0..5 {
+        assert_eq!(
+            login(&reset_app, "wrong-password").await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        login(&reset_app, "wrong-password").await.status,
+        StatusCode::TOO_MANY_REQUESTS
     );
 }

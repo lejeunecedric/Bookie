@@ -133,6 +133,7 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         calendar,
         clock: || chrono::Utc::now(),
         rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
+        login_rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
         mail: mail.clone(),
         calendar_writer,
         drain_gate: std::sync::Arc::new(bookie::email::drain::DrainGate::new()),

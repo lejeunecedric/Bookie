@@ -39,6 +39,7 @@ pub struct AppState {
     pub calendar: Arc<dyn CalendarProvider>,
     pub clock: fn() -> DateTime<Utc>,
     pub rate: Arc<middleware::RateState>,
+    pub login_rate: Arc<middleware::RateState>,
     pub mail: Arc<dyn SmtpTransport>,
     /// 05-05 write-back seam: one stateless writer shared by the drain
     /// tick and the cron endpoint (tests inject NoopWriter/FakeWriter).
@@ -91,6 +92,7 @@ pub fn build_router(state: AppState) -> Router {
         // wrap like every route; auth is the handler's own (PD-40:
         // constant-time CRON_SECRET compare, 503-when-unset, bare 401).
         .route("/api/cron/run", post(cron::cron_run))
+        .merge(admin::router(state.clone()))
         .fallback(public::not_found)
         .with_state(state);
     // SEC-03: the limiter is the OUTERMOST layer on the whole public Router —

@@ -2,3 +2,5 @@
 //! the admin group; domain code remains independent of Axum.
 
 pub mod auth;
+
+pub use auth::router;

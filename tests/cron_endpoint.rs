@@ -93,6 +93,7 @@ async fn fixture(secret: Option<&str>) -> CronFixture {
         calendar: Arc::new(NoopProvider),
         clock: fixed_now,
         rate: Arc::new(RateState::default()),
+        login_rate: Arc::new(RateState::default()),
         mail: mail.clone(),
         calendar_writer: Arc::new(NoopWriter),
         drain_gate: gate.clone(),
