@@ -21,6 +21,7 @@ use crate::email::transport::SmtpTransport;
 pub mod admin;
 pub mod assets;
 pub mod cron;
+pub mod healthz;
 pub mod middleware;
 pub mod public;
 pub mod templates;
@@ -50,10 +51,12 @@ pub struct AppState {
 /// Assemble the public router (slot page, book POST, confirmation, .ics,
 /// htmx fragments, embedded assets) plus the 404 fallback. Everything
 /// public lives in this single Router — the per-IP limiter wraps it here,
-/// so no route may escape it (TM-P1-02).
+/// so no route may escape it (TM-P1-02). `/healthz` is the one exception:
+/// it is merged AFTER the limiter layer so infrastructure probes are never
+/// rate-limited (D-69).
 pub fn build_router(state: AppState) -> Router {
     let limiter_state = state.clone();
-    let router = Router::new()
+    let limited = Router::new()
         // Embedded assets: two FIXED routes, exact-key lookup only
         // (TM-P1-04 — no path-parameter route under /static).
         .route("/static/css/app.css", get(assets::app_css))
@@ -94,16 +97,23 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/cron/run", post(cron::cron_run))
         .merge(admin::router(state.clone()))
         .fallback(public::not_found)
-        .with_state(state);
+        .with_state(state.clone());
     // SEC-03: the limiter is the OUTERMOST layer on the whole public Router —
     // it runs before every handler and before any DB write. /static/* is kept
     // inside the wrap on purpose: one wrap means no route can escape the
     // limit (TM-P1-02); the fixed assets are cheap and browsers fetch them
     // once per cache lifetime, so 30 req/60 s never binds real visitors.
-    router.layer(axum::middleware::from_fn_with_state(
+    let limited = limited.layer(axum::middleware::from_fn_with_state(
         limiter_state,
         middleware::rate_limit,
-    ))
+    ));
+    // D-69: /healthz is OUTSIDE the rate limiter — infrastructure probes
+    // (k8s liveness/readiness, load balancers) must never be rate-limited.
+    // It is also unauthenticated: probes carry no credentials.
+    Router::new()
+        .route("/healthz", get(healthz::healthz))
+        .with_state(state)
+        .merge(limited)
 }
 
 /// Domain-error → HTTP mapping (kept out of `booking/` so the domain stays
