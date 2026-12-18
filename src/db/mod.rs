@@ -10,6 +10,7 @@ use thiserror::Error;
 
 pub mod models;
 pub mod outbox;
+pub use models::SessionStore;
 
 #[derive(Debug, Error)]
 pub enum DbError {

@@ -18,6 +18,7 @@ use crate::db::Store;
 use crate::email::drain::DrainGate;
 use crate::email::transport::SmtpTransport;
 
+pub mod admin;
 pub mod assets;
 pub mod cron;
 pub mod middleware;

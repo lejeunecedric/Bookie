@@ -2,12 +2,105 @@
 //! reaches SQL via `.bind()`; query text is static literals only) and the
 //! idempotent config→DB seeders (MoriNet `ensure_admin`/`seed_vault` idiom).
 
+use chrono::{DateTime, Duration, Utc};
+use rand::Rng;
 use sqlx::sqlite::SqlitePool;
 use sqlx::{Executor, FromRow, Sqlite};
 
 use crate::config::{CaldavSection, DateOverride, EventTypeDef, OverrideKind, WeeklyHours};
 
 use super::{DbError, Result};
+
+/// A newly issued admin session. Plaintext tokens are returned once; only
+/// their hashes are persisted (D-52).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedSession {
+    pub token: String,
+    pub csrf_token: String,
+}
+
+/// Stored session row. Hashes are the only credential material in SQLite.
+#[derive(Debug, Clone, FromRow)]
+pub struct SessionRow {
+    pub token_hash: String,
+    pub csrf_hash: String,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+/// Persistence for opaque, server-side admin sessions.
+#[derive(Clone)]
+pub struct SessionStore {
+    pool: SqlitePool,
+}
+
+impl SessionStore {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    /// Issue independent session and CSRF secrets, returning plaintext once.
+    pub async fn create(&self, now: DateTime<Utc>) -> Result<IssuedSession> {
+        let token = random_token();
+        let csrf_token = random_token();
+        let created_at = wire_datetime(now);
+        let expires_at = wire_datetime(now + Duration::hours(8));
+        sqlx::query(
+            "INSERT INTO sessions (token_hash, csrf_hash, created_at, expires_at) \
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(sha256_hex(&token))
+        .bind(sha256_hex(&csrf_token))
+        .bind(&created_at)
+        .bind(&expires_at)
+        .execute(&self.pool)
+        .await
+        .map_err(DbError::from)?;
+        Ok(IssuedSession { token, csrf_token })
+    }
+
+    /// Validate a plaintext cookie token at `now`; expired and unknown tokens
+    /// fail closed.
+    pub async fn validate(&self, token: &str, now: DateTime<Utc>) -> Result<Option<SessionRow>> {
+        let row = sqlx::query_as::<_, SessionRow>(
+            "SELECT token_hash, csrf_hash, created_at, expires_at \
+             FROM sessions WHERE token_hash = ?",
+        )
+        .bind(sha256_hex(token))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(DbError::from)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let expires = chrono::NaiveDateTime::parse_from_str(&row.expires_at, DATETIME_FMT)
+            .map(|value| value.and_utc());
+        match expires {
+            Ok(expires) if now < expires => Ok(Some(row)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Invalidate server-side. Returns whether a live row was deleted.
+    pub async fn destroy(&self, token: &str) -> Result<bool> {
+        let result = sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+            .bind(sha256_hex(token))
+            .execute(&self.pool)
+            .await
+            .map_err(DbError::from)?;
+        Ok(result.rows_affected() > 0)
+    }
+}
+
+fn random_token() -> String {
+    let mut bytes = [0_u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+fn wire_datetime(value: DateTime<Utc>) -> String {
+    value.format(DATETIME_FMT).to_string()
+}
 
 /// Wire format for local/UTC datetimes (TIME-01 storage rule).
 pub const DATETIME_FMT: &str = "%Y-%m-%dT%H:%M:%S";
