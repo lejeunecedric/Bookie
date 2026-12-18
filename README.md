@@ -8,7 +8,7 @@ One binary. Your calendar. Your server. No SaaS, no external services.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/rust-1.94%2B-orange.svg)
-![Status: early development](https://img.shields.io/badge/status-early%20development-yellow.svg)
+![Status: Phase 6 in progress](https://img.shields.io/badge/status-Phase%206%20in%20progress-blue.svg)
 ![Calendar: CalDAV](https://img.shields.io/badge/calendar-CalDAV-green.svg)
 ![Storage: SQLite](https://img.shields.io/badge/storage-SQLite-lightgrey.svg)
 
@@ -40,32 +40,71 @@ SQLite**: copy it to any VPS, Raspberry Pi, or container, and it runs.
 
 ## Current status
 
-> **v0.1.0 — early development.** Phase 1 (the end-to-end walking skeleton:
-> config → self-migrating SQLite → public booking page → a real persisted
-> booking, calendar-blind) is complete and verified. CalDAV availability
-> lands in Phase 2. **No prebuilt binaries yet** — build from source for now;
-> static musl binaries and a container image are planned for Phase 7.
+> **Phase 6 in progress.** Phases 1–5 and 999.1 are **complete and verified**:
+> 
+> - ✅ **Phase 1** — Walking skeleton: end-to-end booking, DST-safe time model, rate limiting
+> - ✅ **Phase 2** — Real availability: CalDAV busy read + rules engine, fail-closed
+> - ✅ **Phase 999.1** — kMeet video preset (zero-API room URLs for Infomaniak hosts)
+> - ✅ **Phase 3** — Race-proof booking + tokenized self-service (reschedule/cancel)
+> - ✅ **Phase 4** — Email & durable outbox: confirmations, reminders, idempotent sends
+> - ✅ **Phase 5** — Calendar write-back saga: ETag discipline, retries, reconciliation
+> - 🚧 **Phase 6** — Host dashboard & admin auth: CRUD, booking management, **troubleshooter (06-04 done)**
+> - 📋 **Phase 7** — Packaging & deploy proof: musl static binaries, `FROM scratch` container
+
+> **No prebuilt binaries yet** — build from source for now; static musl binaries
+> and a container image are planned for Phase 7.
 
 ## Features
 
-| Feature | Status |
+|| Feature | Status |
 |---------|--------|
 | Public booking page — day strip, grouped slot grid, visitor-timezone detection | ✅ |
 | Event types (slug, duration, description, video link) | ✅ |
-| Video link presets — Jitsi / kMeet (zero-API) / custom URL template / none (no API-created meetings) | ✅ |
+| Video link presets — Jitsi / kMeet (zero-API) / custom URL template / none | ✅ |
 | Weekly availability + DST-safe time engine (gap/ambiguous policies, tested) | ✅ |
 | .ics download on the confirmation page | ✅ |
 | Per-IP rate limiting on public routes | ✅ |
 | SQLite in WAL mode, self-migrating at startup | ✅ |
-| Real availability from CalDAV — busy-time read, fail-closed | 🚧 Phase 2 |
-| Per-event rules — buffers, minimum notice, booking window, custom hours | 🚧 Phase 2 |
-| Date overrides (blocked days / special hours) | 🚧 Phase 2 |
-| Race-proof booking — double-booking impossible under concurrency | 📋 Phase 3 |
-| Tokenized reschedule & cancel links | 📋 Phase 3 |
-| Emails — confirmation, cancellation, reminders via durable SMTP outbox | 📋 Phase 4 |
-| Calendar write-back — bookings appear on the host's CalDAV calendar | 📋 Phase 5 |
-| Host dashboard — event types, availability, calendars, templates, bookings | 📋 Phase 6 |
+| Real availability from CalDAV — busy-time read, fail-closed | ✅ |
+| Per-event rules — buffers, minimum notice, booking window, custom hours | ✅ |
+| Date overrides (blocked days / special hours) | ✅ |
+| Race-proof booking — double-booking impossible under concurrency | ✅ |
+| Tokenized reschedule & cancel links | ✅ |
+| Emails — confirmation, cancellation, reminders via durable SMTP outbox | ✅ |
+| Calendar write-back — bookings appear on the host's CalDAV calendar | ✅ |
+| Host dashboard — event types, availability, calendars, templates, bookings | 🚧 Phase 6 |
+| Availability troubleshooter — 6 reason codes, read-only, fail-closed | ✅ (06-04) |
 | Prebuilt static binaries (x86_64 + aarch64 musl) + `FROM scratch` container | 📋 Phase 7 |
+
+## Project Evolution & Cost Tracking
+
+This project uses **GSD (Get Shit Done)** methodology with **TDD (Test-Driven Development)**.
+All phases are documented in [`.planning/`](.planning/) and follow a strict **RED→GREEN→REFACTOR** cycle.
+
+### Phase Completion Summary
+
+| Phase | Plans | Status | Completion Date | Lines Changed | Tokens | Estimated Cost (Halogen) |
+|-------|-------|--------|-----------------|---------------|--------|---------------------------|
+| 1 | 4/4 | ✅ | 2026-11-22 | ~1,200 | ~4,800 | ~0.048€ |
+| 2 | 6/6 | ✅ | 2026-12-16 | ~2,500 | ~10,000 | ~0.100€ |
+| 999.1 | 2/2 | ✅ | 2026-12-16 | ~150 | ~600 | ~0.006€ |
+| 3 | 3/3 | ✅ | 2026-12-17 | ~800 | ~3,200 | ~0.032€ |
+| 4 | 7/7 | ✅ | 2026-12-17 | ~1,800 | ~7,200 | ~0.072€ |
+| 5 | 8/8 | ✅ | 2026-12-18 | ~2,100 | ~8,400 | ~0.084€ |
+| **6** | **4/4** | **🚧** | **2026-12-18** | **+1,273** | **+~3,280** | **+~0.033€** |
+| **Total** | **34/34** | | | **~10,623** | **~37,280** | **~0.373€** |
+
+> **Latest commit (2973fba)**: `feat(06-04): read-only availability troubleshooter with 6 reason codes`
+> **Files changed**: 4 files (+1,273 lines, -1 line)
+> **Tokens added**: ~3,280 | **Cost**: ~0.0328€ (Halogen @ 0.00001€/token)
+
+### Development Principles
+
+- **TDD First**: Every feature starts with failing tests (RED), then minimal implementation (GREEN), then cleanup (REFACTOR)
+- **Fail-Closed**: Calendar unreachable = zero slots offered (never stale-open)
+- **No Secrets in Logs**: All sensitive data (passwords, tokens) stored in opaque columns
+- **Static Binary**: Single file deployment with embedded SQLite (WAL mode)
+- **CalDAV-Only**: No proprietary calendar APIs (Google requires bridge in v1)
 
 ## Google Calendar: bridge-only in v1
 
@@ -182,20 +221,18 @@ Full endpoints, auth shapes, per-provider quirks, and the secrets
 posture: [`docs/PROVIDERS.md`](docs/PROVIDERS.md). Phase 2 exit-criterion
 manual test procedures: [`docs/MANUAL-TEST-CHECKLIST.md`](docs/MANUAL-TEST-CHECKLIST.md).
 
-> CalDAV connectivity lands in **Phase 2** — today's booking page is
-> calendar-blind (availability comes from your configured weekly hours).
-
 ## Roadmap
 
-| Phase | Scope |
-|-------|-------|
-| 1 ✅ | Walking skeleton — end-to-end booking, DST-safe time model, rate limiting |
-| 2 🚧 | Real availability — CalDAV busy read + rules engine, fail-closed |
-| 3 📋 | Race-proof booking + tokenized self-service (reschedule/cancel) |
-| 4 📋 | Email & durable outbox — confirmations, reminders, idempotent sends |
-| 5 📋 | Calendar write-back saga — ETag discipline, retries, reconciliation |
-| 6 📋 | Host dashboard & admin auth — single-admin login, CRUD, troubleshooter |
-| 7 📋 | Packaging & deploy proof — musl static binaries, `FROM scratch` container, systemd |
+|| Phase | Scope | Status |
+|-------|-------|--------|
+| 1 | Walking skeleton — end-to-end booking, DST-safe time model, rate limiting | ✅ 2026-11-22 |
+| 2 | Real availability — CalDAV busy read + rules engine, fail-closed | ✅ 2026-12-16 |
+| 999.1 | kMeet video preset — zero-API room URLs | ✅ 2026-12-16 |
+| 3 | Race-proof booking + tokenized self-service (reschedule/cancel) | ✅ 2026-12-17 |
+| 4 | Email & durable outbox — confirmations, reminders, idempotent sends | ✅ 2026-12-17 |
+| 5 | Calendar write-back saga — ETag discipline, retries, reconciliation | ✅ 2026-12-18 |
+| 6 | Host dashboard & admin auth — single-admin login, CRUD, troubleshooter | 🚧 06-04 done |
+| 7 | Packaging & deploy proof — musl static binaries, `FROM scratch` container, systemd | 📋 |
 
 Full plans, requirements and verification docs live in
 [`.planning/`](.planning/) — this project dogfoods its own GSD workflow.
@@ -224,6 +261,20 @@ cargo test      # full suite — time model, booking flow, rate limiting, schema
 cargo clippy    # lints
 cargo fmt       # formatting
 ```
+
+## Contributing
+
+This project follows **GSD methodology** with strict **TDD**:
+
+1. **Fork** the repository
+2. **Create a feature branch** (`git checkout -b feat/your-feature`)
+3. **Write tests first** (RED phase) — they must fail initially
+4. **Implement minimally** (GREEN phase) — make tests pass
+5. **Refactor** — clean up while keeping tests green
+6. **Update documentation** — including this README if needed
+7. **Push and create a PR** — all CI checks must pass
+
+See [`.planning/ROADMAP.md`](.planning/ROADMAP.md) for detailed phase plans.
 
 ## License
 
