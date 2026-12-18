@@ -302,6 +302,38 @@ async fn saga_create_stores_pointer_and_done() {
     );
 }
 
+/// CR-02 interleaving: cancel wins after claim. Creates/updates must not
+/// mutate a cancelled booking; deletes still clean up a prior remote write.
+#[tokio::test]
+async fn cancelled_booking_blocks_create_but_allows_delete() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    let href = format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics");
+    models::set_calendar_pointer(&pool, booking_id, &href, Some("W/\"v1\""))
+        .await
+        .expect("seed pointer");
+    models::cancel_booking(&pool, booking_id, &fmt(now))
+        .await
+        .expect("cancel booking");
+
+    let create_writer = FakeWriter::new();
+    let create_row = sending_row(1, booking_id, "calendar_create", now);
+    assert_eq!(
+        execute_calendar_row(&pool, &create_writer, &cfg, &create_row, now).await,
+        SagaOutcome::Dead("booking cancelled".to_string())
+    );
+    assert!(create_writer.calls().is_empty());
+
+    let delete_writer = FakeWriter::new();
+    delete_writer.script_delete(WriteOutcome::Written { etag: None });
+    let delete_row = sending_row(2, booking_id, "calendar_delete", now);
+    assert_eq!(
+        execute_calendar_row(&pool, &delete_writer, &cfg, &delete_row, now).await,
+        SagaOutcome::Done
+    );
+    assert_eq!(delete_writer.calls().len(), 1);
+}
+
 /// A successful create without an ETag must leave the pointer incomplete,
 /// not persist an empty etag that would produce an empty If-Match later.
 #[tokio::test]

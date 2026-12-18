@@ -351,24 +351,9 @@ pub async fn reschedule(
     let utc_start_s = utc_start.format(DATETIME_FMT).to_string();
     let utc_end_s = utc_end.format(DATETIME_FMT).to_string();
 
-    // D-29 seed-time gate (PD-39 applied to the D-28 config): the
-    // write-back count and the calendar pointer are read as COMMITTED
-    // state BEFORE the move's write lock — models::calendar_pointer
-    // takes the pool, and a second pool read inside a BEGIN IMMEDIATE tx
-    // is not portable to every store. Disabled write-back skips every
-    // calendar leg (D-33: the move response is unchanged); the in-tx
-    // retarget leg (1) below is authoritative for the row state.
-    let calendar_write_back = outbox::write_back_enabled(pool)
-        .await
-        .map_err(|e| RescheduleError::Booking(BookingError::Db(e)))?;
-    let calendar_pointer = if calendar_write_back {
-        models::calendar_pointer(pool, booking_id)
-            .await
-            .map_err(|e| RescheduleError::Booking(BookingError::Db(e)))?
-    } else {
-        None
-    };
-
+    // D-29/CR-01: gate and pointer belong to the same write-lock snapshot as
+    // the move. A drain may finish before this lock is acquired; reading the
+    // pool first can select a duplicate calendar_create leg.
     let mut conn = pool
         .acquire()
         .await
@@ -377,6 +362,16 @@ pub async fn reschedule(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| RescheduleError::Booking(BookingError::Db(e.into())))?;
+    let calendar_write_back = outbox::write_back_enabled(&mut *tx)
+        .await
+        .map_err(|e| RescheduleError::Booking(BookingError::Db(e)))?;
+    let calendar_pointer = if calendar_write_back {
+        models::calendar_pointer(&mut *tx, booking_id)
+            .await
+            .map_err(|e| RescheduleError::Booking(BookingError::Db(e)))?
+    } else {
+        None
+    };
 
     // 1. Token gate FIRST — the atomic single-use arbiter inside the move's
     //    own write lock (TM-P4-04). PD-29: Used vs Rejected stay distinct.

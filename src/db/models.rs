@@ -975,7 +975,9 @@ pub async fn calendar_pointer<'e, E: Executor<'e, Database = Sqlite>>(
 /// where `write_back = 1`. Empty until the 05-03 seeder flips rows.
 pub async fn write_back_calendars(pool: &SqlitePool) -> Result<Vec<(i64, String, Option<String>)>> {
     let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
-        "SELECT id, url, display_name FROM calendars WHERE write_back = 1 ORDER BY id",
+        "SELECT c.id, c.url, c.display_name \
+         FROM calendars c JOIN calendar_connections cc ON cc.id = c.connection_id \
+         WHERE c.write_back = 1 AND cc.enabled = 1 ORDER BY c.id",
     )
     .fetch_all(pool)
     .await?;
@@ -1018,9 +1020,13 @@ pub async fn set_write_back<'e, E: Executor<'e, Database = Sqlite>>(
 /// 05-03 (D-28): how many calendars rows carry write_back = 1 — the
 /// post-seed global guard 05-06 also reads (PD-39 seed-time discipline).
 pub async fn write_back_count<'e, E: Executor<'e, Database = Sqlite>>(exec: E) -> Result<i64> {
-    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM calendars WHERE write_back = 1")
-        .fetch_one(exec)
-        .await?;
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM calendars c \
+         JOIN calendar_connections cc ON cc.id = c.connection_id \
+         WHERE c.write_back = 1 AND cc.enabled = 1",
+    )
+    .fetch_one(exec)
+    .await?;
     Ok(count)
 }
 

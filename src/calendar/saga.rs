@@ -58,6 +58,7 @@ const CLASS_STORE: &str = "calendar store error";
 const CLASS_NO_CONNECTION: &str = "calendar connection unavailable";
 const CLASS_EVENT_LOAD: &str = "calendar event load failed";
 const CLASS_BOOKING_GONE: &str = "booking gone";
+const CLASS_BOOKING_CANCELLED: &str = "booking cancelled";
 const CLASS_UNKNOWN_KIND: &str = "unknown calendar kind";
 const CLASS_COLLECTION_GONE: &str = "calendar collection not found";
 const CLASS_REREAD_FAILED: &str = "calendar re-read failed";
@@ -126,8 +127,12 @@ pub async fn execute_calendar_row(
     let password_bytes = password_bytes.unwrap_or_default();
 
     // (3) The booking — unscoped load (the drain holds only booking_id).
+    // Cancel may commit after the outbox claim. Creates/updates must not
+    // mutate an already-cancelled booking; deletes still clean up a remote
+    // event written before cancellation.
     let booking = match models::booking_row_by_id(pool, row.booking_id).await {
-        Ok(Some(b)) => b,
+        Ok(Some(b)) if b.status != "cancelled" || row.kind == "calendar_delete" => b,
+        Ok(Some(_)) => return SagaOutcome::Dead(CLASS_BOOKING_CANCELLED.to_string()),
         Ok(None) => return SagaOutcome::Dead(CLASS_BOOKING_GONE.to_string()),
         Err(e) => {
             tracing::warn!(row_id = row.id, error = %e, "booking load failed");

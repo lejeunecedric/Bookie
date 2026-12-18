@@ -264,6 +264,43 @@ async fn two_matches_disable_globally() {
     );
 }
 
+/// CR-04: disabled connections must not contribute write-back targets or
+/// inflate the exactly-one gate. Discovered rows may remain, but runtime
+/// selection and counting must use enabled connections only.
+#[tokio::test]
+async fn disabled_connections_are_excluded_from_writeback_targets() {
+    let store = Store::connect_memory().await.unwrap();
+    sqlx::query(
+        "INSERT INTO calendar_connections (base_url, username, enabled) VALUES \
+         ('https://disabled.example.com/dav/', 'fixture', 1), \
+         ('https://enabled.example.com/dav/', 'fixture', 1)",
+    )
+    .execute(store.pool())
+    .await
+    .expect("seed connections");
+    sqlx::query(
+        "INSERT INTO calendars (connection_id, url, display_name, write_back) VALUES \
+         (1, 'https://disabled.example.com/dav/work/', 'Disabled', 1), \
+         (2, 'https://enabled.example.com/dav/personal/', 'Enabled', 1)",
+    )
+    .execute(store.pool())
+    .await
+    .expect("seed calendars");
+    sqlx::query("UPDATE calendar_connections SET enabled = 0 WHERE base_url LIKE 'https://disabled.example.com/%'")
+        .execute(store.pool())
+        .await
+        .expect("disable connection");
+
+    assert_eq!(
+        models::write_back_count(store.pool()).await.unwrap(),
+        1,
+        "disabled targets must not count toward the exactly-one gate"
+    );
+    let targets = models::write_back_calendars(store.pool()).await.unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].1, "https://enabled.example.com/dav/personal/");
+}
+
 /// TM-P5-02s (SSRF): a write_to value naming a host that was never
 /// discovered flags NOTHING — the selector only picks among calendars
 /// already seeded from [[caldav]] connections (which passed the

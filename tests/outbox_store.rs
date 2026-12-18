@@ -330,6 +330,45 @@ async fn recover_orphans_flips_sending_to_dead() {
     );
 }
 
+/// CR-02 interleaving: cancel wins after claim. A late failure cannot
+/// re-arm the calendar row or overwrite the cancellation's dead state.
+#[tokio::test]
+async fn late_failure_does_not_rearm_cancelled_calendar_row() {
+    let (store, booking_id, _et) = fixture_store().await;
+    let pool = store.pool();
+    let now = fixed_now();
+    outbox::seed_one_shot(pool, booking_id, "calendar_create", now)
+        .await
+        .expect("seed claimed calendar row");
+    let (id,): (i64,) = sqlx::query_as("SELECT id FROM email_outbox WHERE booking_id = ?")
+        .bind(booking_id)
+        .fetch_one(pool)
+        .await
+        .expect("fetch row");
+    assert_eq!(outbox::claim(pool, id).await.expect("claim"), 1);
+    assert_eq!(
+        outbox::cancel_pending_calendar_rows(pool, booking_id)
+            .await
+            .expect("retire sending row"),
+        1
+    );
+
+    outbox::mark_retry(pool, id, now, "server_error")
+        .await
+        .expect("late failure is a no-op");
+    outbox::mark_done(pool, id, now)
+        .await
+        .expect("late success is a no-op");
+    let (status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, last_error FROM email_outbox WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .expect("read cancelled row");
+    assert_eq!(status, "dead");
+    assert_eq!(error.as_deref(), Some("booking cancelled"));
+}
+
 /// MAIL-03 restart criterion, end to end: a 'sending' row planted in the DB
 /// file is recovered by the PRODUCTION boot sequence (boot_open), so a
 /// restart can never double-send — the loss is visible (dead + last_error),

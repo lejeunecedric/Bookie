@@ -190,15 +190,14 @@ pub async fn write_back_enabled<'e, E: Executor<'e, Database = Sqlite>>(exec: E)
     Ok(super::models::write_back_count(exec).await? == 1)
 }
 
-/// CR-01 calendar idiom (D-29): retire a booking's PENDING calendar rows
-/// when the booking is cancelled — status 'dead' + the static class
-/// 'booking cancelled' (no interpolation; same last_error discipline as
-/// [`cancel_pending_reminders`]). Dead, not deleted: visible, never
-/// re-selected by the drain — a cancelled booking can never write its
-/// event. `done`/`dead` rows and EMAIL kinds are NEVER touched. Called
-/// INSIDE the cancel handler's flip transaction (atomic with the status
-/// flip + the calendar_delete seed). Returns the retired count for
-/// logging only.
+/// CR-02 calendar idiom (D-29): retire a booking's PENDING and SENDING
+/// create/update calendar rows when the booking is cancelled — status
+/// 'dead' + the static class 'booking cancelled'. Dead, not deleted:
+/// visible, never re-selected by the drain. A claimed CalDAV call can
+/// finish after cancel; its late result cannot re-arm the row. The
+/// separately seeded calendar_delete is intentionally not touched.
+/// `done`/`dead` rows and EMAIL kinds are NEVER touched. Called INSIDE the
+/// cancel transaction (atomic with the status flip + delete seed).
 pub async fn cancel_pending_calendar_rows<'e, E: Executor<'e, Database = Sqlite>>(
     exec: E,
     booking_id: i64,
@@ -207,7 +206,7 @@ pub async fn cancel_pending_calendar_rows<'e, E: Executor<'e, Database = Sqlite>
         "UPDATE email_outbox SET status = 'dead', last_error = 'booking cancelled' \
          WHERE booking_id = ? \
            AND kind IN ('calendar_create', 'calendar_update') \
-           AND status = 'pending'",
+           AND status IN ('pending', 'sending')",
     )
     .bind(booking_id)
     .execute(exec)
@@ -257,11 +256,13 @@ pub async fn claim(pool: &SqlitePool, id: i64) -> Result<u64> {
 /// Send succeeded: status 'done' + sent_at. Done rows are outside the
 /// due-select predicate forever — a sent email is never re-selected.
 pub async fn mark_done(pool: &SqlitePool, id: i64, now: DateTime<Utc>) -> Result<()> {
-    sqlx::query("UPDATE email_outbox SET status='done', sent_at = ? WHERE id = ?")
-        .bind(fmt(now))
-        .bind(id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "UPDATE email_outbox SET status='done', sent_at = ? WHERE id = ? AND status='sending'",
+    )
+    .bind(fmt(now))
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -283,7 +284,8 @@ pub async fn mark_retry(
     let idx = (attempts - 1).clamp(0, BACKOFF_SECS.len() as i64 - 1) as usize;
     let next = now + Duration::seconds(BACKOFF_SECS[idx] as i64);
     sqlx::query(
-        "UPDATE email_outbox SET status='pending', next_retry_at = ?, last_error = ? WHERE id = ?",
+        "UPDATE email_outbox SET status='pending', next_retry_at = ?, last_error = ? \
+         WHERE id = ? AND status='sending'",
     )
     .bind(fmt(next))
     .bind(last_error)
@@ -297,11 +299,13 @@ pub async fn mark_retry(
 /// status 'dead' + last_error. Dead rows are never dropped silently (D-23)
 /// and never re-selected by the drain.
 pub async fn mark_dead(pool: &SqlitePool, id: i64, last_error: &str) -> Result<()> {
-    sqlx::query("UPDATE email_outbox SET status='dead', last_error = ? WHERE id = ?")
-        .bind(last_error)
-        .bind(id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "UPDATE email_outbox SET status='dead', last_error = ? WHERE id = ? AND status='sending'",
+    )
+    .bind(last_error)
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

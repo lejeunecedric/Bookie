@@ -139,6 +139,54 @@ async fn cancel_retires_pending_calendar_rows_only() {
     );
 }
 
+/// CR-02: cancel retires pending AND sending creates/updates. A claimed
+/// CalDAV call may finish after cancellation; its late resolution must not
+/// re-arm the row or overwrite the cancellation state. calendar_delete is
+/// seeded separately and is NOT retired by this helper.
+#[tokio::test]
+async fn cancel_retires_sending_create_update_but_not_delete() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    let app = router_for(store, cfg);
+    let booking_id = book_slot(&app, "2026-12-08T10:00:00", "Sending").await;
+
+    seed_row(&pool, booking_id, "calendar_create", "sending", 1).await;
+    seed_row(&pool, booking_id, "calendar_update", "sending", 2).await;
+    seed_row(&pool, booking_id, "calendar_delete", "pending", 0).await;
+    sqlx::query("UPDATE email_outbox SET status = 'sending', attempts = 1 WHERE booking_id = ? AND kind = 'confirmation'")
+        .bind(booking_id)
+        .execute(&pool)
+        .await
+        .expect("claim existing confirmation row");
+
+    let retired = outbox::cancel_pending_calendar_rows(&pool, booking_id)
+        .await
+        .expect("retire claimed calendar rows");
+    assert_eq!(retired, 2);
+
+    let rows = outbox_rows(&pool).await;
+    for kind in ["calendar_create", "calendar_update"] {
+        let row = rows.iter().find(|r| r.kind == kind).expect("calendar row");
+        assert_eq!(row.status, "dead");
+        assert_eq!(row.last_error.as_deref(), Some("booking cancelled"));
+    }
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.kind == "calendar_delete")
+            .expect("delete row")
+            .status,
+        "pending"
+    );
+    assert_eq!(
+        rows.iter()
+            .find(|r| r.kind == "confirmation")
+            .expect("email row")
+            .status,
+        "sending"
+    );
+}
+
 /// PD-36 UPDATE-not-reseed: retarget moves a pending calendar_create row
 /// to calendar_update IN PLACE — attempts history preserved, still
 /// pending; a 'done' create row is NEVER touched.
