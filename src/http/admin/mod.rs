@@ -3,7 +3,9 @@
 
 pub mod auth;
 pub mod availability;
+pub mod calendars;
 pub mod event_types;
+pub mod templates;
 
 pub use auth::{authenticate, constant_time_eq};
 
@@ -18,5 +20,7 @@ pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .merge(auth::router(state.clone()))
         .merge(availability::router(state.clone()))
-        .merge(event_types::router(state))
+        .merge(calendars::router(state.clone()))
+        .merge(event_types::router(state.clone()))
+        .merge(templates::router(state))
 }

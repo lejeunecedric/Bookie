@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Email templates · Bookie admin{% endblock %}
+{% block content %}
+<section>
+  <h1>Email templates</h1>
+  {% if let Some(message) = error %}
+  <p class="form-error" role="alert">{{ message }}</p>
+  {% endif %}
+  {% for warning in warnings %}
+  <p class="notice" role="alert">{{ warning }}</p>
+  {% endfor %}
+  <p>Allowed placeholders come only from the email context. Visitor notes and additional attendee emails are never available.</p>
+  {% for template in templates %}
+  <h2>{{ template.label }}</h2>
+  {% if template.invalid %}
+  <p class="form-error" role="alert">This template has invalid placeholders. The default template will be used until it's fixed.</p>
+  {% endif %}
+  <form method="post" action="/admin/templates/{{ template.kind }}/edit">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label>HTML override <textarea name="body" rows="12">{{ template.body }}</textarea></label>
+    <button class="btn" type="submit">Save template</button>
+  </form>
+  {% if template.custom %}
+  <form method="post" action="/admin/templates/{{ template.kind }}/delete">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="confirm" value="yes">
+    <p>Delete this custom template? The embedded default will be used. This cannot be undone.</p>
+    <button class="btn btn-danger" type="submit">Yes, delete</button>
+  </form>
+  {% endif %}
+  {% endfor %}
+</section>
+{% endblock %}

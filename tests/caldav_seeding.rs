@@ -244,15 +244,14 @@ async fn debug_output_never_contains_password() {
 }
 
 #[tokio::test]
-async fn migration_version_count_is_ten() {
-    // 06-01 adds 0010 (admin sessions and per-session CSRF hashes). Update
-    // this scope guard when a later phase intentionally adds another migration.
+async fn migration_version_count_is_eleven() {
+    // 06-01 adds 0010 (admin sessions); 06-02 adds 0011 (email overrides).
     let store = Store::connect_memory().await.unwrap();
     let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM _sqlx_migrations")
         .fetch_one(store.pool())
         .await
         .unwrap();
-    assert_eq!(count, 10, "expected exactly 10 embedded migrations");
+    assert_eq!(count, 11, "expected exactly 11 embedded migrations");
 }
 
 /// 02-03 (D-12): discovered calendars are seeded with `check_busy = 1`

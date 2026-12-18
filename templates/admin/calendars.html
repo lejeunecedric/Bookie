@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Calendar connections · Bookie admin{% endblock %}
+{% block content %}
+<section>
+  <h1>Calendar connections</h1>
+  {% if let Some(message) = error %}
+  <p class="form-error" role="alert">{{ message }}</p>
+  {% endif %}
+  {% if connections.is_empty() %}
+  <p>No calendars connected</p>
+  {% else %}
+  <table class="data-table">
+    <thead><tr><th>URL</th><th>Username</th><th>Enabled</th><th>Private hosts</th></tr></thead>
+    <tbody>
+      {% for connection in connections %}
+      <tr>
+        <td>{{ connection.base_url }}</td>
+        <td>{{ connection.username }}</td>
+        <td>{{ connection.enabled }}</td>
+        <td>{{ connection.allow_private }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  <h2>Add calendar</h2>
+  <form method="post" action="/admin/calendars">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label>CalDAV URL <input type="url" name="base_url" required></label>
+    <label>Username <input type="text" name="username" required></label>
+    <label>Password <input type="password" name="password" required></label>
+    <label><input type="checkbox" name="allow_private" value="1"> Allow private hosts</label>
+    <button class="btn" type="submit">Add calendar</button>
+  </form>
+
+  {% for connection in connections %}
+  <h2>Edit {{ connection.username }}</h2>
+  <form method="post" action="/admin/calendars/{{ connection.id }}/edit">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label>CalDAV URL <input type="url" name="base_url" value="{{ connection.base_url }}" required></label>
+    <label>Username <input type="text" name="username" value="{{ connection.username }}" required></label>
+    <label>Password <input type="password" name="password"> Leave blank to keep the current password.</label>
+    <label><input type="checkbox" name="allow_private" value="1"{% if connection.allow_private == 1 %} checked{% endif %}> Allow private hosts</label>
+    <button class="btn" type="submit">Save calendar</button>
+  </form>
+  <form method="post" action="/admin/calendars/{{ connection.id }}/delete">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="confirm" value="yes">
+    <p>Delete this calendar? Past bookings will keep their original calendar reference.</p>
+    <button class="btn btn-danger" type="submit">Yes, delete</button>
+  </form>
+  {% endfor %}
+</section>
+{% endblock %}

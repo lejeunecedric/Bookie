@@ -8,6 +8,8 @@
 mod common;
 
 use axum::http::StatusCode;
+use bookie::db::models;
+use bookie::email::render::{RenderKind, build_context, render_email, validate_override};
 use common::*;
 
 /// POST /admin/event_types with a valid session cookie + matching CSRF token
@@ -851,4 +853,581 @@ async fn availability_scope_is_validated_without_writes_or_sql_errors() {
     .unwrap();
     assert_eq!(event_rules, 0);
     assert_eq!(override_scope, None);
+}
+
+#[tokio::test]
+async fn authenticated_create_calendar_connection_persists_without_disclosing_password() {
+    const PASSWORD: &str = "caldav-secret-do-not-render";
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+
+    let anonymous = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars",
+        Some("base_url=https%3A%2F%2Fcaldav.example.com%2Fdav&username=alice&password=secret"),
+        None,
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::SEE_OTHER);
+    assert_eq!(anonymous.headers.get("location").unwrap(), "/admin/login");
+
+    let forged = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars",
+        Some(&format!(
+            "csrf=wrong&base_url=https%3A%2F%2Fcaldav.example.com%2Fdav&username=alice&password={PASSWORD}"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+
+    let created = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars",
+        Some(&format!(
+            "csrf={csrf}&base_url=https%3A%2F%2Fcaldav.example.com%2Fdav&username=alice&password={PASSWORD}&allow_private=1"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(created.status, StatusCode::SEE_OTHER);
+    assert_eq!(created.headers.get("location").unwrap(), "/admin/calendars");
+
+    let (url, username, password, enabled, allow_private): (String, String, Vec<u8>, i64, i64) =
+        sqlx::query_as(
+            "SELECT base_url, username, password_bytes, enabled, allow_private \
+         FROM calendar_connections WHERE username = 'alice'",
+        )
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(url, "https://caldav.example.com/dav");
+    assert_eq!(username, "alice");
+    assert_eq!(password, PASSWORD.as_bytes());
+    assert_eq!((enabled, allow_private), (1, 1));
+
+    let page = admin_request(&app, "GET", "/admin/calendars", None, Some(&cookie)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("https://caldav.example.com/dav"));
+    assert!(page.body.contains("alice"));
+    assert!(!page.body.contains(PASSWORD));
+    assert!(!page.body.contains("password_bytes"));
+    assert!(!page.body.contains("secret-do-not-render"));
+    assert!(!created.body.contains(PASSWORD));
+    assert!(!forged.body.contains(PASSWORD));
+}
+
+async fn insert_calendar(store: &bookie::db::Store, id: i64, password: &[u8]) {
+    sqlx::query(
+        "INSERT INTO calendar_connections (id, base_url, username, password_bytes, enabled) \
+         VALUES (?, 'https://caldav.example.com/dav', 'alice', ?, 1)",
+    )
+    .bind(id)
+    .bind(password)
+    .execute(store.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn calendar_edit_retains_or_replaces_password_without_disclosure() {
+    const OLD: &[u8] = b"old-caldav-secret";
+    const NEW: &str = "new-caldav-secret";
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+    insert_calendar(&store, 41, OLD).await;
+
+    let retained = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars/41/edit",
+        Some(&format!(
+            "csrf={csrf}&base_url=https%3A%2F%2Fcaldav.example.com%2Fnew&username=alice&password="
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(retained.status, StatusCode::SEE_OTHER);
+    let (password, url): (Vec<u8>, String) =
+        sqlx::query_as("SELECT password_bytes, base_url FROM calendar_connections WHERE id = 41")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(password, OLD);
+    assert_eq!(url, "https://caldav.example.com/new");
+
+    let replaced = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars/41/edit",
+        Some(&format!(
+            "csrf={csrf}&base_url=https%3A%2F%2Fcaldav.example.com%2Fnew&username=alice&password={NEW}"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(replaced.status, StatusCode::SEE_OTHER);
+    let (password,): (Vec<u8>,) =
+        sqlx::query_as("SELECT password_bytes FROM calendar_connections WHERE id = 41")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(password, NEW.as_bytes());
+    assert!(!retained.body.contains("old-caldav-secret"));
+    assert!(!replaced.body.contains(NEW));
+
+    let page = admin_request(&app, "GET", "/admin/calendars", None, Some(&cookie)).await;
+    assert!(!page.body.contains(NEW));
+    assert!(!page.body.contains("old-caldav-secret"));
+}
+
+#[tokio::test]
+async fn calendar_edit_retains_null_password_bytes() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+    sqlx::query(
+        "INSERT INTO calendar_connections (id, base_url, username, password_bytes, enabled) \
+         VALUES (43, 'https://caldav.example.com/dav', 'alice', NULL, 1)",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+
+    let response = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars/43/edit",
+        Some(&format!(
+            "csrf={csrf}&base_url=http%3A%2F%2F127.0.0.1%2Fdav&username=alice&password=&allow_private=1"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    let (password_is_null, url): (bool, String) = sqlx::query_as(
+        "SELECT password_bytes IS NULL, base_url FROM calendar_connections WHERE id = 43",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(password_is_null, "empty password must preserve NULL");
+    assert_eq!(url, "http://127.0.0.1/dav");
+}
+
+#[tokio::test]
+async fn calendar_url_validation_uses_ssrf_decisions_without_external_dns() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+    insert_calendar(&store, 44, b"secret").await;
+
+    let blocked_create = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars",
+        Some(&format!(
+            "csrf={csrf}&base_url=http%3A%2F%2F127.0.0.1%2Fdav&username=blocked&password=secret"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(blocked_create.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let allowed_create = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars",
+        Some(&format!(
+            "csrf={csrf}&base_url=http%3A%2F%2F127.0.0.1%2Fdav&username=allowed&password=secret&allow_private=1"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(allowed_create.status, StatusCode::SEE_OTHER);
+
+    let blocked_edit = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars/44/edit",
+        Some(&format!(
+            "csrf={csrf}&base_url=http%3A%2F%2F127.0.0.1%2Fdav&username=alice&password="
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(blocked_edit.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let allowed_edit = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars/44/edit",
+        Some(&format!(
+            "csrf={csrf}&base_url=http%3A%2F%2F127.0.0.1%2Fdav&username=alice&password=&allow_private=1"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(allowed_edit.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn calendar_url_validation_rejects_unsafe_urls_without_writing() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+    let unsafe_urls = [
+        "ftp://caldav.example.com/dav",
+        "https://user:password@caldav.example.com/dav",
+        "https://caldav.example.com/dav#fragment",
+        "http://127.0.0.1/dav",
+        "http://10.0.0.5/dav",
+        "not a url",
+    ];
+    for (index, url) in unsafe_urls.into_iter().enumerate() {
+        let body = format!(
+            "csrf={csrf}&base_url={}&username=user{index}&password=secret",
+            urlencoding(url)
+        );
+        let response =
+            admin_request(&app, "POST", "/admin/calendars", Some(&body), Some(&cookie)).await;
+        assert_eq!(response.status, StatusCode::UNPROCESSABLE_ENTITY, "{url}");
+        assert!(!response.body.contains("secret"));
+    }
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM calendar_connections")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+
+    let allowed = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars",
+        Some(&format!(
+            "csrf={csrf}&base_url=http%3A%2F%2F127.0.0.1%2Fdav&username=lan&password=secret&allow_private=1"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(allowed.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn calendar_delete_preserves_historical_booking_pointers() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+    insert_calendar(&store, 42, b"secret").await;
+    sqlx::query(
+        "INSERT INTO calendars (id, connection_id, url, display_name) \
+         VALUES (7, 42, 'https://caldav.example.com/dav/personal/', 'Personal')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let (event_id,): (i64,) = sqlx::query_as("SELECT id FROM event_types LIMIT 1")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    let booking = models::insert_booking(
+        store.pool(),
+        event_id,
+        "2026-12-07T09:00:00",
+        "2026-12-07T09:30:00",
+        "Europe/Paris",
+        "2026-12-07T08:00:00",
+        "2026-12-07T08:30:00",
+        "Alice",
+        "alice@example.com",
+        "[]",
+        "private notes",
+        None,
+        &models::sha256_hex("secret"),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE bookings SET calendar_href = ?, calendar_etag = ? WHERE id = ?")
+        .bind("https://caldav.example.com/dav/personal/booking.ics")
+        .bind("etag-123")
+        .bind(booking.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+
+    let response = admin_request(
+        &app,
+        "POST",
+        "/admin/calendars/42/delete",
+        Some(&format!("csrf={csrf}&confirm=yes")),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    let (connections, calendars): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM calendar_connections WHERE id = 42), \
+         (SELECT COUNT(*) FROM calendars WHERE id = 7)",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!((connections, calendars), (0, 0));
+    let (href, etag): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT calendar_href, calendar_etag FROM bookings WHERE id = ?")
+            .bind(booking.id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        href.as_deref(),
+        Some("https://caldav.example.com/dav/personal/booking.ics")
+    );
+    assert_eq!(etag.as_deref(), Some("etag-123"));
+}
+
+#[tokio::test]
+async fn email_template_override_is_saved_and_rendered_with_allowlisted_fields() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg.clone());
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+    let body = "<p>CUSTOM {{ attendee_name }} / {{ event_title }}</p>";
+    let response = admin_request(
+        &app,
+        "POST",
+        "/admin/templates/confirmation/edit",
+        Some(&format!("csrf={csrf}&body={}", urlencoding(body))),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    let (kind, saved): (String, String) =
+        sqlx::query_as("SELECT kind, body FROM email_templates WHERE kind = 'confirmation'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(kind, "confirmation");
+    assert_eq!(saved, body);
+
+    let event = models::event_type_by_slug(store.pool(), "30min")
+        .await
+        .unwrap()
+        .unwrap();
+    let booking = models::insert_booking(
+        store.pool(),
+        event.id,
+        "2026-12-07T09:00:00",
+        "2026-12-07T09:30:00",
+        "Europe/Paris",
+        "2026-12-07T08:00:00",
+        "2026-12-07T08:30:00",
+        "Alice",
+        "alice@example.com",
+        "[\"other@example.com\"]",
+        "CONFIDENTIAL-NOTES",
+        None,
+        &models::sha256_hex("secret"),
+    )
+    .await
+    .unwrap();
+    let ctx = build_context(
+        store.pool(),
+        &booking,
+        &event,
+        &cfg,
+        RenderKind::Confirmation,
+    )
+    .await
+    .unwrap();
+    let email = render_email(RenderKind::Confirmation, &ctx, &cfg).unwrap();
+    assert!(email.html.contains("CUSTOM Alice / 30 Minute Meeting"));
+    assert!(!email.html.contains("other@example.com"));
+    assert!(!email.html.contains("CONFIDENTIAL-NOTES"));
+}
+
+#[tokio::test]
+async fn invalid_email_templates_are_rejected_and_invalid_stored_override_falls_back() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg.clone());
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+    for (kind, body) in [
+        ("confirmation", "<p>{{ notes }}</p>"),
+        ("cancellation", "<p>{{ attendees_json }}</p>"),
+        ("reschedule", "<p>{{ attendee_name }"),
+    ] {
+        let response = admin_request(
+            &app,
+            "POST",
+            &format!("/admin/templates/{kind}/edit"),
+            Some(&format!("csrf={csrf}&body={}", urlencoding(body))),
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(!response.body.contains("{{ notes }}"));
+        assert!(!response.body.contains("{{ attendees_json }}"));
+    }
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM email_templates")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+
+    sqlx::query(
+        "INSERT INTO email_templates (kind, body) VALUES ('confirmation', '<p>{{ unknown }}</p>')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let event = models::event_type_by_slug(store.pool(), "30min")
+        .await
+        .unwrap()
+        .unwrap();
+    let booking = models::insert_booking(
+        store.pool(),
+        event.id,
+        "2026-12-07T09:00:00",
+        "2026-12-07T09:30:00",
+        "Europe/Paris",
+        "2026-12-07T08:00:00",
+        "2026-12-07T08:30:00",
+        "Alice",
+        "alice@example.com",
+        "[]",
+        "",
+        None,
+        &models::sha256_hex("secret"),
+    )
+    .await
+    .unwrap();
+    let ctx = build_context(
+        store.pool(),
+        &booking,
+        &event,
+        &cfg,
+        RenderKind::Confirmation,
+    )
+    .await
+    .unwrap();
+    let email = render_email(RenderKind::Confirmation, &ctx, &cfg).unwrap();
+    assert!(email.html.contains("You're booked"));
+    assert!(!email.html.contains("{{ unknown }}"));
+
+    let page = admin_request(&app, "GET", "/admin/templates", None, Some(&cookie)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("invalid") || page.body.contains("Invalid"));
+    assert!(!page.body.contains("{{ unknown }}"));
+}
+
+#[test]
+fn validate_override_accepts_allowed_tokens_and_rejects_private_fields() {
+    assert!(validate_override("<p>{{attendee_name}} / {{ event_title }}</p>").is_ok());
+    assert!(validate_override("<p>{{ notes }}</p>").is_err());
+    assert!(validate_override("<p>{{ attendees_json }}</p>").is_err());
+}
+
+#[tokio::test]
+async fn email_template_aliases_are_not_routed() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, _csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+
+    for uri in [
+        "/admin/email-templates",
+        "/admin/email-templates/confirmation/edit",
+        "/admin/email-templates/confirmation/delete",
+    ] {
+        let response = admin_request(&app, "GET", uri, None, Some(&cookie)).await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+    let page = admin_request(&app, "GET", "/admin/templates", None, Some(&cookie)).await;
+    assert_eq!(page.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn email_template_delete_requires_session_csrf_and_confirmation() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+    sqlx::query(
+        "INSERT INTO email_templates (kind, body) VALUES ('confirmation', '<p>custom</p>')",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+
+    let anonymous = admin_request(
+        &app,
+        "POST",
+        "/admin/templates/confirmation/delete",
+        Some(&format!("csrf={csrf}&confirm=yes")),
+        None,
+    )
+    .await;
+    assert_eq!(anonymous.status, StatusCode::SEE_OTHER);
+    assert_eq!(anonymous.headers.get("location").unwrap(), "/admin/login");
+
+    for form in ["csrf=wrong&confirm=yes", "csrf=CSRF&confirm=no"] {
+        let form = form.replace("CSRF", &csrf);
+        let response = admin_request(
+            &app,
+            "POST",
+            "/admin/templates/confirmation/delete",
+            Some(&form),
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::FORBIDDEN);
+    }
+    let (count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM email_templates WHERE kind = 'confirmation'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(count, 1, "failed deletes must preserve the override");
+
+    let deleted = admin_request(
+        &app,
+        "POST",
+        "/admin/templates/confirmation/delete",
+        Some(&format!("csrf={csrf}&confirm=yes")),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::SEE_OTHER);
+    assert_eq!(deleted.headers.get("location").unwrap(), "/admin/templates");
+    let (count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM email_templates WHERE kind = 'confirmation'")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(count, 0);
+}
+
+fn urlencoding(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            b' ' => "+".to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }

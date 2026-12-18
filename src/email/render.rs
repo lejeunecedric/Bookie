@@ -136,6 +136,9 @@ pub struct EmailContext {
     /// reuse; the .ics keeps the shipped D-14 content rules, notes and
     /// all, and is deliberately outside the body whitelist).
     pub ics: Option<Vec<u8>>,
+    /// Dashboard/SQLite HTML override, loaded once while building the context.
+    /// File-based PD-35 overrides remain independent and retain precedence.
+    pub sqlite_override: Option<String>,
 }
 
 /// Build the field map for one send. Takes pre-loaded rows (the module
@@ -204,6 +207,20 @@ pub async fn build_context(
         "email context built"
     );
 
+    let sqlite_override: Option<String> = match sqlx::query_scalar(
+        "SELECT body FROM email_templates WHERE kind = ?",
+    )
+    .bind(kind.as_str())
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(error = %error, kind = kind.as_str(), "email template override load failed — trying file or embedded template");
+            None
+        }
+    };
+
     Ok(EmailContext {
         booking_id: booking.id,
         attendee_name: booking.attendee_name.clone(),
@@ -220,6 +237,7 @@ pub async fn build_context(
         old_when,
         new_when,
         ics,
+        sqlite_override,
     })
 }
 
@@ -234,7 +252,26 @@ pub fn render_email(
 ) -> Result<OutboundEmail, RenderError> {
     let subject = subject_for(kind, ctx);
     let embedded = render_embedded(kind, ctx)?;
-    let html = resolve_html(kind, ctx, cfg, embedded);
+    let html = match resolve_html(kind, ctx, cfg) {
+        Some(raw) => substitute_tokens(&raw, ctx),
+        None => {
+            if let Some(raw) = ctx.sqlite_override.as_deref() {
+                match validate_override(raw) {
+                    Ok(()) => substitute_tokens(raw, ctx),
+                    Err(_) => {
+                        tracing::warn!(
+                            booking_id = ctx.booking_id,
+                            kind = kind.as_str(),
+                            "email template override invalid — using embedded template"
+                        );
+                        embedded
+                    }
+                }
+            } else {
+                embedded
+            }
+        }
+    };
     let text = text_for(kind, ctx);
     let attachment = ctx
         .ics
@@ -437,31 +474,71 @@ fn render_embedded(kind: RenderKind, ctx: &EmailContext) -> Result<String, Rende
 // sanitized beyond that boundary, and tokens substitute into a fixed
 // field map — string replacement only, no code execution. Missing dir,
 // missing file, or an unreadable file all warn (dir path + kind only —
-// no contents logged) and fall back to the embedded template: the send
-// NEVER fails because of an override problem.
+// no contents logged) and fall back to a valid SQLite override, then the
+// embedded template: the send NEVER fails because of an override problem.
 
-fn resolve_html(
-    kind: RenderKind,
-    ctx: &EmailContext,
-    cfg: &RuntimeConfig,
-    embedded: String,
-) -> String {
-    let Some(dir) = cfg.email.template_dir.as_deref() else {
-        return embedded;
-    };
+fn resolve_html(kind: RenderKind, ctx: &EmailContext, cfg: &RuntimeConfig) -> Option<String> {
+    let dir = cfg.email.template_dir.as_deref()?;
     let path = dir.join(kind.template_file());
     match std::fs::read_to_string(&path) {
-        Ok(raw) => substitute_tokens(&raw, ctx),
+        Ok(raw) => Some(raw),
         Err(_) => {
             tracing::warn!(
                 booking_id = ctx.booking_id,
                 kind = kind.as_str(),
                 dir = %dir.display(),
-                "email template override missing or unreadable — using embedded template"
+                "email template override missing or unreadable — trying SQLite override"
             );
-            embedded
+            None
         }
     }
+}
+
+/// Validate the dashboard override vocabulary before it is persisted.
+/// Only fields present in `EmailContext` are accepted; notes and attendee
+/// collections are deliberately absent. The small scanner also rejects
+/// unmatched/malformed moustaches instead of silently rendering them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("invalid email template placeholder")]
+pub struct InvalidTemplate;
+
+pub fn validate_override(raw: &str) -> Result<(), InvalidTemplate> {
+    const ALLOWED: &[&str] = &[
+        "attendee_name",
+        "attendee_email",
+        "event_title",
+        "host_name",
+        "when",
+        "base_url",
+        "host_slug",
+        "event_slug",
+        "booking_id",
+        "countdown",
+        "reschedule_url",
+        "cancel_url",
+        "old_when",
+        "new_when",
+    ];
+    let mut rest = raw;
+    while let Some(start) = rest.find("{{") {
+        let before = &rest[..start];
+        if before.contains("}}") || before.contains("{%") || before.contains("%}") {
+            return Err(InvalidTemplate);
+        }
+        let Some(end) = rest[start + 2..].find("}}") else {
+            return Err(InvalidTemplate);
+        };
+        let token = &rest[start + 2..start + 2 + end];
+        let token = token.trim();
+        if token.is_empty() || !ALLOWED.contains(&token) || token.contains("{{") {
+            return Err(InvalidTemplate);
+        }
+        rest = &rest[start + 2 + end + 2..];
+    }
+    if rest.contains("}}") || rest.contains("{%") || rest.contains("%}") {
+        return Err(InvalidTemplate);
+    }
+    Ok(())
 }
 
 /// The PD-35 token set, hand-rolled: every `{{token}}` below is replaced
@@ -498,7 +575,7 @@ fn substitute_tokens(raw: &str, ctx: &EmailContext) -> String {
         out.push_str(&rest[..start]);
         match rest[start..].find("}}") {
             Some(end) => {
-                let token = &rest[start + 2..start + end];
+                let token = rest[start + 2..start + end].trim();
                 match token_value(token) {
                     Some(value) => out.push_str(&escape_html(&value)),
                     None => out.push_str(&rest[start..start + end + 2]),

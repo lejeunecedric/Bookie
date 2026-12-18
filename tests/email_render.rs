@@ -259,6 +259,112 @@ async fn override_dir_shadows_embedded() {
     );
 }
 
+/// PD-35 precedence: a readable file override wins over a SQLite override,
+/// including when the stored SQLite override is invalid.
+#[tokio::test]
+async fn file_override_precedes_sqlite_override_even_when_invalid() {
+    let (store, event, booking) = fixture().await;
+    let dir = temp_dir("email-override-precedence");
+    std::fs::write(
+        dir.join("confirmation.html"),
+        "<p>FILE-OVERRIDE-9c2 :: {{attendee_name}}</p>",
+    )
+    .expect("write file override");
+    let mut cfg = test_runtime_config();
+    cfg.email.template_dir = Some(dir.clone());
+    sqlx::query(
+        "INSERT INTO email_templates (kind, body) VALUES ('confirmation', '<p>SQLITE-OVERRIDE-9c2</p>')",
+    )
+    .execute(store.pool())
+    .await
+    .expect("seed SQLite override");
+
+    let ctx = build_context(
+        store.pool(),
+        &booking,
+        &event,
+        &cfg,
+        RenderKind::Confirmation,
+    )
+    .await
+    .expect("context builds");
+    let email = render_email(RenderKind::Confirmation, &ctx, &cfg).expect("render succeeds");
+    assert!(
+        email.html.contains("FILE-OVERRIDE-9c2"),
+        "file override must win: {}",
+        email.html
+    );
+    assert!(!email.html.contains("SQLITE-OVERRIDE-9c2"));
+
+    sqlx::query(
+        "UPDATE email_templates SET body = '<p>{{ notes }}</p>' WHERE kind = 'confirmation'",
+    )
+    .execute(store.pool())
+    .await
+    .expect("invalidate SQLite override");
+    let ctx = build_context(
+        store.pool(),
+        &booking,
+        &event,
+        &cfg,
+        RenderKind::Confirmation,
+    )
+    .await
+    .expect("context rebuilds");
+    let email = render_email(RenderKind::Confirmation, &ctx, &cfg).expect("render succeeds");
+    assert!(
+        email.html.contains("FILE-OVERRIDE-9c2"),
+        "invalid SQLite override must not mask the file: {}",
+        email.html
+    );
+
+    std::fs::remove_file(dir.join("confirmation.html")).expect("remove file override");
+    sqlx::query(
+        "UPDATE email_templates SET body = '<p>SQLITE-FALLBACK-9c2 :: {{attendee_name}}</p>' WHERE kind = 'confirmation'",
+    )
+    .execute(store.pool())
+    .await
+    .expect("restore valid SQLite override");
+    let ctx = build_context(
+        store.pool(),
+        &booking,
+        &event,
+        &cfg,
+        RenderKind::Confirmation,
+    )
+    .await
+    .expect("context rebuilds");
+    let email = render_email(RenderKind::Confirmation, &ctx, &cfg).expect("render succeeds");
+    assert!(
+        email.html.contains("SQLITE-FALLBACK-9c2"),
+        "missing file must fall back to valid SQLite override: {}",
+        email.html
+    );
+    assert!(email.html.contains("Alice Smith"));
+
+    sqlx::query(
+        "UPDATE email_templates SET body = '<p>{{ notes }}</p>' WHERE kind = 'confirmation'",
+    )
+    .execute(store.pool())
+    .await
+    .expect("invalidate SQLite override again");
+    let ctx = build_context(
+        store.pool(),
+        &booking,
+        &event,
+        &cfg,
+        RenderKind::Confirmation,
+    )
+    .await
+    .expect("context rebuilds");
+    let email = render_email(RenderKind::Confirmation, &ctx, &cfg).expect("render succeeds");
+    assert!(
+        email.html.contains("You're booked"),
+        "missing file plus invalid SQLite override must use embedded: {}",
+        email.html
+    );
+}
+
 /// PD-35 branch 2 (missing file): dir exists but the kind file is absent →
 /// warn + embedded fallback; rendering NEVER fails on an override problem.
 #[tokio::test]
