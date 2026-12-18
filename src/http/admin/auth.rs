@@ -263,7 +263,11 @@ where
     }
 }
 
-async fn authenticate(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+pub async fn authenticate(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let token = cookie_value(request.headers(), SESSION_COOKIE).map(str::to_string);
     let csrf_token = cookie_value(request.headers(), CSRF_COOKIE).map(str::to_string);
     let (Some(token), Some(csrf_token)) = (token, csrf_token) else {
@@ -314,7 +318,7 @@ fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     })
 }
 
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     let mut difference = u8::from(left.len() != right.len());
     for (a, b) in left.iter().zip(right) {
         difference |= a ^ b;

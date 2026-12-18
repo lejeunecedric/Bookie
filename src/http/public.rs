@@ -1596,11 +1596,7 @@ async fn render_slot(
         rule_rows = models::weekly_rules(pool).await?;
     }
     let rules: Vec<_> = rule_rows.iter().filter_map(|r| r.to_hours()).collect();
-    let overrides: Vec<_> = models::date_overrides_all(pool)
-        .await?
-        .iter()
-        .filter_map(|o| o.to_override())
-        .collect();
+    let overrides = models::date_overrides_for_event(pool, et.id).await?;
 
     // D-08: the day strip's calendar-day boundaries are visitor-zone days;
     // the busy-query window edges are HOST-zone day boundaries (PITFALLS 3)

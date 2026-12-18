@@ -2,10 +2,11 @@
 //! reaches SQL via `.bind()`; query text is static literals only) and the
 //! idempotent config→DB seeders (MoriNet `ensure_admin`/`seed_vault` idiom).
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use rand::Rng;
 use sqlx::sqlite::SqlitePool;
 use sqlx::{Executor, FromRow, Sqlite};
+use std::collections::BTreeMap;
 
 use crate::config::{CaldavSection, DateOverride, EventTypeDef, OverrideKind, WeeklyHours};
 
@@ -351,6 +352,38 @@ pub async fn date_overrides_all<'e, E: Executor<'e, Database = Sqlite>>(
     .fetch_all(exec)
     .await
     .map_err(DbError::from)
+}
+
+/// Global overrides plus the event's overrides, keyed by host-zone date.
+/// The event row wins for a date present in both scopes; unrelated events and
+/// other dates never affect this event. Both display and submission use this
+/// same domain read before calling the unchanged availability engine.
+pub async fn date_overrides_for_event<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    event_type_id: i64,
+) -> Result<Vec<DateOverride>> {
+    let rows = sqlx::query_as::<_, DateOverrideRow>(
+        "SELECT id, event_type_id, date, kind, start_hhmm, end_hhmm \
+         FROM date_overrides WHERE event_type_id IS NULL OR event_type_id = ? \
+         ORDER BY date, event_type_id",
+    )
+    .bind(event_type_id)
+    .fetch_all(exec)
+    .await
+    .map_err(DbError::from)?;
+
+    let mut merged = BTreeMap::<NaiveDate, DateOverride>::new();
+    for row in rows {
+        let Some(override_) = row.to_override() else {
+            continue;
+        };
+        if (row.event_type_id.is_none() || row.event_type_id == Some(event_type_id))
+            && (row.event_type_id == Some(event_type_id) || !merged.contains_key(&override_.date))
+        {
+            merged.insert(override_.date, override_);
+        }
+    }
+    Ok(merged.into_values().collect())
 }
 
 /// Active bookings whose derived UTC range overlaps `[from, to)` — the busy

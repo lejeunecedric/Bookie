@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Event types · Bookie admin{% endblock %}
+{% block content %}
+<section>
+  <h1>Event types</h1>
+  {% if let Some(message) = error %}
+  <p class="form-error">{{ message }}</p>
+  {% endif %}
+  <ul>
+    {% for et in event_types %}
+    <li>{{ et.title }} ({{ et.slug }}, {{ et.duration_min }} min)</li>
+    {% endfor %}
+  </ul>
+
+  <h2>New event type</h2>
+  <form method="post" action="/admin/event_types">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label>Slug <input type="text" name="slug" required></label>
+    <label>Title <input type="text" name="title" required></label>
+    <label>Description <input type="text" name="description"></label>
+    <label>Duration (minutes) <input type="number" name="duration_min" min="1" required></label>
+    <label>Slot increment (minutes) <input type="number" name="slot_increment_min" min="1" required></label>
+    <label>Buffer before (minutes) <input type="number" name="buffer_before_min" min="0"></label>
+    <label>Buffer after (minutes) <input type="number" name="buffer_after_min" min="0"></label>
+    <label>Minimum notice (minutes) <input type="number" name="min_notice_min" min="0"></label>
+    <label>Booking window (days) <input type="number" name="booking_window_days" min="0"></label>
+    <label>Video mode
+      <select name="video_mode">
+        <option value="none">None</option>
+        <option value="jitsi">Jitsi</option>
+        <option value="custom">Custom URL</option>
+        <option value="kmeet">kMeet</option>
+      </select>
+    </label>
+    <label>Jitsi host <input type="text" name="jitsi_host"></label>
+    <label>Video URL template <input type="text" name="video_url_template"></label>
+    <button class="btn" type="submit">Create event type</button>
+  </form>
+
+  <h2>Edit event types</h2>
+  {% for et in event_types %}
+  <form method="post" action="/admin/event_types/{{ et.id }}/edit">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label>Slug <input type="text" name="slug" value="{{ et.slug }}" required></label>
+    <label>Title <input type="text" name="title" value="{{ et.title }}" required></label>
+    <label>Description <input type="text" name="description" value="{{ et.description }}"></label>
+    <label>Duration (minutes) <input type="number" name="duration_min" value="{{ et.duration_min }}" min="1" required></label>
+    <label>Slot increment (minutes) <input type="number" name="slot_increment_min" value="{{ et.slot_increment_min }}" min="1" required></label>
+    <label>Buffer before (minutes) <input type="number" name="buffer_before_min" value="{{ et.buffer_before_min }}" min="0"></label>
+    <label>Buffer after (minutes) <input type="number" name="buffer_after_min" value="{{ et.buffer_after_min }}" min="0"></label>
+    <label>Minimum notice (minutes) <input type="number" name="min_notice_min" value="{{ et.min_notice_min }}" min="0"></label>
+    <label>Booking window (days) <input type="number" name="booking_window_days" value="{{ et.booking_window_days }}" min="0"></label>
+    <label>Video mode
+      <select name="video_mode">
+        <option value="none"{% if et.video_mode == "none" %} selected{% endif %}>None</option>
+        <option value="jitsi"{% if et.video_mode == "jitsi" %} selected{% endif %}>Jitsi</option>
+        <option value="custom"{% if et.video_mode == "custom" %} selected{% endif %}>Custom URL</option>
+        <option value="kmeet"{% if et.video_mode == "kmeet" %} selected{% endif %}>kMeet</option>
+      </select>
+    </label>
+    {% if let Some(host) = et.jitsi_host %}
+    <label>Jitsi host <input type="text" name="jitsi_host" value="{{ host }}"></label>
+    {% else %}
+    <label>Jitsi host <input type="text" name="jitsi_host"></label>
+    {% endif %}
+    {% if let Some(template) = et.video_url_template %}
+    <label>Video URL template <input type="text" name="video_url_template" value="{{ template }}"></label>
+    {% else %}
+    <label>Video URL template <input type="text" name="video_url_template"></label>
+    {% endif %}
+    <button class="btn" type="submit">Save event type</button>
+  </form>
+  {% endfor %}
+</section>
+{% endblock %}

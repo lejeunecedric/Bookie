@@ -129,11 +129,7 @@ pub(crate) async fn revalidate_slot(
         rule_rows = models::weekly_rules(&mut *conn).await?;
     }
     let rules: Vec<_> = rule_rows.iter().filter_map(|r| r.to_hours()).collect();
-    let overrides: Vec<_> = models::date_overrides_all(&mut *conn)
-        .await?
-        .iter()
-        .filter_map(|o| o.to_override())
-        .collect();
+    let overrides = models::date_overrides_for_event(&mut *conn, et.id).await?;
     let taken = models::active_bookings_between(&mut *conn, "0000", "9999").await?;
     let busy: Vec<Interval> = taken
         .iter()

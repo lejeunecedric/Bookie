@@ -412,3 +412,106 @@ impl SmtpTransport for GatedTransport {
         Ok(())
     }
 }
+
+// ── 06-01/06-02: admin session helpers, centralized here so every admin
+// test crate (admin_auth, dashboard_crud, …) shares one implementation ──
+
+use argon2::{Argon2, PasswordHasher};
+use axum::http::HeaderMap;
+use bookie::secrets::SecretString;
+
+/// Password whose argon2id PHC `admin_cfg` bakes into the test config.
+pub const ADMIN_PASSWORD: &str = "correct horse battery staple";
+
+/// Test config whose `[admin].password_hash` is a real argon2id PHC of
+/// `password` (same construction as the 06-01 acceptance tests).
+pub fn admin_cfg(password: &str) -> RuntimeConfig {
+    let mut fc = test_file_config();
+    let phc = Argon2::default()
+        .hash_password(password.as_bytes())
+        .expect("argon2id hash")
+        .to_string();
+    fc.admin.password_hash = SecretString::new(phc);
+    resolve(fc).expect("admin test config resolves")
+}
+
+pub struct AdminResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: String,
+}
+
+/// Drive the production router with an optional form body + Cookie header.
+pub async fn admin_request(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    form: Option<&str>,
+    cookie: Option<&str>,
+) -> AdminResponse {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if form.is_some() {
+        builder = builder.header("content-type", "application/x-www-form-urlencoded");
+    }
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", cookie);
+    }
+    let body = form.map_or_else(Body::empty, |value| Body::from(value.to_string()));
+    let response = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    AdminResponse {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    }
+}
+
+/// Extract the `bookie_admin` + `bookie_csrf` cookie pair from a login
+/// response, asserting both cookies are issued.
+pub fn session_cookie(headers: &HeaderMap) -> String {
+    let values: Vec<String> = headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter(|value| value.starts_with("bookie_admin=") || value.starts_with("bookie_csrf="))
+        .map(|value| value.split(';').next().unwrap().to_string())
+        .collect();
+    assert_eq!(values.len(), 2, "session and CSRF cookies must be issued");
+    values.join("; ")
+}
+
+pub async fn admin_login(app: &Router, password: &str) -> AdminResponse {
+    admin_request(
+        app,
+        "POST",
+        "/admin/login",
+        Some(&format!("password={password}")),
+        None,
+    )
+    .await
+}
+
+/// Log in and return (session cookie, CSRF token) for authenticated posts.
+pub async fn admin_session(app: &Router, password: &str) -> (String, String) {
+    let login = admin_login(app, password).await;
+    assert_eq!(login.status, StatusCode::SEE_OTHER);
+    let cookie = session_cookie(&login.headers);
+    let page = admin_request(app, "GET", "/admin", None, Some(&cookie)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    let csrf = page
+        .body
+        .split("name=\"csrf\" value=\"")
+        .nth(1)
+        .and_then(|tail| tail.split('"').next())
+        .expect("dashboard CSRF field")
+        .to_string();
+    (cookie, csrf)
+}

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Availability · Bookie admin{% endblock %}
+{% block content %}
+<section>
+  <h1>Availability</h1>
+  {% if let Some(message) = error %}<p class="form-error">{{ message }}</p>{% endif %}
+  <h2>Weekly hours</h2>
+  <h3>Existing rules</h3>
+  {% for rule in rules %}
+  <form method="post" action="/admin/availability/weekly">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="scope" value="{{ rule.scope }}">
+    {% if let Some(event_id) = rule.event_type_id %}<input type="hidden" name="event_type_id" value="{{ event_id }}">{% endif %}
+    <label>Day <input type="text" name="day" value="{{ rule.day }}" required></label>
+    <label>Start <input type="time" name="start" value="{{ rule.start }}" required></label>
+    <label>End <input type="time" name="end" value="{{ rule.end }}" required></label>
+    <button class="btn" type="submit">Update {{ rule.scope }} {{ rule.day }}</button>
+  </form>
+  {% endfor %}
+  <h3>Add or update a day</h3>
+  <form method="post" action="/admin/availability/weekly">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label>Scope <select name="scope"><option value="global">Global</option><option value="event">Event</option></select></label>
+    <label>Event type ID <input type="number" name="event_type_id"></label>
+    <label>Day <input type="text" name="day" required></label>
+    <label>Start <input type="time" name="start" required></label>
+    <label>End <input type="time" name="end" required></label>
+    <button class="btn" type="submit">Save weekly hours</button>
+  </form>
+  <h2>Date override</h2>
+  <form method="post" action="/admin/availability/overrides">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label>Scope <select name="scope"><option value="global">Global</option><option value="event">Event</option></select></label>
+    <label>Event type ID <input type="number" name="event_type_id"></label>
+    <label>Date <input type="date" name="date" required></label>
+    <label>Kind <select name="kind"><option value="blocked">Blocked</option><option value="custom">Custom</option></select></label>
+    <label>Start <input type="time" name="start"></label>
+    <label>End <input type="time" name="end"></label>
+    <button class="btn" type="submit">Save date override</button>
+  </form>
+</section>
+{% endblock %}
