@@ -935,7 +935,7 @@ pub async fn set_calendar_pointer<'e, E: Executor<'e, Database = Sqlite>>(
     exec: E,
     booking_id: i64,
     href: &str,
-    etag: &str,
+    etag: Option<&str>,
 ) -> Result<()> {
     sqlx::query("UPDATE bookings SET calendar_href = ?, calendar_etag = ? WHERE id = ?")
         .bind(href)
@@ -956,18 +956,19 @@ pub async fn clear_calendar_pointer(pool: &SqlitePool, booking_id: i64) -> Resul
     Ok(())
 }
 
-/// Read the pointer back; `None` when either column is NULL (a
-/// half-set pointer is treated as no pointer — fail closed).
-pub async fn calendar_pointer(
-    pool: &SqlitePool,
+/// Read the pointer back. A NULL href means no resource is known; a NULL
+/// etag preserves the href for an unconditional DELETE, while callers must
+/// require a non-empty pair before conditional update/delete operations.
+pub async fn calendar_pointer<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
     booking_id: i64,
-) -> Result<Option<(String, String)>> {
+) -> Result<Option<(String, Option<String>)>> {
     let row: Option<(Option<String>, Option<String>)> =
         sqlx::query_as("SELECT calendar_href, calendar_etag FROM bookings WHERE id = ?")
             .bind(booking_id)
-            .fetch_optional(pool)
+            .fetch_optional(exec)
             .await?;
-    Ok(row.and_then(|(href, etag)| Some((href?, etag?))))
+    Ok(row.and_then(|(href, etag)| Some((href?, etag))))
 }
 
 /// Calendars opted into write-back (D-28): (id, url, display_name)

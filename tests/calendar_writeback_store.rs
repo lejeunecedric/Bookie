@@ -56,7 +56,7 @@ async fn pointer_roundtrip_is_null_by_default() {
     // set → get round-trips through the accessor layer.
     let href = "https://cal.example/ns/booking.ics";
     let etag = "\"v1-etag\"";
-    models::set_calendar_pointer(store.pool(), booking_id, href, etag)
+    models::set_calendar_pointer(store.pool(), booking_id, href, Some(etag))
         .await
         .expect("set pointer");
     let got = models::calendar_pointer(store.pool(), booking_id)
@@ -64,7 +64,7 @@ async fn pointer_roundtrip_is_null_by_default() {
         .expect("get pointer")
         .expect("pointer must be Some after set");
     assert_eq!(got.0, href);
-    assert_eq!(got.1, etag);
+    assert_eq!(got.1.as_deref(), Some(etag));
 }
 
 /// TM-P5-04a / D-31: etags are stored and returned BYTE-FOR-BYTE — no
@@ -78,7 +78,7 @@ async fn etag_roundtrip_is_verbatim() {
     // Raw string: W/"odd \"value\" with spaces" — quotes, spaces,
     // backslashes, and a percent-encoded unicode href.
     let odd_etag = r#"W/"odd \"value\" with spaces""#;
-    models::set_calendar_pointer(store.pool(), booking_id, odd_href, odd_etag)
+    models::set_calendar_pointer(store.pool(), booking_id, odd_href, Some(odd_etag))
         .await
         .expect("set odd pointer");
     let got = models::calendar_pointer(store.pool(), booking_id)
@@ -86,12 +86,16 @@ async fn etag_roundtrip_is_verbatim() {
         .expect("get pointer")
         .expect("pointer must be Some");
     assert_eq!(got.0, odd_href, "href must round-trip byte-for-byte");
-    assert_eq!(got.1, odd_etag, "etag must round-trip byte-for-byte");
+    assert_eq!(
+        got.1.as_deref(),
+        Some(odd_etag),
+        "etag must round-trip byte-for-byte"
+    );
 
     // Second set overwrites both columns.
     let href2 = "https://cal.example/ns/v2.ics";
     let etag2 = "\"v2\"";
-    models::set_calendar_pointer(store.pool(), booking_id, href2, etag2)
+    models::set_calendar_pointer(store.pool(), booking_id, href2, Some(etag2))
         .await
         .expect("overwrite pointer");
     let got2 = models::calendar_pointer(store.pool(), booking_id)
@@ -99,7 +103,7 @@ async fn etag_roundtrip_is_verbatim() {
         .expect("get pointer")
         .expect("pointer must be Some after overwrite");
     assert_eq!(got2.0, href2);
-    assert_eq!(got2.1, etag2);
+    assert_eq!(got2.1.as_deref(), Some(etag2));
 }
 
 /// The cancel-retry path (05-05/05-06) relies on clear resetting BOTH
@@ -111,7 +115,7 @@ async fn clear_pointer_sets_both_null() {
         store.pool(),
         booking_id,
         "https://cal.example/ns/x.ics",
-        "\"x\"",
+        Some("\"x\""),
     )
     .await
     .expect("set pointer");

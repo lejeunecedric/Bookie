@@ -171,7 +171,7 @@ async fn orphan_detected_when_booking_gone() {
         &pool,
         b1,
         &format!("{}/dav/work/bookie-{b1}@bookie.ics", mock.uri()),
-        "etag-1",
+        Some("etag-1"),
     )
     .await
     .unwrap();
@@ -283,7 +283,7 @@ async fn second_pass_resolves_cleared_issues() {
     assert_eq!(issues(&pool).await.len(), 1);
 
     // Fix the state: the pointer now exists (the write landed).
-    models::set_calendar_pointer(&pool, b1, "https://cal.example.com/x.ics", "etag")
+    models::set_calendar_pointer(&pool, b1, "https://cal.example.com/x.ics", Some("etag"))
         .await
         .unwrap();
     let report = reconcile_once(&pool, &cfg, fixed_now())

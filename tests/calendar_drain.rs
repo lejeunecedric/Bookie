@@ -297,8 +297,67 @@ async fn saga_create_stores_pointer_and_done() {
             "https://caldav.example.com/dav/work/bookie-".to_string()
                 + &booking_id.to_string()
                 + "@bookie.ics",
-            "W/\"v1\"".to_string()
+            Some("W/\"v1\"".to_string())
         )
+    );
+}
+
+/// A successful create without an ETag must leave the pointer incomplete,
+/// not persist an empty etag that would produce an empty If-Match later.
+#[tokio::test]
+async fn saga_create_without_etag_keeps_href_without_etag() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    let writer = FakeWriter::new();
+    writer.script_create(WriteOutcome::Written { etag: None });
+    let row = sending_row(1, booking_id, "calendar_create", now);
+
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    assert_eq!(outcome, SagaOutcome::Done);
+
+    let (href, etag): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT calendar_href, calendar_etag FROM bookings WHERE id = ?")
+            .bind(booking_id)
+            .fetch_one(&pool)
+            .await
+            .expect("pointer columns");
+    assert!(
+        href.is_some(),
+        "the successful create keeps its resource URL"
+    );
+    assert!(
+        etag.is_none(),
+        "an absent response ETag must be stored as NULL"
+    );
+}
+
+/// A successful update without an ETag must not replace a valid pointer
+/// with href + empty string, which would later send an empty If-Match.
+#[tokio::test]
+async fn saga_update_without_etag_does_not_store_empty_etag() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    let href = format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics");
+    models::set_calendar_pointer(&pool, booking_id, &href, Some("W/\"old\""))
+        .await
+        .expect("seed pointer");
+    let writer = FakeWriter::new();
+    writer.script_update(WriteOutcome::Written { etag: None });
+    let row = sending_row(1, booking_id, "calendar_update", now);
+
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    assert_eq!(outcome, SagaOutcome::Done);
+
+    let (stored_href, etag): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT calendar_href, calendar_etag FROM bookings WHERE id = ?")
+            .bind(booking_id)
+            .fetch_one(&pool)
+            .await
+            .expect("pointer columns");
+    assert_eq!(stored_href.as_deref(), Some(href.as_str()));
+    assert!(
+        etag.is_none(),
+        "an absent response ETag must be stored as NULL"
     );
 }
 
@@ -333,7 +392,11 @@ async fn saga_create_conflict_falls_through_to_update() {
         .await
         .expect("pointer read")
         .expect("pointer stored from the update");
-    assert_eq!(pointer.1, "W/\"v2\"", "etag from the update wins");
+    assert_eq!(
+        pointer.1.as_deref(),
+        Some("W/\"v2\""),
+        "etag from the update wins"
+    );
 }
 
 /// calendar_update → PreconditionFailed: ONE re-read + ONE in-pass retry;
@@ -343,7 +406,7 @@ async fn saga_update_412_rereads_then_retries_once() {
     let (store, cfg, booking_id, now) = fixture(true).await;
     let pool = store.pool().clone();
     let href = "https://caldav.example.com/dav/work/bookie-x@bookie.ics";
-    models::set_calendar_pointer(&pool, booking_id, href, "W/\"stale\"")
+    models::set_calendar_pointer(&pool, booking_id, href, Some("W/\"stale\""))
         .await
         .expect("seed pointer");
     let writer = FakeWriter::new();
@@ -377,7 +440,11 @@ async fn saga_update_412_rereads_then_retries_once() {
         .await
         .expect("pointer read")
         .expect("pointer stored");
-    assert_eq!(pointer.1, "W/\"v3\"", "final etag from the retried update");
+    assert_eq!(
+        pointer.1.as_deref(),
+        Some("W/\"v3\""),
+        "final etag from the retried update"
+    );
 }
 
 /// calendar_update → 412 then the retry ALSO fails: Retry outcome (the
@@ -387,7 +454,7 @@ async fn saga_update_412_second_failure_is_retry() {
     let (store, cfg, booking_id, now) = fixture(true).await;
     let pool = store.pool().clone();
     let href = "https://caldav.example.com/dav/work/bookie-x@bookie.ics";
-    models::set_calendar_pointer(&pool, booking_id, href, "W/\"stale\"")
+    models::set_calendar_pointer(&pool, booking_id, href, Some("W/\"stale\""))
         .await
         .expect("seed pointer");
     let writer = FakeWriter::new();
@@ -412,7 +479,7 @@ async fn saga_update_event_gone_recreates() {
     let (store, cfg, booking_id, now) = fixture(true).await;
     let pool = store.pool().clone();
     let href = "https://caldav.example.com/dav/work/bookie-x@bookie.ics";
-    models::set_calendar_pointer(&pool, booking_id, href, "W/\"stale\"")
+    models::set_calendar_pointer(&pool, booking_id, href, Some("W/\"stale\""))
         .await
         .expect("seed pointer");
     let writer = FakeWriter::new();
@@ -451,7 +518,7 @@ async fn saga_delete_404_clears_pointer_and_done() {
     let (store, cfg, booking_id, now) = fixture(true).await;
     let pool = store.pool().clone();
     let href = "https://caldav.example.com/dav/work/bookie-x@bookie.ics";
-    models::set_calendar_pointer(&pool, booking_id, href, "W/\"stale\"")
+    models::set_calendar_pointer(&pool, booking_id, href, Some("W/\"stale\""))
         .await
         .expect("seed pointer");
     let writer = FakeWriter::new();
@@ -598,7 +665,7 @@ async fn create_flow_puts_inm_star_and_stores_pointer() {
         pointer,
         (
             format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics"),
-            "W/\"drain-v1\"".to_string()
+            Some("W/\"drain-v1\"".to_string())
         )
     );
 }
@@ -643,7 +710,7 @@ async fn create_conflict_falls_through_to_update() {
         .await
         .expect("pointer read")
         .expect("pointer stored");
-    assert_eq!(pointer.1, "W/\"drain-v2\"");
+    assert_eq!(pointer.1.as_deref(), Some("W/\"drain-v2\""));
 }
 
 /// A 412 update re-reads once, persists the fresh etag, and retries once.
@@ -652,7 +719,7 @@ async fn update_412_rereads_then_retries_once() {
     let (store, cfg, booking_id, now) = fixture(true).await;
     let pool = store.pool().clone();
     let href = format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics");
-    models::set_calendar_pointer(&pool, booking_id, &href, "W/\"stale\"")
+    models::set_calendar_pointer(&pool, booking_id, &href, Some("W/\"stale\""))
         .await
         .expect("seed pointer");
     seed_outbox_row(&pool, booking_id, "calendar_update", now).await;
@@ -688,7 +755,7 @@ async fn update_412_rereads_then_retries_once() {
         .await
         .expect("pointer read")
         .expect("pointer stored");
-    assert_eq!(pointer.1, "W/\"drain-v3\"");
+    assert_eq!(pointer.1.as_deref(), Some("W/\"drain-v3\""));
 }
 
 /// A second 412 exhausts the one-in-pass budget and uses the shared PD-31
@@ -698,7 +765,7 @@ async fn update_412_second_failure_backs_off() {
     let (store, cfg, booking_id, now) = fixture(true).await;
     let pool = store.pool().clone();
     let href = format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics");
-    models::set_calendar_pointer(&pool, booking_id, &href, "W/\"stale\"")
+    models::set_calendar_pointer(&pool, booking_id, &href, Some("W/\"stale\""))
         .await
         .expect("seed pointer");
     seed_outbox_row(&pool, booking_id, "calendar_update", now).await;
@@ -729,7 +796,7 @@ async fn update_412_event_gone_recreates() {
     let (store, cfg, booking_id, now) = fixture(true).await;
     let pool = store.pool().clone();
     let href = format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics");
-    models::set_calendar_pointer(&pool, booking_id, &href, "W/\"stale\"")
+    models::set_calendar_pointer(&pool, booking_id, &href, Some("W/\"stale\""))
         .await
         .expect("seed pointer");
     seed_outbox_row(&pool, booking_id, "calendar_update", now).await;
@@ -759,7 +826,7 @@ async fn update_412_event_gone_recreates() {
         .expect("pointer read")
         .expect("pointer replaced");
     assert_eq!(pointer.0, href);
-    assert_eq!(pointer.1, "W/\"drain-v4\"");
+    assert_eq!(pointer.1.as_deref(), Some("W/\"drain-v4\""));
 }
 
 /// DELETE 404 is idempotent success and clears the pointer (D-31).
@@ -768,7 +835,7 @@ async fn delete_404_is_success() {
     let (store, cfg, booking_id, now) = fixture(true).await;
     let pool = store.pool().clone();
     let href = format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics");
-    models::set_calendar_pointer(&pool, booking_id, &href, "W/\"stale\"")
+    models::set_calendar_pointer(&pool, booking_id, &href, Some("W/\"stale\""))
         .await
         .expect("seed pointer");
     seed_outbox_row(&pool, booking_id, "calendar_delete", now).await;
@@ -825,6 +892,28 @@ async fn failed_write_never_touches_booking_status() {
     assert_eq!(row.attempts, outbox::MAX_ATTEMPTS as i64);
     assert_eq!(row.last_error.as_deref(), Some("server_error"));
     assert_eq!(booking_status(&pool, booking_id).await, "confirmed");
+}
+
+/// A stored href without an ETag is a valid unconditional delete target;
+/// it must not be treated as no pointer and skipped.
+#[tokio::test]
+async fn saga_delete_without_etag_sends_plain_delete() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    let href = format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics");
+    sqlx::query("UPDATE bookings SET calendar_href = ?, calendar_etag = NULL WHERE id = ?")
+        .bind(&href)
+        .bind(booking_id)
+        .execute(&pool)
+        .await
+        .expect("seed href without etag");
+    let writer = FakeWriter::new();
+    writer.script_delete(WriteOutcome::Written { etag: None });
+    let row = sending_row(1, booking_id, "calendar_delete", now);
+
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    assert_eq!(outcome, SagaOutcome::Done);
+    assert_eq!(writer.calls(), vec![format!("delete:{href}@none")]);
 }
 
 /// Unknown free-TEXT calendar kinds dead-letter with a static class and

@@ -389,7 +389,11 @@ async fn confirm_books_and_puts_vevent_with_inm_star() {
         pointer.0,
         format!("{}/dav/work/bookie-{booking_id}@bookie.ics", h.mock.uri())
     );
-    assert_eq!(pointer.1, r#"W/"v 1""#, "etag captured verbatim");
+    assert_eq!(
+        pointer.1.as_deref(),
+        Some(r#"W/"v 1""#),
+        "etag captured verbatim"
+    );
 
     let row = outbox_row(&h.pool, booking_id, "calendar_create").await;
     assert_eq!(row.status, "done");
@@ -436,7 +440,8 @@ async fn reschedule_puts_with_verbatim_if_match() {
         .expect("pointer read")
         .expect("pointer stored");
     assert_eq!(
-        pointer.1, r#"W/"v2""#,
+        pointer.1.as_deref(),
+        Some(r#"W/"v2""#),
         "pointer refreshed from the response"
     );
     let row = outbox_row(&h.pool, booking_id, "calendar_update").await;
@@ -492,7 +497,8 @@ async fn update_412_rereads_and_retries_once_at_the_wire() {
         .expect("pointer read")
         .expect("pointer stored");
     assert_eq!(
-        pointer.1, r#""fresh""#,
+        pointer.1.as_deref(),
+        Some(r#""fresh""#),
         "stored etag == fresh byte-for-byte"
     );
     let row = outbox_row(&h.pool, booking_id, "calendar_update").await;
@@ -919,7 +925,12 @@ async fn stored_etag_roundtrips_byte_for_byte() {
         .await
         .expect("pointer read")
         .expect("pointer stored");
-    assert_eq!(pointer.1, ODD, "stored etag verbatim: {:?}", pointer.1);
+    assert_eq!(
+        pointer.1.as_deref(),
+        Some(ODD),
+        "stored etag verbatim: {:?}",
+        pointer.1
+    );
 
     // An update replays it byte-for-byte on the wire. The mount matcher
     // itself pins the verbatim value: a transformed etag would not match
@@ -943,5 +954,9 @@ async fn stored_etag_roundtrips_byte_for_byte() {
         .await
         .expect("pointer read")
         .expect("pointer stored");
-    assert_eq!(pointer.1, r#"W/"v2""#, "pointer refreshed verbatim");
+    assert_eq!(
+        pointer.1.as_deref(),
+        Some(r#"W/"v2""#),
+        "pointer refreshed verbatim"
+    );
 }

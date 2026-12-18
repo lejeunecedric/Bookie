@@ -369,7 +369,7 @@ async fn reschedule_seeds_update_when_pointer_stored() {
         &pool,
         booking_id,
         "https://cal.example.com/cal/event.ics",
-        "\"etag-1\"",
+        Some("\"etag-1\""),
     )
     .await
     .expect("set pointer");

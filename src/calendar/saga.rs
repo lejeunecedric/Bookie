@@ -167,20 +167,24 @@ pub async fn execute_calendar_row(
             do_create(pool, writer, ctx, &booking, &uid, &create_href, &body).await
         }
         "calendar_update" => match (&booking.calendar_href, &booking.calendar_etag) {
-            // No stored pointer ⇒ treat as create (a move that never
-            // landed creates).
+            // No stored pointer or no non-empty etag ⇒ create. An empty
+            // etag is invalid for If-Match and must never reach the writer.
             (None, _) | (_, None) => {
                 do_create(pool, writer, ctx, &booking, &uid, &create_href, &body).await
             }
-            (Some(href), Some(etag)) => {
+            (Some(href), Some(etag)) if !etag.is_empty() => {
                 do_update(pool, writer, ctx, &booking, href, etag, &body).await
             }
+            _ => do_create(pool, writer, ctx, &booking, &uid, &create_href, &body).await,
         },
         "calendar_delete" => match (&booking.calendar_href, &booking.calendar_etag) {
-            // No pointer ⇒ nothing was ever written; Done without any
-            // writer call (the 05-06 cancel no-op leg).
-            (None, _) | (_, None) => SagaOutcome::Done,
-            (Some(href), Some(etag)) => do_delete(pool, writer, ctx, &booking, href, etag).await,
+            // No href ⇒ nothing was ever written; Done without any writer
+            // call. A known href without an etag is a valid unconditional
+            // DELETE; only conditional delete requires a non-empty pair.
+            (None, _) => SagaOutcome::Done,
+            (Some(href), etag) => {
+                do_delete(pool, writer, ctx, &booking, href, etag.as_deref()).await
+            }
         },
         // The kind column is free TEXT (0003): an unknown calendar_* kind
         // is a terminal static class, never echoed (PD-42).
@@ -234,13 +238,8 @@ async fn do_create(
     };
     match writer.create(rebuild(), uid, body).await {
         WriteOutcome::Written { etag } => {
-            if let Err(e) = models::set_calendar_pointer(
-                pool,
-                booking.id,
-                create_href,
-                etag.as_deref().unwrap_or(""),
-            )
-            .await
+            if let Err(e) =
+                models::set_calendar_pointer(pool, booking.id, create_href, etag.as_deref()).await
             {
                 tracing::warn!(booking_id = booking.id, error = %e, "set_calendar_pointer failed");
                 return SagaOutcome::Retry(CLASS_STORE.to_string());
@@ -253,7 +252,8 @@ async fn do_create(
             match writer.read_etag(rebuild(), create_href).await {
                 ReadOutcome::Found { etag } => {
                     if let Err(e) =
-                        models::set_calendar_pointer(pool, booking.id, create_href, &etag).await
+                        models::set_calendar_pointer(pool, booking.id, create_href, Some(&etag))
+                            .await
                     {
                         tracing::warn!(booking_id = booking.id, error = %e, "set_calendar_pointer failed");
                         return SagaOutcome::Retry(CLASS_STORE.to_string());
@@ -307,8 +307,7 @@ async fn do_update(
     match writer.update(rebuild(), href, etag, body).await {
         WriteOutcome::Written { etag: new } => {
             if let Err(e) =
-                models::set_calendar_pointer(pool, booking.id, href, new.as_deref().unwrap_or(""))
-                    .await
+                models::set_calendar_pointer(pool, booking.id, href, new.as_deref()).await
             {
                 tracing::warn!(booking_id = booking.id, error = %e, "set_calendar_pointer failed");
                 return SagaOutcome::Retry(CLASS_STORE.to_string());
@@ -322,20 +321,16 @@ async fn do_update(
             match writer.read_etag(rebuild(), href).await {
                 ReadOutcome::Found { etag: fresh } => {
                     if let Err(e) =
-                        models::set_calendar_pointer(pool, booking.id, href, &fresh).await
+                        models::set_calendar_pointer(pool, booking.id, href, Some(&fresh)).await
                     {
                         tracing::warn!(booking_id = booking.id, error = %e, "set_calendar_pointer failed");
                         return SagaOutcome::Retry(CLASS_STORE.to_string());
                     }
                     match writer.update(rebuild(), href, &fresh, body).await {
                         WriteOutcome::Written { etag: new } => {
-                            if let Err(e) = models::set_calendar_pointer(
-                                pool,
-                                booking.id,
-                                href,
-                                new.as_deref().unwrap_or(""),
-                            )
-                            .await
+                            if let Err(e) =
+                                models::set_calendar_pointer(pool, booking.id, href, new.as_deref())
+                                    .await
                             {
                                 tracing::warn!(booking_id = booking.id, error = %e, "set_calendar_pointer failed");
                                 return SagaOutcome::Retry(CLASS_STORE.to_string());
@@ -396,7 +391,7 @@ async fn do_delete(
     ctx: CalWriteCtx<'_>,
     booking: &BookingRow,
     href: &str,
-    etag: &str,
+    etag: Option<&str>,
 ) -> SagaOutcome {
     let CalWriteCtx {
         username,
@@ -410,11 +405,16 @@ async fn do_delete(
         base_url,
         allow_private,
     };
-    match writer.delete(rebuild(), href, Some(etag)).await {
+    match writer
+        .delete(rebuild(), href, etag.filter(|etag| !etag.is_empty()))
+        .await
+    {
         WriteOutcome::Written { .. } | WriteOutcome::NotFound => clear_pointer(pool, booking).await,
         WriteOutcome::PreconditionFailed => match writer.read_etag(rebuild(), href).await {
             ReadOutcome::Found { etag: fresh } => {
-                if let Err(e) = models::set_calendar_pointer(pool, booking.id, href, &fresh).await {
+                if let Err(e) =
+                    models::set_calendar_pointer(pool, booking.id, href, Some(&fresh)).await
+                {
                     tracing::warn!(booking_id = booking.id, error = %e, "set_calendar_pointer failed");
                     return SagaOutcome::Retry(CLASS_STORE.to_string());
                 }
