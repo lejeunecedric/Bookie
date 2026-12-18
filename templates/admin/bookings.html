@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Bookings · Bookie admin{% endblock %}
+{% block content %}
+<section>
+  <h1>Bookings</h1>
+  {% if bookings.is_empty() %}
+  <p>No bookings yet.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr><th>Booking</th><th>Attendee</th><th>Start</th><th>Status</th><th>Calendar sync</th><th>Actions</th></tr>
+    </thead>
+    <tbody>
+      {% for booking in bookings %}
+      <tr>
+        <td>#{{ booking.id }}</td>
+        <td>{{ booking.attendee_name }}</td>
+        <td>{{ booking.local_start }}</td>
+        <td>{{ booking.status }}</td>
+        <td><span class="sync-{{ booking.sync.state }}">{{ booking.sync.message }}</span></td>
+        <td>
+          {% if booking.status == "pending" %}
+          <a href="/admin/bookings/{{ booking.id }}/cancel">Cancel booking</a>
+          {% endif %}
+          {% if booking.status == "confirmed" %}
+          <a href="/admin/bookings/{{ booking.id }}/cancel">Cancel booking</a>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

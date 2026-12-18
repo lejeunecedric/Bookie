@@ -298,6 +298,77 @@ pub enum RescheduleError {
     Booking(BookingError),
 }
 
+/// Cancellation counts returned by the shared service primitive. Counts are
+/// for diagnostics only; no attendee data or tokens are logged.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CancelCounts {
+    pub retired_reminders: u64,
+    pub retired_calendar_rows: u64,
+}
+
+/// Cancel a booking inside an ALREADY OPEN transaction.
+///
+/// This primitive intentionally does not begin, commit, or roll back the
+/// caller's transaction. The public tokenized handler can therefore consume
+/// its token in the same `BEGIN IMMEDIATE`, while the admin wrapper opens and
+/// commits its own transaction around this same primitive.
+pub async fn cancel_in_tx(
+    conn: &mut SqliteConnection,
+    booking_id: i64,
+    now: DateTime<Utc>,
+    cancellation_email_enabled: bool,
+) -> DbResult<CancelCounts> {
+    let now_str = now.format(DATETIME_FMT).to_string();
+    models::cancel_booking(&mut *conn, booking_id, &now_str).await?;
+
+    let retired_reminders = outbox::cancel_pending_reminders(&mut *conn, booking_id).await?;
+    if cancellation_email_enabled {
+        outbox::seed_notice(&mut *conn, booking_id, "cancellation", now).await?;
+        tracing::debug!(
+            booking_id,
+            kind = "cancellation",
+            "cancellation notice seeded in cancel transaction"
+        );
+    }
+
+    let mut retired_calendar_rows = 0;
+    if outbox::write_back_enabled(&mut *conn).await? {
+        outbox::seed_notice(&mut *conn, booking_id, "calendar_delete", now).await?;
+        retired_calendar_rows =
+            outbox::cancel_pending_calendar_rows(&mut *conn, booking_id).await?;
+        tracing::debug!(
+            booking_id,
+            retired_calendar_rows,
+            "pending calendar rows retired + calendar_delete seeded in cancel transaction (CR-01, D-29)"
+        );
+    }
+
+    tracing::debug!(
+        booking_id,
+        retired_reminders,
+        "pending reminders retired in cancel transaction (CR-01)"
+    );
+    Ok(CancelCounts {
+        retired_reminders,
+        retired_calendar_rows,
+    })
+}
+
+/// Cancel a booking through the pool: acquire a connection, open one
+/// `BEGIN IMMEDIATE`, run [`cancel_in_tx`], and commit exactly once.
+pub async fn cancel(
+    pool: &SqlitePool,
+    booking_id: i64,
+    now: DateTime<Utc>,
+    cancellation_email_enabled: bool,
+) -> DbResult<CancelCounts> {
+    let mut conn = pool.acquire().await?;
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+    let counts = cancel_in_tx(&mut tx, booking_id, now, cancellation_email_enabled).await?;
+    tx.commit().await?;
+    Ok(counts)
+}
+
 /// Reschedule the booking to `local_start` (BOOK-04 / D-17): ONE
 /// `BEGIN IMMEDIATE` around the WHOLE move (TM-P4-04) —
 /// `tokens::verify_and_consume_in_tx` is the atomic single-use arbiter

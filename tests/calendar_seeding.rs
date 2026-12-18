@@ -16,6 +16,7 @@ use axum::Router;
 use axum::http::StatusCode;
 use bookie::db::outbox::{self, OutboxRow};
 use common::*;
+use sqlx::Row;
 use sqlx::sqlite::SqlitePool;
 
 /// Fetch every outbox row (house style: SQL via the store's pool).
@@ -241,6 +242,112 @@ async fn write_back_enabled_gate_follows_the_count() {
 }
 
 // ── Task 2: book/reschedule/cancel flow seeding ───────────────────────────
+
+/// CAL-05 cancellation parity: with write-back enabled, the public token
+/// cancellation preserves the booking/outbox saga rows and consumes its token.
+/// This is a coverage lock for the shared booking::service cancellation path.
+#[tokio::test]
+async fn public_cancel_preserves_booking_outbox_saga_and_consumes_token() {
+    let cfg = test_runtime_config();
+    let cancellation_email = cfg.email.cancellation.enabled;
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    enable_write_back(&pool).await;
+    let app = router_for(store, cfg);
+
+    let (booking_id, body) = book_and_confirm(&app, "2026-12-07T10:00:00", "Alice").await;
+    // Seed pending rows directly: book() only seeds reminders whose fire time
+    // is in the future, and the fixed test slot is too close.
+    sqlx::query(
+        "INSERT INTO email_outbox (booking_id, kind, status, attempts, next_retry_at) \
+         VALUES (?, 'reminder_24h', 'pending', 0, '2026-12-08T09:00:00')",
+    )
+    .bind(booking_id)
+    .execute(&pool)
+    .await
+    .expect("seed pending reminder");
+    let cancel_url = extract_link(&body, "Cancel");
+    let token = cancel_url.split("?t=").nth(1).expect("cancel token in URL");
+    let (status, _page) = get(&app, &cancel_url).await;
+    assert_eq!(status, StatusCode::OK, "cancel must succeed");
+
+    let (status, cancelled_at): (String, Option<String>) =
+        sqlx::query_as("SELECT status, cancelled_at FROM bookings WHERE id = ?")
+            .bind(booking_id)
+            .fetch_one(&pool)
+            .await
+            .expect("booking row");
+    assert_eq!(status, "cancelled");
+    assert!(cancelled_at.is_some());
+
+    let token_used: Option<String> =
+        sqlx::query("SELECT used_at FROM booking_tokens WHERE booking_id = ? AND kind = 'cancel'")
+            .bind(booking_id)
+            .fetch_one(&pool)
+            .await
+            .expect("cancel token row")
+            .get("used_at");
+    assert!(
+        token_used.is_some(),
+        "the cancel token must be consumed in the same transaction"
+    );
+
+    let rows = outbox_rows(&pool).await;
+    let deletes: Vec<&OutboxRow> = rows
+        .iter()
+        .filter(|r| r.booking_id == booking_id && r.kind == "calendar_delete")
+        .collect();
+    assert_eq!(
+        deletes.len(),
+        1,
+        "exactly one calendar_delete row: {rows:?}"
+    );
+    assert_eq!(deletes[0].status, "pending");
+
+    let retired: Vec<&OutboxRow> = rows
+        .iter()
+        .filter(|r| {
+            r.booking_id == booking_id
+                && (r.kind == "calendar_create" || r.kind == "reminder_24h")
+                && r.status == "dead"
+        })
+        .collect();
+    assert_eq!(
+        retired.len(),
+        2,
+        "calendar and reminder rows retired: {rows:?}"
+    );
+    assert!(
+        retired
+            .iter()
+            .all(|r| r.last_error.as_deref() == Some("booking cancelled"))
+    );
+
+    let confirmation = rows
+        .iter()
+        .find(|r| r.booking_id == booking_id && r.kind == "confirmation")
+        .expect("confirmation row untouched");
+    assert_eq!(confirmation.status, "pending");
+    let cancellation = rows
+        .iter()
+        .find(|r| r.booking_id == booking_id && r.kind == "cancellation");
+    if cancellation_email {
+        assert_eq!(
+            cancellation.expect("cancellation email row").status,
+            "pending"
+        );
+    } else {
+        assert!(cancellation.is_none(), "disabled ⇒ no cancellation row");
+    }
+
+    // Replaying the consumed link must not create another saga row.
+    let (status, _page) = get(&app, &cancel_url).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(outbox_rows(&pool).await.len(), rows.len());
+
+    // Keep the token binding explicit even if the URL format changes.
+    assert!(!token.is_empty());
+}
 
 /// Helper: book a slot through the real handler and follow the confirmation
 /// Location. Returns (booking_id, confirmation body).
