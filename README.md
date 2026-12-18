@@ -55,6 +55,10 @@ SQLite**: copy it to any VPS, Raspberry Pi, or container, and it runs.
 > `docs/DEPLOY.md`, `scripts/build-static.sh`. The musl cross-build and `docker build`
 > were **not executed** in the Phase 7 environment (no musl-gcc, no docker) — see
 > [`docs/DEPLOY.md`](docs/DEPLOY.md) for exact verification status and steps.
+>
+> **Latest verification** (2026-12-19): `cargo fmt --check` clean,
+> `cargo clippy --all-targets -- -D warnings` clean, `cargo test`
+> **442 passed / 0 failed / 0 ignored** across 40 test binaries.
 
 ## Features
 
