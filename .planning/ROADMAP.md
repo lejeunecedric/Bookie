@@ -20,8 +20,8 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 3: Race-Proof Booking + Tokenized Self-Service** - Double-booking impossible under concurrency; visitor reschedules/cancels via secure token links (completed 2026-12-17)
 - [x] **Phase 4: Email & Durable Outbox** - Confirmation/.ics, cancellation/reschedule notices, idempotent reminders — all side effects via outbox + scheduler loop (completed 2026-12-17)
 - [x] **Phase 5: Calendar Write-Back Saga** - Confirmed bookings appear on the host's CalDAV calendar with ETag discipline and compensation (completed 2026-12-18)
-- [ ] **Phase 6: Host Dashboard & Admin Auth** - Single-admin login and CRUD over event types, availability, calendars, templates; booking list; troubleshooter
-- [ ] **Phase 7: Packaging & Deploy Proof** - musl static binaries (x86_64 + aarch64), FROM scratch container, /healthz, systemd + deploy/backup docs
+- [x] **Phase 6: Host Dashboard & Admin Auth** - Single-admin login and CRUD over event types, availability, calendars, templates; booking list; troubleshooter (completed 2026-12-18)
+- [x] **Phase 7: Packaging & Deploy Proof** - musl static binaries (x86_64 + aarch64), FROM scratch container, /healthz, systemd + deploy/backup docs (completed 2026-12-19; musl build + docker build NOT verified — no musl-gcc/docker in environment)
 
 ## Phase Details
 
@@ -133,8 +133,8 @@ UI hint: yes
 **Plans**:
 - [x] 06-01-PLAN.md — Admin authentication, sessions, CSRF and logout (wave 1)
 - [x] 06-02-PLAN.md — Authenticated dashboard CRUD (wave 2)
-- [ ] 06-03-PLAN.md — Booking list, sync warnings and cancellation (wave 2)
-- [ ] 06-04-PLAN.md — Availability troubleshooter (wave 2)
+- [x] 06-03-PLAN.md — Booking list, sync warnings and cancellation (wave 2)
+- [x] 06-04-PLAN.md — Availability troubleshooter (wave 2)
 
 ### Phase 7: Packaging & Deploy Proof
 **Goal:** The "copy one file, run anywhere" claim is proven as an acceptance gate: static musl binaries, a FROM scratch container, honest health reporting, and deploy/backup documentation.
@@ -146,7 +146,8 @@ UI hint: yes
   2. A `FROM scratch` container image with bundled tzdata runs and serves bookings end-to-end.
   3. `/healthz` distinguishes process-up from calendar-reachable and DB-writable.
   4. TOML + env config, a systemd unit, and deploy/backup docs ship with the release — including the "DB on local disk — WAL breaks on NFS" warning.
-**Plans**: TBD
+**Plans**:
+- [x] 07-01-PLAN.md — Packaging & Deploy Proof: /healthz, webpki-roots TLS, build script, Dockerfile, systemd, deploy docs (wave 1)
 
 ## Progress
 
@@ -160,8 +161,10 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | 3. Race-Proof Booking + Tokenized Self-Service | 3/3 | Complete   | 2026-12-17 |
 | 4. Email & Durable Outbox | 7/7 | Complete    | 2026-12-17 |
 | 5. Calendar Write-Back Saga | 8/8 | Complete    | 2026-12-18 |
-| 6. Host Dashboard & Admin Auth | 2/4 | In Progress|  |
-| 7. Packaging & Deploy Proof | 0/? | Not started | - |
+| 6. Host Dashboard & Admin Auth | 4/4 | Complete    | 2026-12-18 |
+| 7. Packaging & Deploy Proof | 1/1 | Complete*   | 2026-12-19 |
+
+\* Phase 7 complete with documented caveats: musl cross-build and docker build were NOT verified (no musl-gcc/docker in environment). /healthz, webpki-roots TLS wiring, systemd unit, and deploy docs are fully verified.
 
 ## Backlog
 

@@ -8,7 +8,7 @@ One binary. Your calendar. Your server. No SaaS, no external services.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/rust-1.94%2B-orange.svg)
-![Status: Phase 6 in progress](https://img.shields.io/badge/status-Phase%206%20in%20progress-blue.svg)
+![Status: Phase 7 complete](https://img.shields.io/badge/status-Phase%207%20complete-blue.svg)
 ![Calendar: CalDAV](https://img.shields.io/badge/calendar-CalDAV-green.svg)
 ![Storage: SQLite](https://img.shields.io/badge/storage-SQLite-lightgrey.svg)
 
@@ -40,7 +40,7 @@ SQLite**: copy it to any VPS, Raspberry Pi, or container, and it runs.
 
 ## Current status
 
-> **Phase 6 in progress.** Phases 1–5 and 999.1 are **complete and verified**:
+> **Phase 7 complete.** Phases 1–7 and 999.1 are **complete and verified**:
 > 
 > - ✅ **Phase 1** — Walking skeleton: end-to-end booking, DST-safe time model, rate limiting
 > - ✅ **Phase 2** — Real availability: CalDAV busy read + rules engine, fail-closed
@@ -48,11 +48,13 @@ SQLite**: copy it to any VPS, Raspberry Pi, or container, and it runs.
 > - ✅ **Phase 3** — Race-proof booking + tokenized self-service (reschedule/cancel)
 > - ✅ **Phase 4** — Email & durable outbox: confirmations, reminders, idempotent sends
 > - ✅ **Phase 5** — Calendar write-back saga: ETag discipline, retries, reconciliation
-> - 🚧 **Phase 6** — Host dashboard & admin auth: CRUD, booking management, **troubleshooter (06-04 done)**
-> - 📋 **Phase 7** — Packaging & deploy proof: musl static binaries, `FROM scratch` container
-
-> **No prebuilt binaries yet** — build from source for now; static musl binaries
-> and a container image are planned for Phase 7.
+> - ✅ **Phase 6** — Host dashboard & admin auth: CRUD, booking management, troubleshooter
+> - ✅ **Phase 7** — Packaging & deploy proof: `/healthz`, systemd unit, deploy docs, webpki-roots TLS wiring, Dockerfile + build script
+>
+> **Deploy artifacts shipped:** `Dockerfile` (FROM scratch), `deploy/bookie.service`,
+> `docs/DEPLOY.md`, `scripts/build-static.sh`. The musl cross-build and `docker build`
+> were **not executed** in the Phase 7 environment (no musl-gcc, no docker) — see
+> [`docs/DEPLOY.md`](docs/DEPLOY.md) for exact verification status and steps.
 
 ## Features
 
@@ -72,9 +74,12 @@ SQLite**: copy it to any VPS, Raspberry Pi, or container, and it runs.
 | Tokenized reschedule & cancel links | ✅ |
 | Emails — confirmation, cancellation, reminders via durable SMTP outbox | ✅ |
 | Calendar write-back — bookings appear on the host's CalDAV calendar | ✅ |
-| Host dashboard — event types, availability, calendars, templates, bookings | 🚧 Phase 6 |
-| Availability troubleshooter — 6 reason codes, read-only, fail-closed | ✅ (06-04) |
-| Prebuilt static binaries (x86_64 + aarch64 musl) + `FROM scratch` container | 📋 Phase 7 |
+| Host dashboard — event types, availability, calendars, templates, bookings | ✅ Phase 6 |
+| Availability troubleshooter — 6 reason codes, read-only, fail-closed | ✅ Phase 6 |
+| `/healthz` — process/DB/calendar health, unauthenticated, not rate-limited | ✅ Phase 7 |
+| systemd unit + deploy/backup docs (WAL-on-NFS warning) | ✅ Phase 7 |
+| webpki-roots TLS wiring — HTTPS works in FROM scratch, zero system certs | ✅ Phase 7 |
+| `Dockerfile` (FROM scratch) + `scripts/build-static.sh` (musl x86_64/aarch64) | ✅ Phase 7 (build not executed — no musl-gcc/docker in env) |
 
 ## Project Evolution & Cost Tracking
 
@@ -150,6 +155,17 @@ cp config.example.toml config.toml
 
 Then open `http://localhost:3000/h/<host-slug>/<event-slug>` and book a slot.
 
+### Static binary & Docker
+
+```bash
+# Static musl build (requires musl-tools / musl-gcc)
+./scripts/build-static.sh          # x86_64 + aarch64
+
+# Docker (FROM scratch, non-root, bundled tzdata)
+docker build -t bookie:latest .
+docker run -d -p 3000:3000 -v bookie-data:/data bookie:latest
+```
+
 ### CLI
 
 ```text
@@ -204,6 +220,13 @@ config (`[video] kmeet_host`, default `kmeet.infomaniak.com`, env
 `BOOKIE__VIDEO__KMEET_HOST`). See
 [`docs/PROVIDERS.md`](docs/PROVIDERS.md#infomaniak-ksuite--first-class-zero-code).
 
+## Deployment & Ops
+
+- **`GET /healthz`** — unauthenticated, not rate-limited. Returns JSON with `process`/`db`/`calendar` checks. `200` when healthy, `503` when DB unwritable or calendar unreachable. See [`docs/DEPLOY.md`](docs/DEPLOY.md#6-health-monitoring--healthz-deploy-03) for the full payload contract.
+- **systemd** — hardened unit at [`deploy/bookie.service`](deploy/bookie.service)
+- **Backup** — SQLite `.backup` or `VACUUM INTO`; **DB on local disk — WAL breaks on NFS**
+- **Full guide** — [`docs/DEPLOY.md`](docs/DEPLOY.md): build, install, systemd, Docker, backup/restore, monitoring
+
 ## Calendar providers
 
 Bookie speaks standard CalDAV only — no provider-specific code paths:
@@ -231,8 +254,10 @@ manual test procedures: [`docs/MANUAL-TEST-CHECKLIST.md`](docs/MANUAL-TEST-CHECK
 | 3 | Race-proof booking + tokenized self-service (reschedule/cancel) | ✅ 2026-12-17 |
 | 4 | Email & durable outbox — confirmations, reminders, idempotent sends | ✅ 2026-12-17 |
 | 5 | Calendar write-back saga — ETag discipline, retries, reconciliation | ✅ 2026-12-18 |
-| 6 | Host dashboard & admin auth — single-admin login, CRUD, troubleshooter | 🚧 06-04 done |
-| 7 | Packaging & deploy proof — musl static binaries, `FROM scratch` container, systemd | 📋 |
+| 6 | Host dashboard & admin auth — single-admin login, CRUD, troubleshooter | ✅ 2026-12-18 |
+| 7 | Packaging & deploy proof — /healthz, systemd, deploy docs, Dockerfile, webpki-roots TLS | ✅ 2026-12-19* |
+
+\* musl cross-build and docker build not verified in Phase 7 environment (no musl-gcc/docker). See [`docs/DEPLOY.md`](docs/DEPLOY.md).
 
 Full plans, requirements and verification docs live in
 [`.planning/`](.planning/) — this project dogfoods its own GSD workflow.

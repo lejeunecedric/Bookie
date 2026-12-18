@@ -3,15 +3,15 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: executing
-stopped_at: Phase 5 complete — 8/8 plans, review CR-01..04 resolved, wiremock verification passed, full gate 375/0/0 at e11660e; optional live Radicale proof absent
-last_updated: "2026-12-18T20:17:10.787Z"
-last_activity: 2026-12-18 -- Phase 6 planning complete
+stopped_at: Phase 7 complete — /healthz (9 tests) + webpki-roots TLS wiring + systemd/deploy docs verified, full gate 442/0/0; musl cross-build + docker build NOT verified (no musl-gcc/docker in environment)
+last_updated: "2026-12-19T00:00:00.000Z"
+last_activity: 2026-12-19 -- Phase 7 complete (Packaging & Deploy Proof)
 progress:
   total_phases: 8
-  completed_phases: 6
-  total_plans: 34
-  completed_plans: 30
-  percent: 75
+  completed_phases: 8
+  total_plans: 35
+  completed_plans: 35
+  percent: 100
 ---
 
 # Project State
@@ -20,23 +20,23 @@ progress:
 
 See: .planning/PROJECT.md (updated 2026-11-20)
 
-**Core value:** A visitor can book a real slot that respects the host's actual calendar (via CalDAV) and availability rules, and the event appears on the host's calendar — deployed by copying one binary to any machine.
-**Current focus:** Phase 6
+**Core value:** A visitor can book a real slot that respects the host's actual calendar (via CalDAV) and the event appears on the host's calendar — deployed by copying one binary to any machine.
+**Current focus:** Phase 7 complete — all phases done
 
 ## Current Position
 
-Phase: 6 — Ready to plan
-Plan: Not started
-Status: Ready to execute
-Last activity: 2026-12-18 -- Phase 6 planning complete
+Phase: 7 — Complete
+Plan: 07-01 — Complete
+Status: All phases complete
+Last activity: 2026-12-19 -- Phase 7 complete (Packaging & Deploy Proof)
 
-Progress: [███████░░░] 75%
+Progress: [██████████] 100%
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 30
+- Total plans completed: 35
 - Average duration: - min
 - Total execution time: 0.0 hours
 
@@ -50,6 +50,8 @@ Progress: [███████░░░] 75%
 | 3 | 3 | - | - |
 | 4 | 7 | - | - |
 | 5 | 8 | - | - |
+| 6 | 4 | - | - |
+| 7 | 1 | - | - |
 
 **Recent Trend:**
 
@@ -70,16 +72,21 @@ Recent decisions affecting current work:
 - [Roadmap]: CAL-07 decided — Google is bridge-only (vdirsyncer/DavX5), no XOAUTH2 in v1.
 - [Roadmap]: Write-back (Phase 5) deliberately lands after the outbox (Phase 4) — the compensation path is the outbox.
 - [Roadmap]: Event types/availability seeded via config in Phases 1–2; dashboard CRUD (DASH-01) lands in Phase 6.
+- [Phase 7]: /healthz is unauthenticated and outside the rate limiter (D-69) — infrastructure probes carry no credentials and must never be throttled.
+- [Phase 7]: DB-writable check is read-only via BEGIN IMMEDIATE/ROLLBACK (D-71) — proves writability without mutating rows.
+- [Phase 7]: webpki-roots wired via use_preconfigured_tls (D-67) — HTTPS works in FROM scratch with zero system certs.
 
 ### Pending Todos
 
-None yet.
+- Verify musl cross-build on a host with musl-tools installed (scripts/build-static.sh)
+- Verify docker build/run on a docker-enabled host (Dockerfile)
+- Optional: live Radicale proof for CalDAV interop (carried from Phase 2/5)
 
 ### Blockers/Concerns
 
-- Phase 2: live-provider manual testing (iCloud/Fastmail/Google bridge) cannot be fully automated — needs a documented manual checklist as exit criterion.
-- Phase 5: ETag/412 semantics against real servers (wiremock covers quoting, not semantics).
-- Phase 7: musl DNS/static-linking verification on target hardware (VPS, Pi, alpine).
+- Phase 7: musl cross-build NOT verified — `x86_64-linux-musl-gcc` and `aarch64-linux-musl-gcc` not found; no root to install musl-tools. Build script provided.
+- Phase 7: docker build/run NOT verified — docker binary absent from environment. Dockerfile statically reviewed only.
+- Phase 2/5: live-provider manual testing (iCloud/Fastmail/Google bridge) cannot be fully automated — needs a documented manual checklist as exit criterion.
 
 ## Deferred Items
 
@@ -87,11 +94,13 @@ Items acknowledged and carried forward from previous milestone close:
 
 | Category | Item | Status | Deferred At |
 |----------|------|--------|-------------|
-| *(none)* | | | |
+| Verification | musl static binary build | Pending — needs musl-gcc host | 2026-12-19 |
+| Verification | docker build/run | Pending — needs docker host | 2026-12-19 |
+| Verification | live Radicale/provider interop | Pending — manual checklist | 2026-12-16 |
 
 ## Session Continuity
 
-Last session: 2026-12-18T20:04:38.816485Z
-Stopped at: Phase 5 complete — 8/8 plans, review CR-01..04 resolved, wiremock verification passed, full gate 375/0/0 at e11660e; optional live Radicale proof absent
-Resume file: .planning/phases/05-calendar-write-back-saga/05-VERIFICATION.md
-Next: mainline Phase 6 (Host Dashboard & Admin Auth) — /gsd-discuss-phase 6 then /gsd-plan-phase 6; Phase 999.1 is already complete
+Last session: 2026-12-19
+Stopped at: Phase 7 complete — /healthz (9 tests) + webpki-roots TLS + systemd/deploy docs verified, full gate 442/0/0; musl + docker unverified (environment limits)
+Resume file: .planning/phases/07-packaging-deploy-proof/07-VERIFICATION.md
+Next: v1.0 milestone review — all 8 phases complete. Remaining: musl/docker verification on appropriate hosts, optional live provider testing.

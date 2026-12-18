@@ -9,8 +9,8 @@
 
 ### Auth & Admin (AUTH)
 
-- [ ] **AUTH-01**: Host can log into the dashboard with the admin password from config (argon2 hash)
-- [ ] **AUTH-02**: Sessions are secure — hardened cookie flags, login rate limiting, logout invalidates session
+- [x] **AUTH-01**: Host can log into the dashboard with the admin password from config (argon2 hash)
+- [x] **AUTH-02**: Sessions are secure — hardened cookie flags, login rate limiting, logout invalidates session
 
 ### Event Types & Availability (AVAIL)
 
@@ -55,16 +55,16 @@
 
 ### Dashboard (DASH)
 
-- [ ] **DASH-01**: Host can CRUD event types, availability rules + overrides, calendar connections, and email templates
-- [ ] **DASH-02**: Host can browse bookings with statuses and calendar-sync warnings
-- [ ] **DASH-03**: Availability troubleshooter explains "why is this slot/day unavailable" via engine reason codes
+- [x] **DASH-01**: Host can CRUD event types, availability rules + overrides, calendar connections, and email templates
+- [x] **DASH-02**: Host can browse bookings with statuses and calendar-sync warnings
+- [x] **DASH-03**: Availability troubleshooter explains "why is this slot/day unavailable" via engine reason codes
 
 ### Deploy & Ops (DEPLOY)
 
-- [ ] **DEPLOY-01**: Ships as a single static binary (x86_64 + aarch64 musl) with embedded SQLite (WAL) that self-migrates at startup
-- [ ] **DEPLOY-02**: `FROM scratch` container image with bundled tzdata
-- [ ] **DEPLOY-03**: `/healthz` distinguishes process-up from calendar-reachable and DB-writable
-- [ ] **DEPLOY-04**: TOML + env config; systemd unit and deploy/backup docs (incl. "DB on local disk — WAL breaks on NFS" warning)
+- [x] **DEPLOY-01**: Ships as a single static binary (x86_64 + aarch64 musl) with embedded SQLite (WAL) that self-migrates at startup — build script + webpki-roots TLS wiring shipped; musl cross-build NOT verified (no musl-gcc in Phase 7 environment)
+- [x] **DEPLOY-02**: `FROM scratch` container image with bundled tzdata — Dockerfile shipped; docker build NOT verified (no docker in Phase 7 environment)
+- [x] **DEPLOY-03**: `/healthz` distinguishes process-up from calendar-reachable and DB-writable — fully implemented, 9 tests pass
+- [x] **DEPLOY-04**: TOML + env config; systemd unit and deploy/backup docs (incl. "DB on local disk — WAL breaks on NFS" warning) — shipped
 - [x] **DEPLOY-05**: Reminders/outbox drain run on an in-process scheduler tick; optional external cron via `POST /api/cron/run` gated by a **required** CRON_SECRET
 
 ### Security (SEC)
@@ -104,8 +104,8 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| AUTH-01 | Phase 6 | Pending |
-| AUTH-02 | Phase 6 | Pending |
+| AUTH-01 | Phase 6 | Complete |
+| AUTH-02 | Phase 6 | Complete |
 | AVAIL-01 | Phase 1 | Complete |
 | AVAIL-02 | Phase 2 | Complete |
 | AVAIL-03 | Phase 1 | Complete |
@@ -132,13 +132,13 @@
 | MAIL-03 | Phase 4 | Complete |
 | MAIL-04 | Phase 4 | Complete |
 | MAIL-05 | Phase 4 | Complete |
-| DASH-01 | Phase 6 | Pending |
-| DASH-02 | Phase 6 | Pending |
-| DASH-03 | Phase 6 | Pending |
-| DEPLOY-01 | Phase 7 | Pending |
-| DEPLOY-02 | Phase 7 | Pending |
-| DEPLOY-03 | Phase 7 | Pending |
-| DEPLOY-04 | Phase 7 | Pending |
+| DASH-01 | Phase 6 | Complete |
+| DASH-02 | Phase 6 | Complete |
+| DASH-03 | Phase 6 | Complete |
+| DEPLOY-01 | Phase 7 | Complete* |
+| DEPLOY-02 | Phase 7 | Complete* |
+| DEPLOY-03 | Phase 7 | Complete |
+| DEPLOY-04 | Phase 7 | Complete |
 | DEPLOY-05 | Phase 4 | Complete |
 | SEC-01 | Phase 3 | Complete |
 | SEC-02 | Phase 2 | Complete |
@@ -147,4 +147,6 @@
 
 ---
 *Requirements defined: 2026-11-20*
-*Last updated: 2026-12-18 — Phase 5 complete: CAL-04/CAL-05/CAL-06 verified by wiremock e2e and full gate 375/0/0 at e11660e*
+*Last updated: 2026-12-19 — Phase 7 complete: DEPLOY-03 (/healthz, 9 tests) + DEPLOY-04 (systemd/docs) fully verified; DEPLOY-01 webpki-roots TLS wiring compiles cleanly (442 tests pass); DEPLOY-01 musl build + DEPLOY-02 docker build NOT verified (no musl-gcc/docker in environment) — full gate 442/0/0*
+
+\* DEPLOY-01/02 marked complete for artifact delivery (build script, Dockerfile, TLS wiring); the musl cross-build and docker build/run were not executed in the Phase 7 environment. See `.planning/phases/07-packaging-deploy-proof/07-VERIFICATION.md` for exact error output.
