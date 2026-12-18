@@ -1,0 +1,41 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-12-18T23:36:26+01:00",
+  "phase": "06",
+  "phase_name": "Host Dashboard & Admin Auth",
+  "phase_dir": ".planning/phases/06-host-dashboard-admin-auth",
+  "plan": 4,
+  "task": 2,
+  "total_tasks": 2,
+  "status": "paused",
+  "completed_tasks": [
+    {"id": 1, "name": "Admin authentication, sessions, CSRF and logout", "status": "done", "commit": "8d6267d"},
+    {"id": 2, "name": "Authenticated dashboard CRUD", "status": "done", "commit": "d197136"},
+    {"id": 3, "name": "Booking list, sync warnings and cancellation", "status": "done", "commit": "3f09ea7"}
+  ],
+  "remaining_tasks": [
+    {"id": 4, "name": "Make troubleshooter strictly read-only, verify and close 06-04", "status": "in_progress"},
+    {"id": 5, "name": "Phase 06 summaries, closeout and push", "status": "not_started"},
+    {"id": 6, "name": "Phase 07 Packaging & Deploy Proof", "status": "not_started"},
+    {"id": 7, "name": "Release lifecycle", "status": "not_started"}
+  ],
+  "blockers": [
+    {"description": "06-04 WIP still calls calendar provider/cache APIs that can persist state; strict read-only correction was delegated but stopped before verified completion.", "type": "technical", "workaround": "Do not run or commit 06-04 until provider calls are removed and fresh-only persisted busy state fail-closed tests pass."},
+    {"description": "Parent has not independently rerun the claimed 429-test 06-04 gate.", "type": "technical", "workaround": "Use 417/0/0 at 3f09ea7 as the last parent-verified gate; rerun full gate after the read-only fix."}
+  ],
+  "human_actions_pending": [],
+  "decisions": [
+    {"decision": "06-01 through 06-03 are locally committed and pushed through 3f09ea7.", "rationale": "Parent-verified gates and remote HEAD match.", "phase": "06"},
+    {"decision": "06-04 WIP remains uncommitted and excluded from handoff commits.", "rationale": "It has a known read-only side-effect blocker and unverified tests.", "phase": "06"},
+    {"decision": "Local demo config .bookie-z2mini-demo.toml remains untracked.", "rationale": "Preview-only configuration must not enter phase commits.", "phase": "06"}
+  ],
+  "uncommitted_files": [
+    "src/http/admin/mod.rs",
+    "src/http/admin/troubleshoot.rs",
+    "templates/admin/troubleshoot.html",
+    "tests/admin_troubleshoot.rs",
+    ".bookie-z2mini-demo.toml (intentionally untracked)"
+  ],
+  "next_action": "Inspect the stopped subagent partial diff, remove every CalendarProvider busy_read/write and cache-refresh path from troubleshoot.rs, add a zero-provider-call plus unchanged-SQLite regression test, then run fmt, clippy and the full test gate before committing 06-04.",
+  "context_notes": "User requested stop subagents and handoff. All live subagents were stopped; delegate list returned zero. No new implementation or gate was run after stopping. Vibe run for 06-03 was interrupted without files and reported costs separately; do not infer billing bucket from cost_usd 0.0."
+}
