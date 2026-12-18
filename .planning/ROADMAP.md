@@ -19,7 +19,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 999.1: kMeet video preset — zero-API room URLs** - Infomaniak hosts get first-class zero-API kMeet room links at booking time (promoted from backlog 2026-12-16) (completed 2026-12-16)
 - [x] **Phase 3: Race-Proof Booking + Tokenized Self-Service** - Double-booking impossible under concurrency; visitor reschedules/cancels via secure token links (completed 2026-12-17)
 - [x] **Phase 4: Email & Durable Outbox** - Confirmation/.ics, cancellation/reschedule notices, idempotent reminders — all side effects via outbox + scheduler loop (completed 2026-12-17)
-- [ ] **Phase 5: Calendar Write-Back Saga** - Confirmed bookings appear on the host's CalDAV calendar with ETag discipline and compensation
+- [x] **Phase 5: Calendar Write-Back Saga** - Confirmed bookings appear on the host's CalDAV calendar with ETag discipline and compensation (completed 2026-12-18)
 - [ ] **Phase 6: Host Dashboard & Admin Auth** - Single-admin login and CRUD over event types, availability, calendars, templates; booking list; troubleshooter
 - [ ] **Phase 7: Packaging & Deploy Proof** - musl static binaries (x86_64 + aarch64), FROM scratch container, /healthz, systemd + deploy/backup docs
 
@@ -117,7 +117,7 @@ UI hint: yes
 - [x] 05-05-PLAN.md — Drain Kind-Dispatch + Calendar Saga Execution (D-29/D-31/D-33) (wave 3)
 - [x] 05-06-PLAN.md — Booking-Transaction Seeding: calendar_create / update / delete (wave 3)
 - [x] 05-07-PLAN.md — Reconciliation: Orphan/Ghost Detection on the 60 s Tick (wave 4)
-- [ ] 05-08-PLAN.md — Phase E2E Close-Out: The Saga Proven at the Wire Level (wave 5)
+- [x] 05-08-PLAN.md — Phase E2E Close-Out: The Saga Proven at the Wire Level (wave 5)
 
 ### Phase 6: Host Dashboard & Admin Auth
 **Goal:** The host runs everything from a password-protected dashboard: CRUD over event types, availability, calendars, and email templates; booking management with sync warnings; and a troubleshooter that explains any unavailable slot.
@@ -155,7 +155,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | 2. Real Availability — CalDAV Busy Read + Rules Engine | 6/6 | Complete    | 2026-12-16 |
 | 3. Race-Proof Booking + Tokenized Self-Service | 3/3 | Complete   | 2026-12-17 |
 | 4. Email & Durable Outbox | 7/7 | Complete    | 2026-12-17 |
-| 5. Calendar Write-Back Saga | 7/8 | In Progress|  |
+| 5. Calendar Write-Back Saga | 8/8 | Complete   | 2026-12-18 |
 | 6. Host Dashboard & Admin Auth | 0/? | Not started | - |
 | 7. Packaging & Deploy Proof | 0/? | Not started | - |
 
