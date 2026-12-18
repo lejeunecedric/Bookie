@@ -1045,6 +1045,66 @@ pub async fn all_calendars(pool: &SqlitePool) -> Result<Vec<(i64, String, Option
     Ok(rows)
 }
 
+// ── 05-07: reconciliation store helpers (D-32, detection-only) ───────────
+
+/// Upsert one reconciliation issue keyed by the 0009 unique index
+/// (COALESCE(booking_id, 0), kind, uid): a re-observed issue refreshes
+/// created_at/detail instead of duplicating. Executor-generic so the
+/// full-refresh pass runs inside one transaction.
+pub async fn upsert_reconcile_issue<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: Option<i64>,
+    kind: &str,
+    uid: &str,
+    detail: &str,
+    created_at: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO calendar_reconcile_issues (booking_id, kind, uid, detail, created_at) \
+         VALUES (?, ?, ?, ?, ?) \
+         ON CONFLICT (COALESCE(booking_id, 0), kind, uid) DO UPDATE SET \
+         created_at = excluded.created_at, detail = excluded.detail",
+    )
+    .bind(booking_id)
+    .bind(kind)
+    .bind(uid)
+    .bind(detail)
+    .bind(created_at)
+    .execute(exec)
+    .await?;
+    Ok(())
+}
+
+/// Full-refresh delete of the issues table (the resolve half of the
+/// per-pass delete-all-then-upsert, D-32). Returns the deleted count.
+pub async fn delete_reconcile_issues<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+) -> Result<u64> {
+    let res = sqlx::query("DELETE FROM calendar_reconcile_issues")
+        .execute(exec)
+        .await?;
+    Ok(res.rows_affected())
+}
+
+/// Live-booking snapshot for the ghost check: (id, status, calendar_href,
+/// has_pending_calendar_row) for every NON-CANCELLED booking. The pending
+/// flag is an EXISTS over calendar_* outbox rows in ('pending', 'sending')
+/// — a booking the saga is still working on is never a ghost (D-32 edge:
+/// 'sending' rows are covered by the saga's recover_orphans).
+pub async fn reconcile_bookings_snapshot(
+    pool: &SqlitePool,
+) -> Result<Vec<(i64, String, Option<String>, bool)>> {
+    let rows: Vec<(i64, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT b.id, b.status, b.calendar_href, EXISTS( \
+           SELECT 1 FROM email_outbox o WHERE o.booking_id = b.id \
+           AND o.kind LIKE 'calendar_%' AND o.status IN ('pending', 'sending')) \
+         FROM bookings b WHERE b.status != 'cancelled' ORDER BY b.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

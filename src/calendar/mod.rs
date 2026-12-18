@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 pub mod cache;
 pub mod caldav;
 pub mod discovery;
+pub mod reconcile;
 pub mod rrule;
 pub mod saga;
 pub mod ssrf;
