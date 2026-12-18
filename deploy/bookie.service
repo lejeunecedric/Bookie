@@ -1,0 +1,47 @@
+[Unit]
+Description=Bookie — self-hosted meeting scheduler (CalDAV + SQLite)
+Documentation=https://github.com/lejeunecedric/Bookie
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bookie
+Group=bookie
+WorkingDirectory=/var/lib/bookie
+ExecStart=/usr/local/bin/bookie serve --config /etc/bookie/config.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# ── Hardening ──────────────────────────────────────────────────────────────
+# The DB directory is the ONLY writable path. Everything else is read-only.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/bookie
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+
+# ── Environment ────────────────────────────────────────────────────────────
+# Optional env overrides (BOOKIE__SECTION__KEY pattern). Secrets like
+# BOOKIE__ADMIN__PASSWORD_HASH and BOOKIE__CRON__SECRET can live here
+# instead of the TOML file — keep this file root:bookie 0640.
+EnvironmentFile=-/etc/bookie/bookie.env
+
+# ── Logging ────────────────────────────────────────────────────────────────
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=bookie
+
+[Install]
+WantedBy=multi-user.target
