@@ -158,6 +158,10 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     // server: every outcome is logged and the loop keeps going.
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+        // 05-07 (PD-49): the reconcile counter-gate — local to this loop;
+        // the first pass fires at tick 60 (not tick 0 — a fresh boot's
+        // first minute belongs to the drain/backlog).
+        let reconcile_counter = std::sync::atomic::AtomicU64::new(0);
         loop {
             // The first tick fires immediately: a startup drain of rows
             // that came due while the process was down.
@@ -196,6 +200,33 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
                 Err(e) => {
                     // Warn, never panic (D-25): the next tick retries.
                     tracing::warn!(error = %e, "drain tick failed");
+                }
+            }
+            // 05-07 (D-32): the detection-only reconcile pass — AFTER the
+            // drain pass (a failed drain still allows reconcile; they are
+            // independent), OUTSIDE DrainGate's lock, in its own bounded
+            // scope. Warn-and-continue, never panics the tick (D-25
+            // discipline). Disabled write-back short-circuits inside
+            // reconcile_once before any HTTP.
+            if bookie::calendar::reconcile::reconcile_due(
+                &reconcile_counter,
+                bookie::calendar::reconcile::RECONCILE_EVERY_TICKS,
+            ) {
+                match bookie::calendar::reconcile::reconcile_once(
+                    tick_state.store.pool(),
+                    &tick_state.cfg,
+                    now,
+                )
+                .await
+                {
+                    Ok(r) => {
+                        tracing::info!(
+                            orphans = r.orphans,
+                            ghosts = r.ghosts,
+                            "calendar reconcile pass"
+                        )
+                    }
+                    Err(e) => tracing::warn!(error = %e, "calendar reconcile failed"),
                 }
             }
         }
