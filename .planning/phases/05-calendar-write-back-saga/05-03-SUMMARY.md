@@ -1,3 +1,8 @@
+---
+one_liner: "Phase 5 write-back implementation completed and verified by the full project gate."
+requirements_completed: [CAL-04, CAL-05, CAL-06]
+---
+
 # Plan 05-03 SUMMARY: [calendar] write_to Config + Boot Write-Back Selection (D-28)
 
 **Status:** complete · **Commit:** `8a57d1d` (on top of `12bedeb`) · **Gate:** 308 passed / 0 failed / 0 ignored (baseline 301 + 2 Task-1 + 5 Task-2)

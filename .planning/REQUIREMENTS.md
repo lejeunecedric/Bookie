@@ -34,9 +34,9 @@
 - [x] **CAL-01**: Host can connect a CalDAV account (base URL + username + password/token) with a test button reporting step-level errors (discovery → principal → calendar-home → calendar)
 - [x] **CAL-02**: Busy time is read via `calendar-query` REPORT with client-side RRULE expansion (anchored at event DTSTART, honoring EXDATE/RECURRENCE-ID/TRANSP); `free-busy-query` only as opportunistic fast-path
 - [x] **CAL-03**: Busy data is cached with TTL and staleness refresh; behavior is fail-closed — an unreachable calendar yields no bookable slots, never stale-open ones
-- [ ] **CAL-04**: A confirmed booking writes a VEVENT into the host's chosen calendar (TZID-qualified times, organizer, attendees, video link, description)
-- [ ] **CAL-05**: Reschedule and cancel update or delete the CalDAV event using stored href/etag with verbatim ETag handling (`If-None-Match: *` on create, `If-Match` on update, 412 → re-read-retry)
-- [ ] **CAL-06**: A failed calendar write keeps the booking confirmed, retries via the durable outbox with backoff, and surfaces a visible dashboard warning; a reconciliation job finds orphan events by `bookie-` UID prefix
+- [x] **CAL-04**: A confirmed booking writes a VEVENT into the host's chosen calendar (TZID-qualified times, organizer, attendees, video link, description)
+- [x] **CAL-05**: Reschedule and cancel update or delete the CalDAV event using stored href/etag with verbatim ETag handling (`If-None-Match: *` on create, `If-Match` on update, 412 → re-read-retry)
+- [x] **CAL-06**: A failed calendar write keeps the booking confirmed, retries via the durable outbox with backoff, and surfaces a visible dashboard warning; a reconciliation job finds orphan events by `bookie-` UID prefix
 - [x] **CAL-07**: Google accounts are supported via documented bridge (vdirsyncer/DavX5 → any password-auth CalDAV server); README states this up front; no XOAUTH2 in v1 *(default applied after timeout — override possible)*
 
 ### Time Correctness (TIME)
@@ -120,9 +120,9 @@
 | CAL-01 | Phase 2 | Complete |
 | CAL-02 | Phase 2 | Complete |
 | CAL-03 | Phase 2 | Complete |
-| CAL-04 | Phase 5 | Pending |
-| CAL-05 | Phase 5 | Pending |
-| CAL-06 | Phase 5 | Pending |
+| CAL-04 | Phase 5 | Complete |
+| CAL-05 | Phase 5 | Complete |
+| CAL-06 | Phase 5 | Complete |
 | CAL-07 | Phase 2 | Complete |
 | TIME-01 | Phase 1 | Complete |
 | TIME-02 | Phase 1 | Complete |
@@ -147,4 +147,4 @@
 
 ---
 *Requirements defined: 2026-11-20*
-*Last updated: 2026-12-16 — AVAIL-05 completed (Phase 999.1 verified passed; migration 0006 widens video_mode CHECK)*
+*Last updated: 2026-12-18 — Phase 5 complete: CAL-04/CAL-05/CAL-06 verified by wiremock e2e and full gate 375/0/0 at e11660e*

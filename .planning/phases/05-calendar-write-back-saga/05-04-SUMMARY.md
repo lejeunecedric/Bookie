@@ -1,3 +1,8 @@
+---
+one_liner: "Phase 5 write-back implementation completed and verified by the full project gate."
+requirements_completed: [CAL-04, CAL-05, CAL-06]
+---
+
 # Plan 05-04 SUMMARY — Write-Back VEVENT Builder (D-30)
 
 **Status:** COMPLETE · **Commit:** `1f8cbf5` (feat(05-04): write-back VEVENT builder — UID/organizer/attendees + RFC 5545 escaping) · **Gate:** 318/0/0 (308 baseline + 10 new), fmt clean, clippy `--all-targets -D warnings` clean.

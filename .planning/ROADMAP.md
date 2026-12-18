@@ -155,7 +155,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | 2. Real Availability — CalDAV Busy Read + Rules Engine | 6/6 | Complete    | 2026-12-16 |
 | 3. Race-Proof Booking + Tokenized Self-Service | 3/3 | Complete   | 2026-12-17 |
 | 4. Email & Durable Outbox | 7/7 | Complete    | 2026-12-17 |
-| 5. Calendar Write-Back Saga | 8/8 | Complete   | 2026-12-18 |
+| 5. Calendar Write-Back Saga | 8/8 | Complete    | 2026-12-18 |
 | 6. Host Dashboard & Admin Auth | 0/? | Not started | - |
 | 7. Packaging & Deploy Proof | 0/? | Not started | - |
 

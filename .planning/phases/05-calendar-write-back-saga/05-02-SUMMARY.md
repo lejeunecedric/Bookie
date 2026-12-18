@@ -1,3 +1,8 @@
+---
+one_liner: "Phase 5 write-back implementation completed and verified by the full project gate."
+requirements_completed: [CAL-05]
+---
+
 # Plan 05-02 SUMMARY — CalendarWriter Seam: Conditional PUT/DELETE with Verbatim ETag Discipline
 
 **Status:** COMPLETE · **Gate:** cargo fmt --check OK · clippy --all-targets -D warnings OK (exit 0) · cargo test 301 passed / 0 failed / 0 ignored (baseline 287 + 14 new; 0 ignored invariant held). Commit `8d5ea41`, not pushed.

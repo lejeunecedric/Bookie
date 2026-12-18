@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: executing
-stopped_at: Phase 4 complete — 7/7 plans, verifier PASSED (live fake-SMTP proofs, cron matrix, restart no-double-send), code-review gaps CR-01/02/03 closed TDD (7e63b8d), gate 283 passed / 0 failed / 0 ignored
-last_updated: "2026-12-17T20:11:32.519Z"
-last_activity: 2026-12-17 -- Phase 5 execution started
+status: ready_to_plan
+stopped_at: Phase 5 complete (8/8) — verified 375/0/0 at e11660e; ready to discuss Phase 6
+last_updated: "2026-12-18T20:04:38.816485Z"
+last_activity: 2026-12-18 -- Phase 5 complete; review findings resolved
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 30
-  completed_plans: 22
-  percent: 63
+  completed_plans: 30
+  percent: 75
 ---
 
 # Project State
@@ -21,22 +21,22 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** A visitor can book a real slot that respects the host's actual calendar (via CalDAV) and availability rules, and the event appears on the host's calendar — deployed by copying one binary to any machine.
-**Current focus:** Phase 5
+**Current focus:** Phase 6
 
 ## Current Position
 
-Phase: 5 — EXECUTING
-Plan: 1 of ?
-Status: Executing Phase 5
-Last activity: 2026-12-17 -- Phase 5 execution started
+Phase: 6 — Ready to plan
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-18
 
-Progress: [█████░░░░░] 50%
+Progress: [███████░░░] 75%
 
 ## Performance Metrics
 
 **Velocity:**
 
-- Total plans completed: 22
+- Total plans completed: 30
 - Average duration: - min
 - Total execution time: 0.0 hours
 
@@ -49,6 +49,7 @@ Progress: [█████░░░░░] 50%
 | 999.1 | 2 | - | - |
 | 3 | 3 | - | - |
 | 4 | 7 | - | - |
+| 5 | 8 | - | - |
 
 **Recent Trend:**
 
@@ -90,7 +91,7 @@ Items acknowledged and carried forward from previous milestone close:
 
 ## Session Continuity
 
-Last session: 2026-12-17T19:30:00.000Z
-Stopped at: Phase 4 complete — 7/7 plans, verifier PASSED (live fake-SMTP proofs, cron matrix, restart no-double-send), code-review gaps CR-01/02/03 closed TDD (7e63b8d), gate 283 passed / 0 failed / 0 ignored
-Resume file: .planning/phases/04-email-durable-outbox/04-VERIFICATION.md
-Next: mainline Phase 5 (Calendar Write-Back Saga) — /gsd-discuss-phase 5 then /gsd-plan-phase 5 (999.1 is already complete; ignore verb next-phase ordering artifacts)
+Last session: 2026-12-18T20:04:38.816485Z
+Stopped at: Phase 5 complete — 8/8 plans, review CR-01..04 resolved, wiremock verification passed, full gate 375/0/0 at e11660e; optional live Radicale proof absent
+Resume file: .planning/phases/05-calendar-write-back-saga/05-VERIFICATION.md
+Next: mainline Phase 6 (Host Dashboard & Admin Auth) — /gsd-discuss-phase 6 then /gsd-plan-phase 6; Phase 999.1 is already complete
