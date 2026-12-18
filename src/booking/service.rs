@@ -259,6 +259,18 @@ pub async fn book(
             seeded.push("reminder_1h");
         }
     }
+    // D-29 (05-06): the calendar_create seed joins the SAME claim
+    // transaction — booking success implies the row exists atomically; a
+    // seeding error fails the whole transaction like the Phase-4 email
+    // seeds. Gated at seed time by the D-28 write-back config (PD-39):
+    // disabled write-back seeds NOTHING (D-33 — the default config keeps
+    // every visitor response byte-identical). seed_one_shot is INSERT OR
+    // IGNORE; ux_outbox_one_shot covers EMAIL kinds only, and book()
+    // runs once per booking (unique slot index).
+    if outbox::write_back_enabled(&mut *tx).await? {
+        outbox::seed_one_shot(&mut *tx, row.id, "calendar_create", now).await?;
+        seeded.push("calendar_create");
+    }
     // TM-P4-13: log booking id + seeded kinds ONLY — never attendee data.
     tracing::debug!(booking_id = row.id, kinds = ?seeded, "outbox rows seeded in claim transaction");
 
@@ -338,6 +350,24 @@ pub async fn reschedule(
     let local_end_s = local_end.format(DATETIME_FMT).to_string();
     let utc_start_s = utc_start.format(DATETIME_FMT).to_string();
     let utc_end_s = utc_end.format(DATETIME_FMT).to_string();
+
+    // D-29 seed-time gate (PD-39 applied to the D-28 config): the
+    // write-back count and the calendar pointer are read as COMMITTED
+    // state BEFORE the move's write lock — models::calendar_pointer
+    // takes the pool, and a second pool read inside a BEGIN IMMEDIATE tx
+    // is not portable to every store. Disabled write-back skips every
+    // calendar leg (D-33: the move response is unchanged); the in-tx
+    // retarget leg (1) below is authoritative for the row state.
+    let calendar_write_back = outbox::write_back_enabled(pool)
+        .await
+        .map_err(|e| RescheduleError::Booking(BookingError::Db(e)))?;
+    let calendar_pointer = if calendar_write_back {
+        models::calendar_pointer(pool, booking_id)
+            .await
+            .map_err(|e| RescheduleError::Booking(BookingError::Db(e)))?
+    } else {
+        None
+    };
 
     let mut conn = pool
         .acquire()
@@ -450,6 +480,45 @@ pub async fn reschedule(
         retimed,
         "pending reminders re-timed / stale-retired to the new start (PD-36, CR-02)"
     );
+
+    // D-29 calendar re-pointing (05-06): inside the SAME move
+    // transaction, gated by the seed-time write-back check above. (1) a
+    // PENDING calendar_create row is RE-TARGETED IN PLACE to
+    // calendar_update (PD-36: attempts history preserved, atomic with the
+    // move); (2) else a stored calendar_href pointer ⇒ seed
+    // calendar_update (plain, repeatable); (3) else (no pointer — e.g.
+    // the create row died) ⇒ seed a fresh calendar_create (the event must
+    // exist at the NEW time). Disabled write-back ⇒ no calendar leg at
+    // all (D-33).
+    if calendar_write_back {
+        let retargeted = outbox::retarget_pending_calendar_create(&mut *tx, booking_id)
+            .await
+            .map_err(|e| RescheduleError::Booking(BookingError::Db(e)))?;
+        if retargeted > 0 {
+            tracing::debug!(
+                booking_id,
+                "pending calendar_create re-targeted to calendar_update in move transaction (PD-36, D-29)"
+            );
+        } else if calendar_pointer.is_some() {
+            outbox::seed_notice(&mut *tx, booking_id, "calendar_update", now)
+                .await
+                .map_err(|e| RescheduleError::Booking(BookingError::Db(e)))?;
+            tracing::debug!(
+                booking_id,
+                kind = "calendar_update",
+                "calendar update seeded in move transaction (pointer stored, D-29)"
+            );
+        } else {
+            outbox::seed_one_shot(&mut *tx, booking_id, "calendar_create", now)
+                .await
+                .map_err(|e| RescheduleError::Booking(BookingError::Db(e)))?;
+            tracing::debug!(
+                booking_id,
+                kind = "calendar_create",
+                "calendar create re-seeded in move transaction (no pointer, D-29)"
+            );
+        }
+    }
 
     // 7. Fresh token pair for the NEW slot, minted in THIS tx (D-17/PD-27:
     //    one issuance path — issue_pair_in shares the tombstone+insert logic;

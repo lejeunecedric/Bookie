@@ -191,3 +191,350 @@ async fn write_back_enabled_gate_follows_the_count() {
         "one write_back = 1 row ⇒ enabled"
     );
 }
+
+// ── Task 2: book/reschedule/cancel flow seeding ───────────────────────────
+
+/// Helper: book a slot through the real handler and follow the confirmation
+/// Location. Returns (booking_id, confirmation body).
+async fn book_and_confirm(app: &Router, slot: &str, name: &str) -> (i64, String) {
+    let form = format!("name={name}&email={name}@example.com&slot={slot}");
+    let (status, _, location) = post_form(app, "/h/host/30min/book", &form).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = location.expect("Location header");
+    let path = location.split('?').next().unwrap();
+    let booking_id: i64 = path.rsplit('/').next().unwrap().parse().unwrap();
+    let (status, body) = get(app, &location).await;
+    assert_eq!(status, StatusCode::OK);
+    (booking_id, body)
+}
+
+/// Find the link text, then look for the href before it (the
+/// tests/self_service.rs pattern; local to this file).
+fn extract_link(body: &str, link_text: &str) -> String {
+    let search = format!(">{}<", link_text);
+    let idx = body
+        .find(&search)
+        .unwrap_or_else(|| panic!("link text '{}' not found", link_text));
+    let before = &body[..idx];
+    let href_start = before.rfind("href=\"").expect("href not found");
+    let href_content = &before[href_start + 6..];
+    let href_end = href_content.find('"').expect("href end not found");
+    href_content[..href_end].to_string()
+}
+
+/// Drive the reschedule token flow: GET the picker, then POST the move.
+async fn reschedule_to(app: &Router, reschedule_url: &str, slot: &str) -> String {
+    let (status, _picker) = get(app, reschedule_url).await;
+    assert_eq!(status, StatusCode::OK, "reschedule picker must render");
+    let form = format!("name=Alice&email=Alice@example.com&slot={slot}");
+    let (status, body, _) = post_form(app, reschedule_url, &form).await;
+    assert_eq!(status, StatusCode::OK, "reschedule must succeed: {body}");
+    body
+}
+
+/// CAL-04 + D-33: with write-back ENABLED, book() seeds exactly one
+/// pending calendar_create row INSIDE the claim transaction (due at
+/// booking); with write-back DISABLED (default fixture) the booking still
+/// succeeds and seeds ZERO calendar rows.
+#[tokio::test]
+async fn book_seeds_calendar_create_atomically() {
+    // Enabled fixture.
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    enable_write_back(&pool).await;
+    let app = router_for(store, cfg);
+
+    let booking_id = book_slot(&app, "2026-12-08T10:00:00", "Alice").await;
+    let (status,): (String,) = sqlx::query_as("SELECT status FROM bookings WHERE id = ?")
+        .bind(booking_id)
+        .fetch_one(&pool)
+        .await
+        .expect("booking row");
+    assert_eq!(status, "confirmed", "booking must succeed");
+
+    let rows = outbox_rows(&pool).await;
+    let creates: Vec<&OutboxRow> = rows
+        .iter()
+        .filter(|r| r.kind == "calendar_create")
+        .collect();
+    assert_eq!(
+        creates.len(),
+        1,
+        "exactly one calendar_create row: {rows:?}"
+    );
+    assert_eq!(creates[0].booking_id, booking_id);
+    assert_eq!(creates[0].status, "pending");
+    assert!(
+        creates[0].next_retry_at.as_str() <= "2026-12-07T08:00:00",
+        "calendar_create is due at booking (next_retry_at = now): {}",
+        creates[0].next_retry_at
+    );
+
+    // Disabled fixture (default config ⇒ D-33 no-op proof).
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    let app = router_for(store, cfg);
+
+    let booking_id = book_slot(&app, "2026-12-08T10:00:00", "Bob").await;
+    let (status,): (String,) = sqlx::query_as("SELECT status FROM bookings WHERE id = ?")
+        .bind(booking_id)
+        .fetch_one(&pool)
+        .await
+        .expect("booking row");
+    assert_eq!(
+        status, "confirmed",
+        "booking must succeed with write-back off"
+    );
+    let rows = outbox_rows(&pool).await;
+    assert!(
+        rows.iter().all(|r| !r.kind.starts_with("calendar_")),
+        "write-back disabled ⇒ ZERO calendar rows: {rows:?}"
+    );
+}
+
+/// CAL-05 leg (1): a reschedule move re-targets the PENDING calendar_create
+/// row IN PLACE to calendar_update — attempts history preserved, still
+/// pending, no duplicate row (PD-36).
+#[tokio::test]
+async fn reschedule_retargets_pending_create() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    enable_write_back(&pool).await;
+    let app = router_for(store, cfg);
+
+    let (booking_id, body) = book_and_confirm(&app, "2026-12-07T10:00:00", "Alice").await;
+    // Simulate prior drain attempts on the pending create row.
+    sqlx::query(
+        "UPDATE email_outbox SET attempts = 2 WHERE booking_id = ? AND kind = 'calendar_create'",
+    )
+    .bind(booking_id)
+    .execute(&pool)
+    .await
+    .expect("bump attempts");
+
+    let reschedule_url = extract_link(&body, "Reschedule");
+    reschedule_to(&app, &reschedule_url, "2026-12-07T10:30:00").await;
+
+    let rows = outbox_rows(&pool).await;
+    let pending_creates = rows
+        .iter()
+        .filter(|r| {
+            r.booking_id == booking_id && r.kind == "calendar_create" && r.status == "pending"
+        })
+        .count();
+    assert_eq!(
+        pending_creates, 0,
+        "no pending calendar_create may survive the move: {rows:?}"
+    );
+    let updates: Vec<&OutboxRow> = rows
+        .iter()
+        .filter(|r| r.booking_id == booking_id && r.kind == "calendar_update")
+        .collect();
+    assert_eq!(
+        updates.len(),
+        1,
+        "the create row became one update row: {rows:?}"
+    );
+    assert_eq!(updates[0].status, "pending", "re-target keeps it pending");
+    assert_eq!(
+        updates[0].attempts, 2,
+        "attempts history preserved (PD-36): {:?}",
+        updates[0]
+    );
+}
+
+/// CAL-05 leg (2): pointer stored + no pending calendar rows ⇒ the move
+/// seeds a plain calendar_update (repeatable notice).
+#[tokio::test]
+async fn reschedule_seeds_update_when_pointer_stored() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    enable_write_back(&pool).await;
+    let app = router_for(store, cfg);
+
+    let (booking_id, body) = book_and_confirm(&app, "2026-12-07T10:00:00", "Alice").await;
+    // The create row already fired (done) and the pointer landed.
+    sqlx::query(
+        "UPDATE email_outbox SET status = 'done' WHERE booking_id = ? AND kind = 'calendar_create'",
+    )
+    .bind(booking_id)
+    .execute(&pool)
+    .await
+    .expect("mark create done");
+    bookie::db::models::set_calendar_pointer(
+        &pool,
+        booking_id,
+        "https://cal.example.com/cal/event.ics",
+        "\"etag-1\"",
+    )
+    .await
+    .expect("set pointer");
+
+    let reschedule_url = extract_link(&body, "Reschedule");
+    reschedule_to(&app, &reschedule_url, "2026-12-07T10:30:00").await;
+
+    let rows = outbox_rows(&pool).await;
+    let updates: Vec<&OutboxRow> = rows
+        .iter()
+        .filter(|r| {
+            r.booking_id == booking_id && r.kind == "calendar_update" && r.status == "pending"
+        })
+        .collect();
+    assert_eq!(
+        updates.len(),
+        1,
+        "pointer stored ⇒ exactly one pending calendar_update: {rows:?}"
+    );
+    assert!(
+        rows.iter().all(|r| !(r.booking_id == booking_id
+            && r.kind == "calendar_create"
+            && r.status == "pending")),
+        "no fresh calendar_create while a pointer is stored: {rows:?}"
+    );
+}
+
+/// CAL-05 leg (3): no pointer + the create row died ⇒ the move seeds a
+/// FRESH calendar_create (the event must exist at the NEW time).
+#[tokio::test]
+async fn reschedule_recreates_when_pointer_missing() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    enable_write_back(&pool).await;
+    let app = router_for(store, cfg);
+
+    let (booking_id, body) = book_and_confirm(&app, "2026-12-07T10:00:00", "Alice").await;
+    // The create row died before ever firing; no pointer was ever stored.
+    sqlx::query("UPDATE email_outbox SET status = 'dead', last_error = 'simulated failure' WHERE booking_id = ? AND kind = 'calendar_create'")
+        .bind(booking_id)
+        .execute(&pool)
+        .await
+        .expect("kill create row");
+
+    let reschedule_url = extract_link(&body, "Reschedule");
+    reschedule_to(&app, &reschedule_url, "2026-12-07T10:30:00").await;
+
+    let rows = outbox_rows(&pool).await;
+    let pending_creates: Vec<&OutboxRow> = rows
+        .iter()
+        .filter(|r| {
+            r.booking_id == booking_id && r.kind == "calendar_create" && r.status == "pending"
+        })
+        .collect();
+    assert_eq!(
+        pending_creates.len(),
+        1,
+        "no pointer ⇒ a fresh pending calendar_create: {rows:?}"
+    );
+    let dead_creates = rows
+        .iter()
+        .filter(|r| r.booking_id == booking_id && r.kind == "calendar_create" && r.status == "dead")
+        .count();
+    assert_eq!(
+        dead_creates, 1,
+        "the dead row is preserved (dead-letter visibility): {rows:?}"
+    );
+}
+
+/// CAL-05 cancel + CR-01: the cancel flip transaction seeds one pending
+/// calendar_delete AND retires the pending calendar rows to 'dead' with
+/// the static class 'booking cancelled'; the cancellation EMAIL row
+/// behavior is unchanged.
+#[tokio::test]
+async fn cancel_seeds_delete_and_retires_pending() {
+    let cfg = test_runtime_config();
+    let cancellation_email = cfg.email.cancellation.enabled;
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    enable_write_back(&pool).await;
+    let app = router_for(store, cfg);
+
+    let (booking_id, body) = book_and_confirm(&app, "2026-12-07T10:00:00", "Alice").await;
+    let cancel_url = extract_link(&body, "Cancel");
+    let (status, _page) = get(&app, &cancel_url).await;
+    assert_eq!(status, StatusCode::OK, "cancel must succeed");
+
+    let (status,): (String,) = sqlx::query_as("SELECT status FROM bookings WHERE id = ?")
+        .bind(booking_id)
+        .fetch_one(&pool)
+        .await
+        .expect("booking row");
+    assert_eq!(status, "cancelled");
+
+    let rows = outbox_rows(&pool).await;
+    let deletes: Vec<&OutboxRow> = rows
+        .iter()
+        .filter(|r| r.booking_id == booking_id && r.kind == "calendar_delete")
+        .collect();
+    assert_eq!(
+        deletes.len(),
+        1,
+        "exactly one calendar_delete row: {rows:?}"
+    );
+    assert_eq!(deletes[0].status, "pending");
+
+    let retired: Vec<&OutboxRow> = rows
+        .iter()
+        .filter(|r| {
+            r.booking_id == booking_id
+                && (r.kind == "calendar_create" || r.kind == "calendar_update")
+                && r.status == "dead"
+        })
+        .collect();
+    assert_eq!(
+        retired.len(),
+        1,
+        "the pending create row is retired: {rows:?}"
+    );
+    assert_eq!(
+        retired[0].last_error.as_deref(),
+        Some("booking cancelled"),
+        "static cancel class"
+    );
+
+    // Email kinds behave exactly as Phase 4.
+    let confirmation = rows
+        .iter()
+        .find(|r| r.booking_id == booking_id && r.kind == "confirmation")
+        .expect("confirmation row untouched");
+    assert_eq!(confirmation.status, "pending");
+    let cancellation = rows
+        .iter()
+        .find(|r| r.booking_id == booking_id && r.kind == "cancellation");
+    if cancellation_email {
+        assert_eq!(
+            cancellation.expect("cancellation email row").status,
+            "pending"
+        );
+    } else {
+        assert!(cancellation.is_none(), "disabled ⇒ no cancellation row");
+    }
+}
+
+/// D-33 default-config guarantee: the FULL book/reschedule/cancel cycle
+/// with the DEFAULT test config seeds ZERO rows with kind LIKE
+/// 'calendar_%' — the Phase-1..4 byte-identical behavior.
+#[tokio::test]
+async fn default_config_seeds_no_calendar_rows() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let pool = store.pool().clone();
+    let app = router_for(store, cfg);
+
+    let (_booking_id, body) = book_and_confirm(&app, "2026-12-07T10:00:00", "Alice").await;
+    let reschedule_url = extract_link(&body, "Reschedule");
+    let success = reschedule_to(&app, &reschedule_url, "2026-12-07T10:30:00").await;
+    let cancel_url = extract_link(&success, "Cancel");
+    let (status, _page) = get(&app, &cancel_url).await;
+    assert_eq!(status, StatusCode::OK, "cancel must succeed");
+
+    let rows = outbox_rows(&pool).await;
+    assert!(
+        rows.iter().all(|r| !r.kind.starts_with("calendar_")),
+        "default config ⇒ zero calendar rows after the full cycle: {rows:?}"
+    );
+}

@@ -1116,6 +1116,24 @@ pub async fn cancel_booking(
                     retired,
                     "pending reminders retired in cancel transaction (CR-01)"
                 );
+                // D-29 (05-06): the calendar legs join the SAME flip
+                // transaction, gated at seed time by the D-28 write-back
+                // config (PD-39). calendar_delete is seeded
+                // unconditionally-within-gate (the saga's no-pointer leg
+                // makes it an honest no-op); pending calendar rows are
+                // retired to 'dead' (CR-01 idiom) so a cancelled booking
+                // can never write its event. Disabled write-back ⇒ no
+                // calendar leg (D-33).
+                if outbox::write_back_enabled(&mut *tx).await? {
+                    outbox::seed_notice(&mut *tx, booking_id, "calendar_delete", now).await?;
+                    let retired_calendar =
+                        outbox::cancel_pending_calendar_rows(&mut *tx, booking_id).await?;
+                    tracing::debug!(
+                        booking_id,
+                        retired_calendar,
+                        "pending calendar rows retired + calendar_delete seeded in cancel transaction (CR-01, D-29)"
+                    );
+                }
                 tx.commit().await?;
                 Ok::<(), crate::db::DbError>(())
             }
