@@ -130,7 +130,11 @@ UI hint: yes
   2. Host CRUDs event types, availability rules + date overrides, calendar connections, and email templates from the dashboard (replacing config seeding).
   3. Host browses bookings with statuses and calendar-sync warnings, and can cancel a booking from the dashboard.
   4. The availability troubleshooter explains "why is this slot/day unavailable" using the engine's reason codes.
-**Plans**: TBD
+**Plans**:
+- [ ] 06-01-PLAN.md — Admin authentication, sessions, CSRF and logout (wave 1)
+- [ ] 06-02-PLAN.md — Authenticated dashboard CRUD (wave 2)
+- [ ] 06-03-PLAN.md — Booking list, sync warnings and cancellation (wave 2)
+- [ ] 06-04-PLAN.md — Availability troubleshooter (wave 2)
 
 ### Phase 7: Packaging & Deploy Proof
 **Goal:** The "copy one file, run anywhere" claim is proven as an acceptance gate: static musl binaries, a FROM scratch container, honest health reporting, and deploy/backup documentation.
