@@ -15,6 +15,7 @@ pub mod email;
 pub mod http;
 pub mod ics;
 pub mod secrets;
+pub mod tls;
 pub mod video;
 
 use config::RuntimeConfig;

@@ -352,6 +352,7 @@ dependencies = [
  "rand",
  "reqwest",
  "rust-embed",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",

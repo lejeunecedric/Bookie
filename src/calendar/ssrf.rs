@@ -273,7 +273,15 @@ pub fn pinned_client_with_timeouts(
     // The builder only ever receives a vetted, non-empty IP list, a valid
     // port, and fixed TLS/redirect config — a build failure here would be a
     // programming error, not a runtime condition.
+    // 07-01 / D-67: use_preconfigured_tls with the webpki-roots-backed
+    // ClientConfig bypasses rustls-platform-verifier (which needs a system
+    // trust store). This makes HTTPS CalDAV work in FROM scratch containers
+    // with zero system files. The Mozilla root program covers all public
+    // CAs; LAN calendars with internal CAs should use allow_private + a
+    // plain-HTTP URL or add their CA to the system store on non-scratch
+    // deployments.
     let client = reqwest::Client::builder()
+        .use_preconfigured_tls(crate::tls::webpki_root_store_client_config())
         .resolve_to_addrs(host, &addrs)
         .connect_timeout(connect)
         .timeout(read)
