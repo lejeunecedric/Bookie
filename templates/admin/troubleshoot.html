@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Availability troubleshooter · Bookie{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Availability troubleshooter</h1>
+  <p>Read-only check using the same availability engine as the booking page.</p>
+  <form method="get" action="/admin/troubleshoot">
+    <label>Event type <input type="number" name="event" value="{{ event_id }}" required></label>
+    <label>Date <input type="date" name="date" value="{{ date }}" required></label>
+    <label>Time (optional) <input type="time" name="time" value="{{ time }}"></label>
+    <button class="btn" type="submit">Check availability</button>
+  </form>
+  {% if let Some(error) = error %}
+  <p role="alert">{{ error }}</p>
+  {% endif %}
+  {% if let Some(code) = reason_code %}
+  <p data-reason-code="{{ code }}"><strong>{{ code }}</strong>:
+  {% if let Some(explanation) = explanation %}{{ explanation }}{% endif %}</p>
+  {% else %}
+  {% if let Some(explanation) = explanation %}
+  <p>{{ explanation }}</p>
+  {% endif %}
+  {% endif %}
+  {% if let Some(diagnostic) = diagnostic %}
+  <div class="card" role="status">{{ diagnostic }}</div>
+  {% endif %}
+  {% if !slots.is_empty() %}
+  <h2>Open slots</h2>
+  <ul>
+    {% for slot in slots %}<li>{{ slot.time }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  <p><a href="/admin">Back to dashboard</a></p>
+</section>
+{% endblock %}
