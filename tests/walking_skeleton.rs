@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::Request;
 use axum::response::Response;
 use bookie::calendar::NoopProvider;
+use bookie::calendar::writer::NoopWriter;
 use bookie::http::AppState;
 use chrono::TimeZone;
 use common::*;
@@ -307,6 +308,7 @@ async fn visitor_day_boundaries() {
         // 04-06 seam stubs: the skeleton never drains or sends — the
         // recording fake and a fresh gate just satisfy the AppState shape.
         mail: Arc::new(FakeTransport::default()),
+        calendar_writer: Arc::new(NoopWriter),
         drain_gate: Arc::new(bookie::email::drain::DrainGate::new()),
     });
 

@@ -10,6 +10,7 @@ use axum::http::{Request, StatusCode};
 use chrono::{DateTime, TimeZone, Utc};
 use tower::ServiceExt;
 
+use bookie::calendar::writer::NoopWriter;
 use bookie::calendar::{
     BusyRead, CalendarHealth, CalendarProvider, Interval, NoopProvider, ProviderError,
 };
@@ -190,6 +191,7 @@ pub fn router_with_calendar(
         // PD-39), so the default builders inject a recording fake; the
         // drain/cron tests use router_with_mail to observe sends.
         mail: Arc::new(FakeTransport::default()),
+        calendar_writer: Arc::new(NoopWriter),
         drain_gate: Arc::new(DrainGate::new()),
     };
     build_router(state)
@@ -210,6 +212,7 @@ pub fn router_with_mail(
         clock: fixed_now,
         rate: Arc::new(RateState::default()),
         mail,
+        calendar_writer: Arc::new(NoopWriter),
         drain_gate: Arc::new(DrainGate::new()),
     };
     build_router(state)

@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 
 use crate::booking::error::BookingError;
 use crate::calendar::CalendarProvider;
+use crate::calendar::writer::CalendarWriter;
 use crate::config::RuntimeConfig;
 use crate::db::Store;
 use crate::email::drain::DrainGate;
@@ -38,6 +39,9 @@ pub struct AppState {
     pub clock: fn() -> DateTime<Utc>,
     pub rate: Arc<middleware::RateState>,
     pub mail: Arc<dyn SmtpTransport>,
+    /// 05-05 write-back seam: one stateless writer shared by the drain
+    /// tick and the cron endpoint (tests inject NoopWriter/FakeWriter).
+    pub calendar_writer: Arc<dyn CalendarWriter>,
     pub drain_gate: Arc<DrainGate>,
 }
 

@@ -55,6 +55,7 @@ pub async fn cron_run(State(state): State<AppState>, headers: HeaderMap) -> Resp
         .try_drain(
             state.store.pool(),
             &*state.mail,
+            &*state.calendar_writer,
             &state.cfg,
             (state.clock)(),
             DRAIN_LIMIT,

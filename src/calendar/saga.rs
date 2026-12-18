@@ -146,7 +146,12 @@ pub async fn execute_calendar_row(
     };
 
     // (5) Build the VEVENT — organizer = cfg.smtp.from (D-30).
-    let body = build_writeback_vevent(&booking, &event.title, &cfg.host.display_name, &cfg.smtp.from);
+    let body = build_writeback_vevent(
+        &booking,
+        &event.title,
+        &cfg.host.display_name,
+        &cfg.smtp.from,
+    );
     let uid = format!("bookie-{}@bookie", booking.id);
     let create_href = resource_url(&calendar_url, &format!("{uid}.ics"));
 
@@ -167,19 +172,28 @@ pub async fn execute_calendar_row(
             (None, _) | (_, None) => {
                 do_create(pool, writer, ctx, &booking, &uid, &create_href, &body).await
             }
-            (Some(href), Some(etag)) => do_update(pool, writer, ctx, &booking, href, etag, &body).await,
+            (Some(href), Some(etag)) => {
+                do_update(pool, writer, ctx, &booking, href, etag, &body).await
+            }
         },
         "calendar_delete" => match (&booking.calendar_href, &booking.calendar_etag) {
             // No pointer ⇒ nothing was ever written; Done without any
             // writer call (the 05-06 cancel no-op leg).
             (None, _) | (_, None) => SagaOutcome::Done,
-            (Some(href), Some(etag)) => {
-                do_delete(pool, writer, ctx, &booking, href, etag).await
-            }
+            (Some(href), Some(etag)) => do_delete(pool, writer, ctx, &booking, href, etag).await,
         },
         // The kind column is free TEXT (0003): an unknown calendar_* kind
         // is a terminal static class, never echoed (PD-42).
         _ => SagaOutcome::Dead(CLASS_UNKNOWN_KIND.to_string()),
+    };
+    // NoopWriter's permanent-skip class is normalized to the saga's
+    // disabled vocabulary, so drain retries are visible and consistent
+    // whether write-back was disabled at selection or at the writer seam.
+    let outcome = match outcome {
+        SagaOutcome::Retry(class) if class == "write-back disabled" => {
+            SagaOutcome::Retry(CLASS_DISABLED.to_string())
+        }
+        other => other,
     };
 
     tracing::debug!(
@@ -220,7 +234,14 @@ async fn do_create(
     };
     match writer.create(rebuild(), uid, body).await {
         WriteOutcome::Written { etag } => {
-            if let Err(e) = models::set_calendar_pointer(pool, booking.id, create_href, etag.as_deref().unwrap_or("")).await {
+            if let Err(e) = models::set_calendar_pointer(
+                pool,
+                booking.id,
+                create_href,
+                etag.as_deref().unwrap_or(""),
+            )
+            .await
+            {
                 tracing::warn!(booking_id = booking.id, error = %e, "set_calendar_pointer failed");
                 return SagaOutcome::Retry(CLASS_STORE.to_string());
             }
@@ -237,16 +258,23 @@ async fn do_create(
                         tracing::warn!(booking_id = booking.id, error = %e, "set_calendar_pointer failed");
                         return SagaOutcome::Retry(CLASS_STORE.to_string());
                     }
-                    Box::pin(do_update(pool, writer, rebuild(), booking, create_href, &etag, body)).await
+                    Box::pin(do_update(
+                        pool,
+                        writer,
+                        rebuild(),
+                        booking,
+                        create_href,
+                        &etag,
+                        body,
+                    ))
+                    .await
                 }
                 ReadOutcome::NotFound => SagaOutcome::Retry(CLASS_REREAD_FAILED.to_string()),
                 ReadOutcome::Failed(class) => SagaOutcome::Retry(class),
             }
         }
         WriteOutcome::NotFound => SagaOutcome::Retry(CLASS_COLLECTION_GONE.to_string()),
-        WriteOutcome::PreconditionFailed => {
-            SagaOutcome::Retry(CLASS_UPDATE_FAILED.to_string())
-        }
+        WriteOutcome::PreconditionFailed => SagaOutcome::Retry(CLASS_UPDATE_FAILED.to_string()),
         WriteOutcome::Failed(class) => SagaOutcome::Retry(class),
     }
 }
@@ -279,7 +307,8 @@ async fn do_update(
     match writer.update(rebuild(), href, etag, body).await {
         WriteOutcome::Written { etag: new } => {
             if let Err(e) =
-                models::set_calendar_pointer(pool, booking.id, href, new.as_deref().unwrap_or("")).await
+                models::set_calendar_pointer(pool, booking.id, href, new.as_deref().unwrap_or(""))
+                    .await
             {
                 tracing::warn!(booking_id = booking.id, error = %e, "set_calendar_pointer failed");
                 return SagaOutcome::Retry(CLASS_STORE.to_string());
@@ -322,7 +351,16 @@ async fn do_update(
                 ReadOutcome::NotFound => {
                     let uid = format!("bookie-{}@bookie", booking.id);
                     let create_href = resource_url(base_url, &format!("{uid}.ics"));
-                    Box::pin(do_create(pool, writer, rebuild(), booking, &uid, &create_href, body)).await
+                    Box::pin(do_create(
+                        pool,
+                        writer,
+                        rebuild(),
+                        booking,
+                        &uid,
+                        &create_href,
+                        body,
+                    ))
+                    .await
                 }
                 ReadOutcome::Failed(class) => SagaOutcome::Retry(class),
             }
@@ -331,7 +369,16 @@ async fn do_update(
         WriteOutcome::NotFound => {
             let uid = format!("bookie-{}@bookie", booking.id);
             let create_href = resource_url(base_url, &format!("{uid}.ics"));
-            Box::pin(do_create(pool, writer, rebuild(), booking, &uid, &create_href, body)).await
+            Box::pin(do_create(
+                pool,
+                writer,
+                rebuild(),
+                booking,
+                &uid,
+                &create_href,
+                body,
+            ))
+            .await
         }
         WriteOutcome::Failed(class) => SagaOutcome::Retry(class),
         // The writer contract never returns ConflictOnCreate from update.
@@ -364,14 +411,10 @@ async fn do_delete(
         allow_private,
     };
     match writer.delete(rebuild(), href, Some(etag)).await {
-        WriteOutcome::Written { .. } | WriteOutcome::NotFound => {
-            clear_pointer(pool, booking).await
-        }
+        WriteOutcome::Written { .. } | WriteOutcome::NotFound => clear_pointer(pool, booking).await,
         WriteOutcome::PreconditionFailed => match writer.read_etag(rebuild(), href).await {
             ReadOutcome::Found { etag: fresh } => {
-                if let Err(e) =
-                    models::set_calendar_pointer(pool, booking.id, href, &fresh).await
-                {
+                if let Err(e) = models::set_calendar_pointer(pool, booking.id, href, &fresh).await {
                     tracing::warn!(booking_id = booking.id, error = %e, "set_calendar_pointer failed");
                     return SagaOutcome::Retry(CLASS_STORE.to_string());
                 }
@@ -388,9 +431,7 @@ async fn do_delete(
             ReadOutcome::Failed(class) => SagaOutcome::Retry(class),
         },
         WriteOutcome::Failed(class) => SagaOutcome::Retry(class),
-        WriteOutcome::ConflictOnCreate => {
-            SagaOutcome::Retry(CLASS_DELETE_FAILED.to_string())
-        }
+        WriteOutcome::ConflictOnCreate => SagaOutcome::Retry(CLASS_DELETE_FAILED.to_string()),
     }
 }
 

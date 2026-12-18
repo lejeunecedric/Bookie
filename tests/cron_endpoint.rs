@@ -13,6 +13,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use bookie::calendar::NoopProvider;
+use bookie::calendar::writer::NoopWriter;
 use bookie::db::Store;
 use bookie::db::outbox::OutboxRow;
 use bookie::email::drain::{DRAIN_LIMIT, DrainGate};
@@ -93,6 +94,7 @@ async fn fixture(secret: Option<&str>) -> CronFixture {
         clock: fixed_now,
         rate: Arc::new(RateState::default()),
         mail: mail.clone(),
+        calendar_writer: Arc::new(NoopWriter),
         drain_gate: gate.clone(),
     };
     let app = build_router(state);
@@ -206,8 +208,10 @@ async fn already_running_under_contention() {
     let pool = fx.store.pool().clone();
     let cfg = fx.cfg.clone();
     let now = fixed_now();
-    let task =
-        tokio::spawn(async move { gate.try_drain(&pool, &*gated, &cfg, now, DRAIN_LIMIT).await });
+    let task = tokio::spawn(async move {
+        gate.try_drain(&pool, &*gated, &NoopWriter, &cfg, now, DRAIN_LIMIT)
+            .await
+    });
     handle.entered_rx.recv().await.expect("send started");
 
     let (status, body) = post_cron(&fx.app, Some(&format!("Bearer {CRON_SECRET}"))).await;

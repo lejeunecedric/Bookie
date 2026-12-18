@@ -118,6 +118,15 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         bookie::email::transport::LettreTransport::new(&cfg.smtp)
             .context("building SMTP transport")?,
     );
+    // 05-05: the write-back writer is stateless over its per-write ctx;
+    // construction never touches the network. Calendar-less installs keep
+    // the D-28 fail-safe NoopWriter, mirroring boot_provider's NoopProvider.
+    let calendar_writer: std::sync::Arc<dyn bookie::calendar::writer::CalendarWriter> =
+        if cfg.caldav.is_empty() {
+            std::sync::Arc::new(bookie::calendar::writer::NoopWriter)
+        } else {
+            std::sync::Arc::new(bookie::calendar::writer::CaldavWriter)
+        };
     let state = bookie::http::AppState {
         store,
         cfg,
@@ -125,6 +134,7 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         clock: || chrono::Utc::now(),
         rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
         mail: mail.clone(),
+        calendar_writer,
         drain_gate: std::sync::Arc::new(bookie::email::drain::DrainGate::new()),
     };
     // PD-32: the drain tick below and POST /api/cron/run share ONE gate —
@@ -158,6 +168,7 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
                 .try_drain(
                     tick_state.store.pool(),
                     &*tick_state.mail,
+                    &*tick_state.calendar_writer,
                     &tick_state.cfg,
                     now,
                     bookie::email::drain::DRAIN_LIMIT,

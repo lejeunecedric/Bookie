@@ -14,10 +14,13 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use bookie::calendar::saga::{SagaOutcome, execute_calendar_row};
-use bookie::calendar::writer::{CalWriteCtx, CalendarWriter, ReadOutcome, WriteOutcome};
+use bookie::calendar::writer::{
+    CalWriteCtx, CalendarWriter, NoopWriter, ReadOutcome, WriteOutcome,
+};
 use bookie::config::RuntimeConfig;
 use bookie::db::models::{self, DATETIME_FMT};
-use bookie::db::outbox::OutboxRow;
+use bookie::db::outbox::{self, OutboxRow};
+use bookie::email::drain::{DRAIN_LIMIT, drain_once};
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use common::*;
 use sqlx::sqlite::SqlitePool;
@@ -214,9 +217,7 @@ fn sending_row(id: i64, booking_id: i64, kind: &str, now: DateTime<Utc>) -> Outb
     }
 }
 
-async fn fixture(
-    with_writeback: bool,
-) -> (bookie::db::Store, RuntimeConfig, i64, DateTime<Utc>) {
+async fn fixture(with_writeback: bool) -> (bookie::db::Store, RuntimeConfig, i64, DateTime<Utc>) {
     let cfg = saga_cfg();
     let store = memory_store_seeded(&cfg).await;
     let pool = store.pool().clone();
@@ -229,6 +230,40 @@ async fn fixture(
         seed_writeback_calendar(&store).await;
     }
     (store, cfg, booking_id, fixed_now())
+}
+
+/// Seed an outbox row directly, without going through the booking router.
+/// Calendar kinds are repeatable notices, so this is also the seed primitive
+/// used by the drain tests; confirmation uses the same SQL shape.
+async fn seed_outbox_row(pool: &SqlitePool, booking_id: i64, kind: &str, now: DateTime<Utc>) {
+    sqlx::query("INSERT INTO email_outbox (booking_id, kind, next_retry_at) VALUES (?, ?, ?)")
+        .bind(booking_id)
+        .bind(kind)
+        .bind(fmt(now))
+        .execute(pool)
+        .await
+        .expect("seed outbox row");
+}
+
+async fn outbox_row(pool: &SqlitePool, booking_id: i64, kind: &str) -> OutboxRow {
+    sqlx::query_as::<_, OutboxRow>(
+        "SELECT id, booking_id, kind, status, attempts, next_retry_at, last_error, sent_at \
+         FROM email_outbox WHERE booking_id = ? AND kind = ?",
+    )
+    .bind(booking_id)
+    .bind(kind)
+    .fetch_one(pool)
+    .await
+    .expect("outbox row")
+}
+
+async fn booking_status(pool: &SqlitePool, booking_id: i64) -> String {
+    sqlx::query_as::<_, (String,)>("SELECT status FROM bookings WHERE id = ?")
+        .bind(booking_id)
+        .fetch_one(pool)
+        .await
+        .expect("booking status")
+        .0
 }
 
 // ── Task 1: saga-direct tests (RED first) ─────────────────────────────────
@@ -245,8 +280,7 @@ async fn saga_create_stores_pointer_and_done() {
     });
     let row = sending_row(1, booking_id, "calendar_create", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now)
-        .await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
     assert_eq!(outcome, SagaOutcome::Done);
     assert_eq!(
         writer.calls(),
@@ -260,7 +294,9 @@ async fn saga_create_stores_pointer_and_done() {
     assert_eq!(
         pointer,
         (
-            "https://caldav.example.com/dav/work/bookie-".to_string() + &booking_id.to_string() + "@bookie.ics",
+            "https://caldav.example.com/dav/work/bookie-".to_string()
+                + &booking_id.to_string()
+                + "@bookie.ics",
             "W/\"v1\"".to_string()
         )
     );
@@ -282,8 +318,7 @@ async fn saga_create_conflict_falls_through_to_update() {
     });
     let row = sending_row(1, booking_id, "calendar_create", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now)
-        .await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
     assert_eq!(outcome, SagaOutcome::Done);
     let calls = writer.calls();
     assert_eq!(calls.len(), 3, "create, read_etag, update: {calls:?}");
@@ -321,12 +356,18 @@ async fn saga_update_412_rereads_then_retries_once() {
     });
     let row = sending_row(1, booking_id, "calendar_update", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now)
-        .await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
     assert_eq!(outcome, SagaOutcome::Done);
     let calls = writer.calls();
-    assert_eq!(calls.len(), 3, "update, read_etag, update (one retry): {calls:?}");
-    assert!(calls[0].contains("@W/\"stale\""), "first update uses stored etag");
+    assert_eq!(
+        calls.len(),
+        3,
+        "update, read_etag, update (one retry): {calls:?}"
+    );
+    assert!(
+        calls[0].contains("@W/\"stale\""),
+        "first update uses stored etag"
+    );
     assert!(
         calls[2].contains("@W/\"fresh\""),
         "retry uses the fresh etag: {}",
@@ -357,8 +398,7 @@ async fn saga_update_412_second_failure_is_retry() {
     writer.script_update(WriteOutcome::PreconditionFailed);
     let row = sending_row(1, booking_id, "calendar_update", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now)
-        .await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
     match outcome {
         SagaOutcome::Retry(class) => assert!(!class.is_empty(), "sanitized class"),
         other => panic!("expected Retry, got {other:?}"),
@@ -383,18 +423,22 @@ async fn saga_update_event_gone_recreates() {
     });
     let row = sending_row(1, booking_id, "calendar_update", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now)
-        .await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
     assert_eq!(outcome, SagaOutcome::Done);
     let calls = writer.calls();
     assert_eq!(calls.len(), 3, "update, read_etag, create: {calls:?}");
-    assert!(calls[2].starts_with("create:"), "re-create after gone: {calls:?}");
+    assert!(
+        calls[2].starts_with("create:"),
+        "re-create after gone: {calls:?}"
+    );
     let pointer = models::calendar_pointer(&pool, booking_id)
         .await
         .expect("pointer read")
         .expect("pointer replaced by the create");
     assert!(
-        pointer.0.ends_with(&format!("bookie-{booking_id}@bookie.ics")),
+        pointer
+            .0
+            .ends_with(&format!("bookie-{booking_id}@bookie.ics")),
         "pointer href is the deterministic create URL: {}",
         pointer.0
     );
@@ -414,8 +458,7 @@ async fn saga_delete_404_clears_pointer_and_done() {
     writer.script_delete(WriteOutcome::NotFound);
     let row = sending_row(1, booking_id, "calendar_delete", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now)
-        .await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
     assert_eq!(outcome, SagaOutcome::Done);
     assert_eq!(writer.calls().len(), 1, "one delete call, no re-read");
     assert!(
@@ -436,10 +479,12 @@ async fn saga_delete_without_pointer_is_noop_done() {
     let writer = FakeWriter::new();
     let row = sending_row(1, booking_id, "calendar_delete", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now)
-        .await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
     assert_eq!(outcome, SagaOutcome::Done);
-    assert!(writer.calls().is_empty(), "no writer call without a pointer");
+    assert!(
+        writer.calls().is_empty(),
+        "no writer call without a pointer"
+    );
 }
 
 /// A failed write resolves Retry with the writer's sanitized class —
@@ -452,8 +497,7 @@ async fn saga_failed_write_is_retry_with_sanitized_class() {
     writer.script_create(WriteOutcome::Failed("server_error".to_string()));
     let row = sending_row(1, booking_id, "calendar_create", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now)
-        .await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
     match outcome {
         SagaOutcome::Retry(class) => assert_eq!(class, "server_error"),
         other => panic!("expected Retry, got {other:?}"),
@@ -463,7 +507,10 @@ async fn saga_failed_write_is_retry_with_sanitized_class() {
         .fetch_one(&pool)
         .await
         .expect("booking status");
-    assert_eq!(status.0, "confirmed", "the saga never writes bookings.status");
+    assert_eq!(
+        status.0, "confirmed",
+        "the saga never writes bookings.status"
+    );
 }
 
 /// Unknown calendar_* kind: Dead with the static class, no writer call.
@@ -474,13 +521,15 @@ async fn saga_unknown_kind_dead_letters() {
     let writer = FakeWriter::new();
     let row = sending_row(1, booking_id, "calendar_bogus", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now)
-        .await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
     match outcome {
         SagaOutcome::Dead(class) => assert_eq!(class, "unknown calendar kind"),
         other => panic!("expected Dead, got {other:?}"),
     }
-    assert!(writer.calls().is_empty(), "no writer call for an unknown kind");
+    assert!(
+        writer.calls().is_empty(),
+        "no writer call for an unknown kind"
+    );
 }
 
 /// No write-back calendar: Retry with the honest disabled class.
@@ -491,8 +540,7 @@ async fn saga_writeback_disabled_is_retry() {
     let writer = FakeWriter::new();
     let row = sending_row(1, booking_id, "calendar_create", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now)
-        .await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
     match outcome {
         SagaOutcome::Retry(class) => assert_eq!(class, "calendar write-back disabled"),
         other => panic!("expected Retry, got {other:?}"),
@@ -508,10 +556,386 @@ async fn saga_booking_gone_is_dead() {
     let writer = FakeWriter::new();
     let row = sending_row(1, 999_999, "calendar_create", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now)
-        .await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
     match outcome {
         SagaOutcome::Dead(class) => assert_eq!(class, "booking gone"),
         other => panic!("expected Dead, got {other:?}"),
     }
+}
+
+// ── Task 2: drain_once kind-dispatch tests (D-29/D-31/D-33) ───────────────
+
+/// A seeded calendar_create row is claimed by the drain, executed through
+/// FakeWriter, and resolved done with the pointer stored verbatim.
+#[tokio::test]
+async fn create_flow_puts_inm_star_and_stores_pointer() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    seed_outbox_row(&pool, booking_id, "calendar_create", now).await;
+    let writer = FakeWriter::new();
+    writer.script_create(WriteOutcome::Written {
+        etag: Some("W/\"drain-v1\"".to_string()),
+    });
+    let mail = fake_transport();
+
+    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
+        .await
+        .expect("drain pass");
+    assert_eq!(report.processed, 1);
+    assert_eq!(report.calendar_done, 1);
+    assert_eq!(report.sent, 0);
+    assert_eq!(
+        writer.calls(),
+        vec![format!("create:bookie-{booking_id}@bookie")]
+    );
+    let row = outbox_row(&pool, booking_id, "calendar_create").await;
+    assert_eq!(row.status, "done");
+    let pointer = models::calendar_pointer(&pool, booking_id)
+        .await
+        .expect("pointer read")
+        .expect("pointer stored");
+    assert_eq!(
+        pointer,
+        (
+            format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics"),
+            "W/\"drain-v1\"".to_string()
+        )
+    );
+}
+
+/// INM:* collision falls through to re-read + update, never a second
+/// create/event path.
+#[tokio::test]
+async fn create_conflict_falls_through_to_update() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    seed_outbox_row(&pool, booking_id, "calendar_create", now).await;
+    let writer = FakeWriter::new();
+    writer.script_create(WriteOutcome::ConflictOnCreate);
+    writer.script_read(ReadOutcome::Found {
+        etag: "W/\"existing\"".to_string(),
+    });
+    writer.script_update(WriteOutcome::Written {
+        etag: Some("W/\"drain-v2\"".to_string()),
+    });
+    let mail = fake_transport();
+
+    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
+        .await
+        .expect("drain pass");
+    assert_eq!(report.calendar_done, 1);
+    let calls = writer.calls();
+    assert_eq!(calls.len(), 3, "create, read_etag, update: {calls:?}");
+    assert!(calls[0].starts_with("create:"));
+    assert!(calls[1].starts_with("read_etag:"));
+    assert!(
+        calls[2].contains("@W/\"existing\""),
+        "update etag: {}",
+        calls[2]
+    );
+    assert_eq!(
+        outbox_row(&pool, booking_id, "calendar_create")
+            .await
+            .status,
+        "done"
+    );
+    let pointer = models::calendar_pointer(&pool, booking_id)
+        .await
+        .expect("pointer read")
+        .expect("pointer stored");
+    assert_eq!(pointer.1, "W/\"drain-v2\"");
+}
+
+/// A 412 update re-reads once, persists the fresh etag, and retries once.
+#[tokio::test]
+async fn update_412_rereads_then_retries_once() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    let href = format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics");
+    models::set_calendar_pointer(&pool, booking_id, &href, "W/\"stale\"")
+        .await
+        .expect("seed pointer");
+    seed_outbox_row(&pool, booking_id, "calendar_update", now).await;
+    let writer = FakeWriter::new();
+    writer.script_update(WriteOutcome::PreconditionFailed);
+    writer.script_read(ReadOutcome::Found {
+        etag: "W/\"fresh\"".to_string(),
+    });
+    writer.script_update(WriteOutcome::Written {
+        etag: Some("W/\"drain-v3\"".to_string()),
+    });
+    let mail = fake_transport();
+
+    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
+        .await
+        .expect("drain pass");
+    assert_eq!(report.calendar_done, 1);
+    let calls = writer.calls();
+    assert_eq!(calls.len(), 3, "update, read_etag, one retry: {calls:?}");
+    assert!(calls[0].contains("@W/\"stale\""));
+    assert!(
+        calls[2].contains("@W/\"fresh\""),
+        "retry etag: {}",
+        calls[2]
+    );
+    assert_eq!(
+        outbox_row(&pool, booking_id, "calendar_update")
+            .await
+            .status,
+        "done"
+    );
+    let pointer = models::calendar_pointer(&pool, booking_id)
+        .await
+        .expect("pointer read")
+        .expect("pointer stored");
+    assert_eq!(pointer.1, "W/\"drain-v3\"");
+}
+
+/// A second 412 exhausts the one-in-pass budget and uses the shared PD-31
+/// backoff; the booking remains confirmed.
+#[tokio::test]
+async fn update_412_second_failure_backs_off() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    let href = format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics");
+    models::set_calendar_pointer(&pool, booking_id, &href, "W/\"stale\"")
+        .await
+        .expect("seed pointer");
+    seed_outbox_row(&pool, booking_id, "calendar_update", now).await;
+    let writer = FakeWriter::new();
+    writer.script_update(WriteOutcome::PreconditionFailed);
+    writer.script_read(ReadOutcome::Found {
+        etag: "W/\"fresh\"".to_string(),
+    });
+    writer.script_update(WriteOutcome::PreconditionFailed);
+    let mail = fake_transport();
+
+    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
+        .await
+        .expect("drain pass");
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.calendar_failed, 1);
+    let row = outbox_row(&pool, booking_id, "calendar_update").await;
+    assert_eq!(row.status, "pending");
+    assert_eq!(row.attempts, 1);
+    assert_eq!(row.next_retry_at, fmt(now + Duration::seconds(60)));
+    assert_eq!(row.last_error.as_deref(), Some("calendar update failed"));
+    assert_eq!(booking_status(&pool, booking_id).await, "confirmed");
+}
+
+/// A 412 followed by a 404 re-read means the event is gone: re-create it.
+#[tokio::test]
+async fn update_412_event_gone_recreates() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    let href = format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics");
+    models::set_calendar_pointer(&pool, booking_id, &href, "W/\"stale\"")
+        .await
+        .expect("seed pointer");
+    seed_outbox_row(&pool, booking_id, "calendar_update", now).await;
+    let writer = FakeWriter::new();
+    writer.script_update(WriteOutcome::PreconditionFailed);
+    writer.script_read(ReadOutcome::NotFound);
+    writer.script_create(WriteOutcome::Written {
+        etag: Some("W/\"drain-v4\"".to_string()),
+    });
+    let mail = fake_transport();
+
+    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
+        .await
+        .expect("drain pass");
+    assert_eq!(report.calendar_done, 1);
+    let calls = writer.calls();
+    assert_eq!(calls.len(), 3, "update, read_etag, create: {calls:?}");
+    assert!(calls[2].starts_with("create:"), "re-create: {calls:?}");
+    assert_eq!(
+        outbox_row(&pool, booking_id, "calendar_update")
+            .await
+            .status,
+        "done"
+    );
+    let pointer = models::calendar_pointer(&pool, booking_id)
+        .await
+        .expect("pointer read")
+        .expect("pointer replaced");
+    assert_eq!(pointer.0, href);
+    assert_eq!(pointer.1, "W/\"drain-v4\"");
+}
+
+/// DELETE 404 is idempotent success and clears the pointer (D-31).
+#[tokio::test]
+async fn delete_404_is_success() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    let href = format!("https://caldav.example.com/dav/work/bookie-{booking_id}@bookie.ics");
+    models::set_calendar_pointer(&pool, booking_id, &href, "W/\"stale\"")
+        .await
+        .expect("seed pointer");
+    seed_outbox_row(&pool, booking_id, "calendar_delete", now).await;
+    let writer = FakeWriter::new();
+    writer.script_delete(WriteOutcome::NotFound);
+    let mail = fake_transport();
+
+    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
+        .await
+        .expect("drain pass");
+    assert_eq!(report.calendar_done, 1);
+    assert_eq!(writer.calls().len(), 1);
+    assert_eq!(
+        outbox_row(&pool, booking_id, "calendar_delete")
+            .await
+            .status,
+        "done"
+    );
+    assert!(
+        models::calendar_pointer(&pool, booking_id)
+            .await
+            .expect("pointer read")
+            .is_none()
+    );
+}
+
+/// TM-P5-06d: repeated failed writes dead-letter through the normal
+/// backoff, while bookings.status is never mutated.
+#[tokio::test]
+async fn failed_write_never_touches_booking_status() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    seed_outbox_row(&pool, booking_id, "calendar_create", now).await;
+    let writer = FakeWriter::new();
+    let mail = fake_transport();
+    let mut t = now;
+
+    for attempt in 1..=outbox::MAX_ATTEMPTS {
+        writer.script_create(WriteOutcome::Failed("server_error".to_string()));
+        let report = drain_once(&pool, &*mail, &writer, &cfg, t, DRAIN_LIMIT)
+            .await
+            .expect("drain pass");
+        assert_eq!(report.processed, 1, "attempt {attempt}");
+        if attempt < outbox::MAX_ATTEMPTS {
+            assert_eq!(report.failed, 1, "attempt {attempt}");
+            t += Duration::seconds(outbox::BACKOFF_SECS[(attempt - 1) as usize] as i64);
+        } else {
+            assert_eq!(report.dead, 1, "final attempt dead-letters");
+        }
+    }
+
+    let row = outbox_row(&pool, booking_id, "calendar_create").await;
+    assert_eq!(row.status, "dead");
+    assert_eq!(row.attempts, outbox::MAX_ATTEMPTS as i64);
+    assert_eq!(row.last_error.as_deref(), Some("server_error"));
+    assert_eq!(booking_status(&pool, booking_id).await, "confirmed");
+}
+
+/// Unknown free-TEXT calendar kinds dead-letter with a static class and
+/// never reach the writer.
+#[tokio::test]
+async fn unknown_calendar_kind_dead_letters() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    seed_outbox_row(&pool, booking_id, "calendar_bogus", now).await;
+    let writer = FakeWriter::new();
+    let mail = fake_transport();
+
+    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
+        .await
+        .expect("drain pass");
+    assert_eq!(report.dead, 1);
+    assert_eq!(report.calendar_failed, 1);
+    assert!(writer.calls().is_empty());
+    let row = outbox_row(&pool, booking_id, "calendar_bogus").await;
+    assert_eq!(row.status, "dead");
+    assert_eq!(row.last_error.as_deref(), Some("unknown calendar kind"));
+}
+
+/// No selected write-back calendar is an honest retry class, then the
+/// normal MAX_ATTEMPTS dead-letter; no panic and no writer call.
+#[tokio::test]
+async fn writeback_disabled_resolves_honestly() {
+    let (store, cfg, booking_id, now) = fixture(false).await;
+    let pool = store.pool().clone();
+    seed_outbox_row(&pool, booking_id, "calendar_create", now).await;
+    let writer = FakeWriter::new();
+    let mail = fake_transport();
+    let mut t = now;
+
+    for attempt in 1..=outbox::MAX_ATTEMPTS {
+        let report = drain_once(&pool, &*mail, &writer, &cfg, t, DRAIN_LIMIT)
+            .await
+            .expect("drain pass");
+        assert_eq!(report.processed, 1, "attempt {attempt}");
+        if attempt == 1 {
+            let row = outbox_row(&pool, booking_id, "calendar_create").await;
+            assert_eq!(row.status, "pending");
+            assert_eq!(
+                row.last_error.as_deref(),
+                Some("calendar write-back disabled")
+            );
+        }
+        if attempt < outbox::MAX_ATTEMPTS {
+            t += Duration::seconds(outbox::BACKOFF_SECS[(attempt - 1) as usize] as i64);
+        }
+    }
+    let row = outbox_row(&pool, booking_id, "calendar_create").await;
+    assert_eq!(row.status, "dead");
+    assert_eq!(
+        row.last_error.as_deref(),
+        Some("calendar write-back disabled")
+    );
+    assert!(writer.calls().is_empty());
+}
+
+/// One pass handles both vocabularies: the confirmation goes through
+/// FakeTransport and the calendar row through FakeWriter.
+#[tokio::test]
+async fn email_kinds_still_route_to_smtp() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    seed_outbox_row(&pool, booking_id, "confirmation", now).await;
+    seed_outbox_row(&pool, booking_id, "calendar_create", now).await;
+    let writer = FakeWriter::new();
+    writer.script_create(WriteOutcome::Written { etag: None });
+    let mail = fake_transport();
+
+    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
+        .await
+        .expect("drain pass");
+    assert_eq!(report.processed, 2);
+    assert_eq!(report.sent, 1);
+    assert_eq!(report.calendar_done, 1);
+    assert_eq!(mail.count(), 1, "email still sent through SMTP seam");
+    assert_eq!(writer.calls().len(), 1, "calendar still executed");
+    assert_eq!(
+        outbox_row(&pool, booking_id, "confirmation").await.status,
+        "done"
+    );
+    assert_eq!(
+        outbox_row(&pool, booking_id, "calendar_create")
+            .await
+            .status,
+        "done"
+    );
+}
+
+/// NoopWriter is the calendar-less fail-safe: its writer class is
+/// normalized to the same honest disabled retry vocabulary.
+#[tokio::test]
+async fn noop_writer_disabled_resolves_honestly() {
+    let (store, cfg, booking_id, now) = fixture(true).await;
+    let pool = store.pool().clone();
+    seed_outbox_row(&pool, booking_id, "calendar_create", now).await;
+    let writer = NoopWriter;
+    let mail = fake_transport();
+
+    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
+        .await
+        .expect("drain pass");
+    assert_eq!(report.calendar_failed, 1);
+    let row = outbox_row(&pool, booking_id, "calendar_create").await;
+    assert_eq!(row.status, "pending");
+    assert_eq!(
+        row.last_error.as_deref(),
+        Some("calendar write-back disabled")
+    );
+    assert_eq!(booking_status(&pool, booking_id).await, "confirmed");
 }

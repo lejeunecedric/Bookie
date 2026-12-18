@@ -27,6 +27,8 @@
 use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 
+use crate::calendar::saga::{self, SagaOutcome};
+use crate::calendar::writer::CalendarWriter;
 use crate::config::RuntimeConfig;
 use crate::db::DbError;
 use crate::db::{models, outbox};
@@ -46,6 +48,10 @@ pub struct DrainedReport {
     pub sent: usize,
     pub failed: usize,
     pub dead: usize,
+    /// Calendar rows resolved successfully by the write-back saga (D-29).
+    pub calendar_done: usize,
+    /// Calendar rows sent back through retry/dead resolution.
+    pub calendar_failed: usize,
 }
 
 /// One bounded drain pass. NO internal lock — callers own single-flight
@@ -54,6 +60,7 @@ pub struct DrainedReport {
 pub async fn drain_once(
     pool: &SqlitePool,
     transport: &dyn SmtpTransport,
+    writer: &dyn CalendarWriter,
     cfg: &RuntimeConfig,
     now: DateTime<Utc>,
     limit: i64,
@@ -81,6 +88,36 @@ pub async fn drain_once(
         // claim incremented the row: this is the attempt number just made
         // (the in-memory snapshot predates the claim).
         let attempt = row.attempts + 1;
+        // D-29/PD-48: calendar kinds leave the email render+send path
+        // AFTER the claim. The claim has already committed, so the saga
+        // gets the same claim-before-send semantics as SMTP (D-22).
+        if row.kind.starts_with("calendar_") {
+            match saga::execute_calendar_row(pool, writer, cfg, &row, now).await {
+                SagaOutcome::Done => {
+                    if let Err(e) = outbox::mark_done(pool, row.id, now).await {
+                        tracing::warn!(row_id = row.id, error = %e, "mark_done failed — orphan recovery will cover");
+                    }
+                    report.calendar_done += 1;
+                    tracing::debug!(row_id = row.id, kind = %row.kind, "calendar outbox row done");
+                }
+                SagaOutcome::Retry(class) => {
+                    report.calendar_failed += 1;
+                    resolve_failure(pool, &row, attempt, now, &class, &mut report).await;
+                }
+                SagaOutcome::Dead(class) => {
+                    // Terminal saga failures (unknown kind, booking gone)
+                    // dead-letter immediately, without consuming backoff.
+                    report.calendar_failed += 1;
+                    report.dead += 1;
+                    let class = sanitize_class(&class);
+                    if let Err(e) = outbox::mark_dead(pool, row.id, &class).await {
+                        tracing::warn!(row_id = row.id, error = %e, "mark_dead failed — orphan recovery will cover");
+                    }
+                    tracing::warn!(row_id = row.id, kind = %row.kind, attempt, "calendar outbox row dead");
+                }
+            }
+            continue;
+        }
         match render_for_send(pool, cfg, &row).await {
             Err(class) => resolve_failure(pool, &row, attempt, now, &class, &mut report).await,
             Ok(msg) => match transport.send(msg).await {
@@ -247,6 +284,7 @@ impl DrainGate {
         &self,
         pool: &SqlitePool,
         transport: &dyn SmtpTransport,
+        writer: &dyn CalendarWriter,
         cfg: &RuntimeConfig,
         now: DateTime<Utc>,
         limit: i64,
@@ -254,7 +292,7 @@ impl DrainGate {
         let Ok(guard) = self.lock.try_lock() else {
             return Ok(None);
         };
-        let report = drain_once(pool, transport, cfg, now, limit).await?;
+        let report = drain_once(pool, transport, writer, cfg, now, limit).await?;
         drop(guard);
         Ok(Some(report))
     }

@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::StatusCode;
+use bookie::calendar::writer::NoopWriter;
 use bookie::db::models::DATETIME_FMT;
 use bookie::db::outbox::OutboxRow;
 use bookie::email::drain::{DRAIN_LIMIT, drain_once};
@@ -119,7 +120,7 @@ async fn cancellation_notice_delivered() {
     // both due — the notice is asserted by subject; the confirmation
     // rides along (criterion 1 delivered through the same pass).
     let now = fixed_now();
-    let report = drain_once(&pool, &*mail, &cfg, now, DRAIN_LIMIT)
+    let report = drain_once(&pool, &*mail, &NoopWriter, &cfg, now, DRAIN_LIMIT)
         .await
         .expect("drain pass");
     assert_eq!(report.sent, 2, "confirmation + cancellation notice");
@@ -173,7 +174,7 @@ async fn cancellation_notice_cc_host() {
     assert_eq!(status, StatusCode::OK);
 
     let now = fixed_now();
-    let report = drain_once(&pool, &*mail, &cfg, now, DRAIN_LIMIT)
+    let report = drain_once(&pool, &*mail, &NoopWriter, &cfg, now, DRAIN_LIMIT)
         .await
         .expect("drain pass");
     assert_eq!(report.sent, 2, "confirmation + ONE notice message");
@@ -263,7 +264,7 @@ async fn reschedule_notice_delivered_and_reminders_retimed() {
 
     // Drain: confirmation + reschedule notice due; the re-timed reminder
     // (2026-12-11T12:00Z) and the done row are NOT due.
-    let report = drain_once(&pool, &*mail, &cfg, now, DRAIN_LIMIT)
+    let report = drain_once(&pool, &*mail, &NoopWriter, &cfg, now, DRAIN_LIMIT)
         .await
         .expect("drain pass");
     assert_eq!(report.sent, 2, "confirmation + reschedule notice only");
@@ -319,7 +320,7 @@ async fn reschedule_then_double_post_no_second_notice() {
     );
 
     let now = fixed_now();
-    let report = drain_once(&pool, &*mail, &cfg, now, DRAIN_LIMIT)
+    let report = drain_once(&pool, &*mail, &NoopWriter, &cfg, now, DRAIN_LIMIT)
         .await
         .expect("drain pass");
     assert_eq!(report.sent, 2, "confirmation + exactly one notice");
@@ -383,7 +384,7 @@ async fn disabled_kinds_no_delivery() {
 
     // Drain: only the two confirmations deliver.
     let now = fixed_now();
-    let report = drain_once(&pool, &*mail, &cfg, now, DRAIN_LIMIT)
+    let report = drain_once(&pool, &*mail, &NoopWriter, &cfg, now, DRAIN_LIMIT)
         .await
         .expect("drain pass");
     assert_eq!(report.sent, 2, "confirmations only");
@@ -410,7 +411,7 @@ async fn confirmation_e2e_phase_close() {
 
     let (booking_id, _body) = book_and_confirm(&app, "2026-12-09T10:00:00", "Alice").await;
     let now = fixed_now();
-    let report = drain_once(&pool, &*mail, &cfg, now, DRAIN_LIMIT)
+    let report = drain_once(&pool, &*mail, &NoopWriter, &cfg, now, DRAIN_LIMIT)
         .await
         .expect("drain pass");
     assert_eq!(report.sent, 1, "the confirmation is the only due email");
@@ -499,9 +500,16 @@ async fn cancel_retires_pending_reminders() {
     // Drain at an instant where BOTH reminders would be due
     // (2026-12-09T08:30Z): only the confirmation + cancellation may send.
     let reminder_instant = Utc.with_ymd_and_hms(2026, 12, 9, 8, 30, 0).unwrap();
-    let report = drain_once(&pool, &*mail, &cfg, reminder_instant, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &*mail,
+        &NoopWriter,
+        &cfg,
+        reminder_instant,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.sent, 2, "confirmation + cancellation only");
     let sends = mail.recorded();
     assert!(
@@ -561,7 +569,7 @@ async fn reschedule_near_slot_retires_stale_reminder() {
 
     // Drain at the fixed now: confirmation + reschedule notice only — the
     // stale 24 h reminder must NOT fire with a wrong countdown.
-    let report = drain_once(&pool, &*mail, &cfg, now, DRAIN_LIMIT)
+    let report = drain_once(&pool, &*mail, &NoopWriter, &cfg, now, DRAIN_LIMIT)
         .await
         .expect("drain pass");
     assert_eq!(report.sent, 2, "confirmation + reschedule notice only");
@@ -574,7 +582,7 @@ async fn reschedule_near_slot_retires_stale_reminder() {
     // The re-timed reminder that IS still future keeps its honest fire
     // time: at 13:30Z the 1 h reminder (due 13:00Z) fires exactly once.
     let later = Utc.with_ymd_and_hms(2026, 12, 7, 13, 30, 0).unwrap();
-    let report2 = drain_once(&pool, &*mail, &cfg, later, DRAIN_LIMIT)
+    let report2 = drain_once(&pool, &*mail, &NoopWriter, &cfg, later, DRAIN_LIMIT)
         .await
         .expect("drain pass 2");
     assert_eq!(report2.sent, 1, "the re-timed 1 h reminder fires once");
