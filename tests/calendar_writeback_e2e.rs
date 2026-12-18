@@ -26,12 +26,14 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::http::StatusCode;
+use bookie::calendar::reconcile::reconcile_once;
 use bookie::calendar::writer::CaldavWriter;
 use bookie::config::{RuntimeConfig, resolve};
 use bookie::db::models;
-use bookie::db::outbox::OutboxRow;
+use bookie::db::models::DATETIME_FMT;
+use bookie::db::outbox::{self, OutboxRow};
 use bookie::email::drain::{DRAIN_LIMIT, DrainGate, DrainedReport};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use common::*;
 use sqlx::sqlite::SqlitePool;
 use wiremock::matchers;
@@ -41,8 +43,16 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const FIXTURE_USER: &str = "fixture-user";
 const FIXTURE_PASSWORD: &str = "fixture-secret-e2e";
+/// base64("fixture-user:fixture-secret-e2e") — the exact Basic value
+/// reqwest emits for the fixture credentials (computed offline, pinned).
+const EXPECTED_AUTH: &str = "Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtc2VjcmV0LWUyZQ==";
 /// The saga's organizer comes from cfg.smtp.from (D-30).
 const ORGANIZER: &str = "host@example.test";
+
+/// DATETIME_FMT string for a fixed instant (the store layer's format).
+fn fmt(now: DateTime<Utc>) -> String {
+    now.format(DATETIME_FMT).to_string()
+}
 
 // ── harness ───────────────────────────────────────────────────────────────
 
@@ -269,6 +279,37 @@ async fn booking_status(pool: &SqlitePool, booking_id: i64) -> String {
         .await
         .expect("booking status")
         .0
+}
+
+// ── reconcile fixtures (the tests/calendar_reconcile.rs patterns) ─────────
+
+/// DAV:multistatus listing one response per href (valid XML; the reconcile
+/// parser matches bare `href` local names).
+fn multistatus(hrefs: &[&str]) -> String {
+    let responses: String = hrefs
+        .iter()
+        .map(|h| {
+            format!(
+                "<d:response><d:href>{h}</d:href><d:propstat><d:prop>\
+                 <d:getetag>\"fixture-etag\"</d:getetag></d:prop>\
+                 <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            )
+        })
+        .collect();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+         <d:multistatus xmlns:d=\"DAV:\">{responses}</d:multistatus>"
+    )
+}
+
+/// Probe the issues table: (booking_id, kind, uid, detail).
+async fn issues(pool: &SqlitePool) -> Vec<(Option<i64>, String, String, Option<String>)> {
+    sqlx::query_as(
+        "SELECT booking_id, kind, uid, detail FROM calendar_reconcile_issues ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("probe calendar_reconcile_issues")
 }
 
 // ── Task 1: happy paths at the wire level (CAL-04, CAL-05) ────────────────
@@ -529,4 +570,378 @@ async fn cancel_deletes_with_if_match_and_clears_pointer() {
     let row = outbox_row(&h.pool, booking_id2, "calendar_delete").await;
     assert_eq!(row.status, "done", "the no-pointer delete is 'done'");
     assert_eq!(booking_status(&h.pool, booking_id2).await, "cancelled");
+}
+
+// ── Task 2: failure isolation, reconciliation, security sweep ─────────────
+
+/// Criterion 3 / CAL-06: the create PUT answers 500 with a PII-laden body
+/// → drain → the booking stays 'confirmed', the visitor's flow is
+/// unaffected (303 + a 200 confirm page BEFORE any calendar work), the row
+/// retries on the PD-31 schedule and dead-letters at MAX_ATTEMPTS with a
+/// sanitized last_error; a healed mock is NOT re-attempted for a dead row.
+#[tokio::test]
+async fn failed_write_keeps_booking_confirmed_and_retries() {
+    let h = harness().await;
+    // The visitor's flow is unaffected: book_and_confirm asserts the 303
+    // PRG redirect and the 200 confirm page — both happen BEFORE any
+    // calendar write is attempted.
+    let (booking_id, _body) =
+        book_and_confirm(&h.app, "2026-12-08T10:00:00", "Alice", "alice@example.com").await;
+
+    // The mock answers 500 with a body carrying PII + a fake credential.
+    Mock::given(matchers::method("PUT"))
+        .and(matchers::path(resource_path(booking_id).await))
+        .and(matchers::header("If-None-Match", "*"))
+        .respond_with(
+            ResponseTemplate::new(500)
+                .set_body_string("db password=fixture-secret-e2e attendee=alice@secret.example"),
+        )
+        .mount(&h.mock)
+        .await;
+
+    let t0 = fixed_now();
+    // Attempt 1 (the confirmation email drains in the same pass).
+    let report = drain(&h, t0).await;
+    assert_eq!(report.calendar_failed, 1, "the calendar write failed");
+    assert_eq!(report.sent, 1, "the confirmation email still flows");
+    let row = outbox_row(&h.pool, booking_id, "calendar_create").await;
+    assert_eq!(row.status, "pending");
+    assert_eq!(row.attempts, 1);
+    assert_eq!(
+        row.next_retry_at,
+        fmt(t0 + Duration::seconds(60)),
+        "PD-31 first backoff (60 s)"
+    );
+    assert_eq!(
+        row.last_error.as_deref(),
+        Some("server_error"),
+        "sanitized static class — never the server body"
+    );
+    assert_eq!(
+        booking_status(&h.pool, booking_id).await,
+        "confirmed",
+        "D-33: the saga never writes bookings.status"
+    );
+
+    // Step the controlled clock through the PD-31 schedule to dead-letter.
+    let mut t = t0;
+    for attempt in 2..=outbox::MAX_ATTEMPTS {
+        t += Duration::seconds(outbox::BACKOFF_SECS[(attempt - 2) as usize] as i64);
+        let report = drain(&h, t).await;
+        if attempt < outbox::MAX_ATTEMPTS {
+            assert_eq!(report.failed, 1, "attempt {attempt} backs off");
+            let row = outbox_row(&h.pool, booking_id, "calendar_create").await;
+            assert_eq!(row.status, "pending");
+            assert_eq!(row.attempts, attempt as i64);
+            assert_eq!(
+                row.next_retry_at,
+                fmt(t + Duration::seconds(outbox::BACKOFF_SECS[(attempt - 1) as usize] as i64)),
+                "PD-31 backoff schedule at attempt {attempt}"
+            );
+        } else {
+            assert_eq!(report.dead, 1, "attempt {attempt} dead-letters");
+        }
+    }
+
+    let row = outbox_row(&h.pool, booking_id, "calendar_create").await;
+    assert_eq!(row.status, "dead");
+    assert_eq!(row.attempts, outbox::MAX_ATTEMPTS as i64);
+    let err = row.last_error.expect("last_error");
+    assert_eq!(err, "server_error");
+    assert!(
+        !err.contains("fixture-secret-e2e")
+            && !err.contains("alice@secret.example")
+            && !err.contains("db password"),
+        "no PII or credential material in last_error: {err}"
+    );
+    assert_eq!(booking_status(&h.pool, booking_id).await, "confirmed");
+
+    // A healed mock is NOT re-attempted for a dead row — visible loss,
+    // never silent: zero writer calls on the next pass.
+    h.mock.reset().await;
+    mount_create(&h.mock, booking_id, 201, Some(r#"W/"healed""#)).await;
+    let _ = drain(&h, t + Duration::seconds(3600)).await;
+    assert!(
+        recorded(&h.mock).await.is_empty(),
+        "the dead row must not be re-attempted after the mock heals"
+    );
+    let row = outbox_row(&h.pool, booking_id, "calendar_create").await;
+    assert_eq!(row.status, "dead");
+}
+
+/// Criterion 4 / CAL-06: a `bookie-*` resource on the mock with no live
+/// booking + a pointer-less confirmed booking with no pending rows → one
+/// reconcile pass records one orphan (booking_id NULL) + one ghost; the
+/// pass issues ONLY PROPFIND (detection-only at the wire level); issue
+/// rows carry no attendee PII.
+#[tokio::test]
+async fn reconcile_detects_orphan_and_ghost_detection_only() {
+    let h = harness().await;
+    // A real booking whose write never landed: confirmed, pointer-less,
+    // no pending calendar rows (the create row marked done out-of-band).
+    let (booking_id, _body) = book_and_confirm(
+        &h.app,
+        "2026-12-08T10:00:00",
+        "Alice Secretname",
+        "alice@secret.example",
+    )
+    .await;
+    sqlx::query(
+        "UPDATE email_outbox SET status = 'done' WHERE booking_id = ? AND kind = 'calendar_create'",
+    )
+    .bind(booking_id)
+    .execute(&h.pool)
+    .await
+    .expect("mark create done");
+
+    // The mock lists an orphan `bookie-9@bookie` (no live booking 9).
+    Mock::given(matchers::method("PROPFIND"))
+        .and(matchers::path("/dav/work/"))
+        .respond_with(ResponseTemplate::new(207).set_body_string(multistatus(&[
+            "/dav/work/",
+            "/dav/work/bookie-9@bookie.ics",
+        ])))
+        .mount(&h.mock)
+        .await;
+
+    let report = reconcile_once(&h.pool, &h.cfg, fixed_now())
+        .await
+        .expect("reconcile pass");
+    assert_eq!(report.orphans, 1, "one orphan");
+    assert_eq!(report.ghosts, 1, "one ghost");
+
+    let rows = issues(&h.pool).await;
+    assert_eq!(rows.len(), 2, "exactly one orphan + one ghost: {rows:?}");
+    let orphan = rows.iter().find(|r| r.1 == "orphan").expect("orphan row");
+    assert_eq!(orphan.0, None, "orphan rows carry booking_id NULL");
+    assert_eq!(orphan.2, "bookie-9@bookie");
+    let ghost = rows.iter().find(|r| r.1 == "ghost").expect("ghost row");
+    assert_eq!(
+        ghost.0,
+        Some(booking_id),
+        "ghost rows carry their booking_id"
+    );
+    assert_eq!(ghost.2, format!("bookie-{booking_id}@bookie"));
+
+    // Detection-only at the wire level: PROPFIND and nothing else.
+    let reqs = recorded(&h.mock).await;
+    assert!(!reqs.is_empty(), "the PROPFIND must have been sent");
+    for req in &reqs {
+        assert_eq!(
+            req.method.as_str(),
+            "PROPFIND",
+            "reconciliation must issue no mutating call, got {}",
+            req.method
+        );
+    }
+
+    // PII sweep: issue rows carry no attendee name/email.
+    let blob = format!("{rows:?}");
+    assert!(
+        !blob.contains("Secretname") && !blob.contains("secret.example"),
+        "no attendee PII in issue rows: {blob}"
+    );
+}
+
+/// Security req 1: no credential material anywhere in the saga. Every
+/// recorded mutating request carries exactly the expected Basic encoding
+/// of the fixture credentials (single exposure point); the dead-row
+/// last_error and every recorded request surface carry no substring of
+/// the fixture password.
+#[tokio::test]
+async fn no_credential_leak_across_the_saga() {
+    let h = harness().await;
+
+    // Happy cycle: create → reschedule → cancel. After the reschedule the
+    // fresh cancel link comes from the reschedule success page (the
+    // notices are link-free and the move rotated the token pair).
+    let (booking_id, _body) =
+        book_and_confirm(&h.app, "2026-12-08T10:00:00", "Alice", "alice@example.com").await;
+    mount_create(&h.mock, booking_id, 201, Some(r#"W/"v1""#)).await;
+    drain(&h, fixed_now()).await;
+
+    let reschedule_url = emailed_link(&h, "reschedule");
+    let success = reschedule_to(&h.app, &reschedule_url, "2026-12-08T11:00:00").await;
+    mount_update(&h.mock, booking_id, r#"W/"v1""#, 204, Some(r#"W/"v2""#)).await;
+    drain(&h, fixed_now()).await;
+
+    let cancel_url = extract_link(&success, "Cancel");
+    let (status, _) = get(&h.app, &cancel_url).await;
+    assert_eq!(status, StatusCode::OK, "cancel must succeed");
+    Mock::given(matchers::method("DELETE"))
+        .and(matchers::path(resource_path(booking_id).await))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&h.mock)
+        .await;
+    drain(&h, fixed_now()).await;
+
+    let reqs = recorded(&h.mock).await;
+    let mutating: Vec<&wiremock::Request> = reqs
+        .iter()
+        .filter(|r| r.method.as_str() == "PUT" || r.method.as_str() == "DELETE")
+        .collect();
+    assert_eq!(
+        mutating.len(),
+        3,
+        "create + update + delete on the wire: {reqs:?}"
+    );
+    for req in &mutating {
+        assert_eq!(
+            header(req, "Authorization"),
+            Some(EXPECTED_AUTH),
+            "exactly the expected Basic encoding, once per request"
+        );
+    }
+
+    // Failure leg: drive a second booking's create to the dead-letter; the
+    // stored last_error must carry no credential material.
+    let (booking_id2, _b) =
+        book_and_confirm(&h.app, "2026-12-09T10:00:00", "Bob", "bob@example.com").await;
+    Mock::given(matchers::method("PUT"))
+        .and(matchers::path(resource_path(booking_id2).await))
+        .and(matchers::header("If-None-Match", "*"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("password=fixture-secret-e2e"))
+        .mount(&h.mock)
+        .await;
+    let mut t = fixed_now();
+    for attempt in 1..=outbox::MAX_ATTEMPTS {
+        let _ = drain(&h, t).await;
+        if attempt < outbox::MAX_ATTEMPTS {
+            t += Duration::seconds(outbox::BACKOFF_SECS[(attempt - 1) as usize] as i64);
+        }
+    }
+    let row = outbox_row(&h.pool, booking_id2, "calendar_create").await;
+    assert_eq!(row.status, "dead");
+    let err = row.last_error.expect("last_error");
+    assert!(
+        !err.contains(FIXTURE_PASSWORD) && !err.contains("Basic "),
+        "no credential material in last_error: {err}"
+    );
+
+    // Every recorded mutating request still carries only the expected
+    // auth — the raw password never appears on the wire beyond it.
+    let reqs = recorded(&h.mock).await;
+    for req in reqs
+        .iter()
+        .filter(|r| r.method.as_str() == "PUT" || r.method.as_str() == "DELETE")
+    {
+        assert_eq!(header(req, "Authorization"), Some(EXPECTED_AUTH));
+        let surface = format!("{:?} {}", req.headers, req_body(req));
+        assert!(
+            !surface.contains(FIXTURE_PASSWORD),
+            "the password never appears beyond the Basic encoding"
+        );
+    }
+}
+
+/// Security req 3: a crafted attendee name + CRLF-laden notes must not
+/// inject anything into the VEVENT on the wire — exactly ONE ATTENDEE
+/// line for the visitor, the name RFC-5545-escaped, zero raw CRLF inside
+/// a property value, zero `X-INJ` as a parsed property.
+#[tokio::test]
+async fn crafted_attendee_name_is_escaped_on_the_wire() {
+    let h = harness().await;
+    // Form-encoded crafted name (`Evil, Inc.;X-INJ:pwned`) + CRLF notes.
+    let form = "slot=2026-12-08T10:00:00&name=Evil%2C+Inc.%3BX-INJ%3Apwned&email=evil@example.com&notes=line1%0D%0Aline2";
+    let (status, _, location) = post_form(&h.app, "/h/host/30min/book", form).await;
+    assert_eq!(
+        status,
+        StatusCode::SEE_OTHER,
+        "the crafted booking must be accepted"
+    );
+    let location = location.expect("Location header");
+    let booking_id: i64 = location
+        .split('?')
+        .next()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .parse()
+        .expect("booking id in Location");
+
+    mount_create(&h.mock, booking_id, 201, None).await;
+    drain(&h, fixed_now()).await;
+
+    let reqs = recorded(&h.mock).await;
+    assert_eq!(reqs.len(), 1, "one create PUT on the wire");
+    let raw = req_body(&reqs[0]);
+    let unfolded = unfold(&raw);
+
+    // Exactly ONE ATTENDEE line (no extras were booked).
+    let attendees: Vec<&str> = unfolded
+        .lines()
+        .filter(|l| l.starts_with("ATTENDEE"))
+        .collect();
+    assert_eq!(
+        attendees.len(),
+        1,
+        "exactly one ATTENDEE line for the visitor: {attendees:?}"
+    );
+    assert!(
+        attendees[0].contains(r#"CN="Evil\, Inc.\;X-INJ:pwned""#),
+        "the crafted name is RFC-5545-escaped inside CN: {}",
+        attendees[0]
+    );
+    // The raw unescaped name never reaches the wire; X-INJ never starts a
+    // property line; it appears only inside the escaped CN value.
+    assert!(
+        !raw.contains("Evil, Inc.;X-INJ:pwned"),
+        "no raw unescaped name on the wire"
+    );
+    assert!(!raw.contains("\r\nX-INJ"), "no injected property line");
+    assert_eq!(
+        raw.matches("X-INJ").count(),
+        1,
+        "X-INJ appears only inside the escaped CN value"
+    );
+    // CRLF in the notes never reaches the wire raw.
+    assert!(
+        !raw.contains("line1\r\nline2"),
+        "no raw CRLF inside a property value"
+    );
+}
+
+/// Security req 4: an odd etag (W/ prefix, quotes, space) set via the mock
+/// response is stored byte-for-byte and replayed verbatim in If-Match on
+/// the next update — zero transformation anywhere.
+#[tokio::test]
+async fn stored_etag_roundtrips_byte_for_byte() {
+    const ODD: &str = r#"W/"v 1""#;
+    let h = harness().await;
+    let (booking_id, _body) =
+        book_and_confirm(&h.app, "2026-12-08T10:00:00", "Alice", "alice@example.com").await;
+    mount_create(&h.mock, booking_id, 201, Some(ODD)).await;
+    drain(&h, fixed_now()).await;
+
+    // The odd etag is stored byte-for-byte.
+    let pointer = models::calendar_pointer(&h.pool, booking_id)
+        .await
+        .expect("pointer read")
+        .expect("pointer stored");
+    assert_eq!(pointer.1, ODD, "stored etag verbatim: {:?}", pointer.1);
+
+    // An update replays it byte-for-byte on the wire. The mount matcher
+    // itself pins the verbatim value: a transformed etag would not match
+    // and the drain would record a different call sequence.
+    let reschedule_url = emailed_link(&h, "reschedule");
+    reschedule_to(&h.app, &reschedule_url, "2026-12-08T11:00:00").await;
+    mount_update(&h.mock, booking_id, ODD, 204, Some(r#"W/"v2""#)).await;
+    let before = recorded(&h.mock).await.len();
+    drain(&h, fixed_now()).await;
+
+    let reqs = recorded(&h.mock).await;
+    let leg = &reqs[before..];
+    assert_eq!(leg.len(), 1, "one update PUT on the wire: {leg:?}");
+    assert_eq!(
+        header(&leg[0], "If-Match"),
+        Some(ODD),
+        "If-Match == the stored string exactly"
+    );
+
+    let pointer = models::calendar_pointer(&h.pool, booking_id)
+        .await
+        .expect("pointer read")
+        .expect("pointer stored");
+    assert_eq!(pointer.1, r#"W/"v2""#, "pointer refreshed verbatim");
 }
