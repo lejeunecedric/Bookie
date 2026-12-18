@@ -96,12 +96,16 @@ All phases are documented in [`.planning/`](.planning/) and follow a strict **RE
 | 3 | 3/3 | ✅ | 2026-12-17 | ~800 | ~3,200 | ~0.032€ |
 | 4 | 7/7 | ✅ | 2026-12-17 | ~1,800 | ~7,200 | ~0.072€ |
 | 5 | 8/8 | ✅ | 2026-12-18 | ~2,100 | ~8,400 | ~0.084€ |
-| **6** | **4/4** | **🚧** | **2026-12-18** | **+1,273** | **+~3,280** | **+~0.033€** |
-| **Total** | **34/34** | | | **~10,623** | **~37,280** | **~0.373€** |
+| 6 | 4/4 | ✅ | 2026-12-18 | +1,273 | ~3,280 | ~0.033€ |
+| **7** | **1/1** | **✅** | **2026-12-19** | **+1,665 / -67** | **11,769,749** (Vibe, 3 runs) | **Vibe Code +0.30€ · API +0.13€** |
+| **Total** | **35/35** | | | **~12,300** | **~37,280 + 11.77M Vibe** | **~0.373€ + 0.43€ Vibe** |
 
-> **Latest commit (2973fba)**: `feat(06-04): read-only availability troubleshooter with 6 reason codes`
-> **Files changed**: 4 files (+1,273 lines, -1 line)
-> **Tokens added**: ~3,280 | **Cost**: ~0.0328€ (Halogen @ 0.00001€/token)
+> **Latest commit (a504e38)**: `docs(07): Phase 7 planning docs, ROADMAP/STATE/REQUIREMENTS/README updates`
+> **Phase 7 tokens** (Mistral Vibe via `vibe_delegate`, measured `usage` export + budget deltas):
+> 3 runs, 11,769,749 tokens total (mostly cached input), `cost_usd: 0.0` reported on subscription,
+> **Vibe Code +0.30 €, Allocation API +0.13 €**.
+> **Unverified in Phase 7**: musl cross-build (no `musl-gcc` on the build host) and `docker build`
+> (no docker). See `.planning/phases/07-packaging-deploy-proof/07-VERIFICATION.md`.
 
 ### Development Principles
 
