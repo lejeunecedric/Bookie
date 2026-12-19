@@ -284,6 +284,33 @@ async fn login(app: &axum::Router, password: &str) -> AdminResponse {
 }
 
 #[tokio::test]
+async fn dashboard_links_to_existing_admin_sections() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let app = router_for(memory_store_seeded(&cfg).await, cfg);
+    let response = login(&app, ADMIN_PASSWORD).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    let cookie = session_cookie(&response.headers);
+
+    let dashboard = admin_request(&app, "GET", "/admin", None, Some(&cookie)).await;
+    assert_eq!(dashboard.status, StatusCode::OK);
+    for path in [
+        "/admin/event_types",
+        "/admin/availability",
+        "/admin/calendars",
+        "/admin/templates",
+        "/admin/bookings",
+        "/admin/troubleshoot",
+    ] {
+        assert!(
+            dashboard.body.contains(&format!("href=\"{path}\"")),
+            "dashboard missing link to {path}"
+        );
+        let page = admin_request(&app, "GET", path, None, Some(&cookie)).await;
+        assert_eq!(page.status, StatusCode::OK, "cannot open {path}");
+    }
+}
+
+#[tokio::test]
 async fn login_sets_hardened_cookie_and_logout_revokes_session() {
     let cfg = admin_cfg(ADMIN_PASSWORD);
     let store = memory_store_seeded(&cfg).await;

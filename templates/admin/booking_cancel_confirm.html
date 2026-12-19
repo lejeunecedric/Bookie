@@ -1,14 +1,18 @@
-{% extends "base.html" %}
+{% extends "admin/base.html" %}
 {% block title %}Cancel booking · Bookie admin{% endblock %}
 {% block content %}
-<section>
+<header class="admin-page-head">
   <h1>Cancel booking</h1>
+  <p class="admin-lede">Confirm the cancellation below. This notifies the attendee and queues calendar cleanup.</p>
+</header>
+<section class="admin-panel admin-panel-danger" aria-labelledby="cancel-summary">
+  <h2 id="cancel-summary">Booking #{{ booking_id }}</h2>
   <p>Cancel booking #{{ booking_id }} for {{ attendee_name }} at {{ local_start }}?</p>
-  <p>The booking history will remain available. Calendar cleanup and notifications will be queued.</p>
-  <form method="post" action="/admin/bookings/{{ booking_id }}/cancel">
+  <p class="admin-meta">The booking history will remain available. Calendar cleanup and notifications will be queued.</p>
+  <form method="post" action="/admin/bookings/{{ booking_id }}/cancel" class="admin-form">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <button class="btn" type="submit">Cancel booking</button>
+    <button class="admin-btn admin-btn-danger" type="submit">Cancel booking</button>
   </form>
-  <p><a href="/admin/bookings">Back to bookings</a></p>
 </section>
+<p><a href="/admin/bookings">Back to bookings</a></p>
 {% endblock %}

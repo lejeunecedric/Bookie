@@ -24,6 +24,7 @@ use super::auth::{AdminSession, authenticate, constant_time_eq};
 struct CalendarsView {
     accent_css: String,
     csrf_token: String,
+    nav_active: &'static str,
     connections: Vec<CalendarConnectionView>,
     error: Option<String>,
 }
@@ -291,6 +292,7 @@ async fn render(
         HtmlTemplate(CalendarsView {
             accent_css: accent_css(&state.cfg.server.accent_color),
             csrf_token: csrf_token.to_string(),
+            nav_active: "calendars",
             connections,
             error,
         }),

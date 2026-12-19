@@ -1,55 +1,97 @@
-{% extends "base.html" %}
+{% extends "admin/base.html" %}
 {% block title %}Calendar connections · Bookie admin{% endblock %}
 {% block content %}
-<section>
+<header class="admin-page-head">
   <h1>Calendar connections</h1>
-  {% if let Some(message) = error %}
-  <p class="form-error" role="alert">{{ message }}</p>
-  {% endif %}
+  <p class="admin-lede">CalDAV accounts Bookie reads busy time from and writes bookings to. Credentials are write-only and never rendered back.</p>
+</header>
+{% if let Some(message) = error %}
+<p class="admin-alert admin-alert-error" role="alert">{{ message }}</p>
+{% endif %}
+
+<section class="admin-panel" aria-labelledby="cal-list-title">
+  <h2 id="cal-list-title">Connected calendars</h2>
   {% if connections.is_empty() %}
-  <p>No calendars connected</p>
+  <p class="admin-empty">No calendars connected</p>
   {% else %}
-  <table class="data-table">
-    <thead><tr><th>URL</th><th>Username</th><th>Enabled</th><th>Private hosts</th></tr></thead>
-    <tbody>
-      {% for connection in connections %}
-      <tr>
-        <td>{{ connection.base_url }}</td>
-        <td>{{ connection.username }}</td>
-        <td>{{ connection.enabled }}</td>
-        <td>{{ connection.allow_private }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="admin-table-wrap">
+    <table class="admin-table">
+      <thead><tr><th>URL</th><th>Username</th><th>Enabled</th><th>Private hosts</th></tr></thead>
+      <tbody>
+        {% for connection in connections %}
+        <tr>
+          <td>{{ connection.base_url }}</td>
+          <td>{{ connection.username }}</td>
+          <td>{{ connection.enabled }}</td>
+          <td>{{ connection.allow_private }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% endif %}
-
-  <h2>Add calendar</h2>
-  <form method="post" action="/admin/calendars">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <label>CalDAV URL <input type="url" name="base_url" required></label>
-    <label>Username <input type="text" name="username" required></label>
-    <label>Password <input type="password" name="password" required></label>
-    <label><input type="checkbox" name="allow_private" value="1"> Allow private hosts</label>
-    <button class="btn" type="submit">Add calendar</button>
-  </form>
-
-  {% for connection in connections %}
-  <h2>Edit {{ connection.username }}</h2>
-  <form method="post" action="/admin/calendars/{{ connection.id }}/edit">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <label>CalDAV URL <input type="url" name="base_url" value="{{ connection.base_url }}" required></label>
-    <label>Username <input type="text" name="username" value="{{ connection.username }}" required></label>
-    <label>Password <input type="password" name="password"> Leave blank to keep the current password.</label>
-    <label><input type="checkbox" name="allow_private" value="1"{% if connection.allow_private == 1 %} checked{% endif %}> Allow private hosts</label>
-    <button class="btn" type="submit">Save calendar</button>
-  </form>
-  <form method="post" action="/admin/calendars/{{ connection.id }}/delete">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <input type="hidden" name="confirm" value="yes">
-    <p>Delete this calendar? Past bookings will keep their original calendar reference.</p>
-    <button class="btn btn-danger" type="submit">Yes, delete</button>
-  </form>
-  {% endfor %}
 </section>
+
+<section class="admin-panel" aria-labelledby="cal-add-title">
+  <h2 id="cal-add-title">Add calendar</h2>
+  <form method="post" action="/admin/calendars" class="admin-form">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <div class="admin-grid">
+      <div class="admin-field">
+        <label for="cal-new-url">CalDAV URL</label>
+        <input id="cal-new-url" type="url" name="base_url" required>
+      </div>
+      <div class="admin-field">
+        <label for="cal-new-username">Username</label>
+        <input id="cal-new-username" type="text" name="username" required>
+      </div>
+      <div class="admin-field">
+        <label for="cal-new-password">Password</label>
+        <input id="cal-new-password" type="password" name="password" required>
+      </div>
+    </div>
+    <div class="admin-field admin-field-check">
+      <input id="cal-new-private" type="checkbox" name="allow_private" value="1">
+      <label for="cal-new-private">Allow private hosts</label>
+    </div>
+    <button class="admin-btn" type="submit">Add calendar</button>
+  </form>
+</section>
+
+{% for connection in connections %}
+<section class="admin-panel" aria-labelledby="cal-edit-{{ connection.id }}-title">
+  <h2 id="cal-edit-{{ connection.id }}-title">Edit {{ connection.username }}</h2>
+  <form method="post" action="/admin/calendars/{{ connection.id }}/edit" class="admin-form">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <div class="admin-grid">
+      <div class="admin-field">
+        <label for="cal-{{ connection.id }}-url">CalDAV URL</label>
+        <input id="cal-{{ connection.id }}-url" type="url" name="base_url" value="{{ connection.base_url }}" required>
+      </div>
+      <div class="admin-field">
+        <label for="cal-{{ connection.id }}-username">Username</label>
+        <input id="cal-{{ connection.id }}-username" type="text" name="username" value="{{ connection.username }}" required>
+      </div>
+      <div class="admin-field">
+        <label for="cal-{{ connection.id }}-password">Password</label>
+        <input id="cal-{{ connection.id }}-password" type="password" name="password">
+        <p class="admin-hint">Leave blank to keep the current password.</p>
+      </div>
+    </div>
+    <div class="admin-field admin-field-check">
+      <input id="cal-{{ connection.id }}-private" type="checkbox" name="allow_private" value="1"{% if connection.allow_private == 1 %} checked{% endif %}>
+      <label for="cal-{{ connection.id }}-private">Allow private hosts</label>
+    </div>
+    <button class="admin-btn" type="submit">Save calendar</button>
+  </form>
+  <div class="admin-danger-zone">
+    <form method="post" action="/admin/calendars/{{ connection.id }}/delete">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="confirm" value="yes">
+      <p>Delete this calendar? Past bookings will keep their original calendar reference.</p>
+      <button class="admin-btn admin-btn-danger" type="submit">Yes, delete</button>
+    </form>
+  </div>
+</section>
+{% endfor %}
 {% endblock %}

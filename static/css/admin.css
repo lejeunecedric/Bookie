@@ -1,0 +1,769 @@
+/* Bookie admin — dedicated stylesheet for the host workspace (261219-29a).
+   Loaded ONLY by templates/admin/base.html. Public booking pages never
+   reference it, and admin pages never load app.css: two isolated systems.
+   Every rule is scoped under the .admin body class as defense in depth.
+
+   Direction: editorial scheduling workspace — confident type on the system
+   stack, strong alignment, hairline rules, flat low-noise surfaces, the
+   project accent (D-06 inline --accent* block, emitted after this file)
+   reserved for active state, primary actions and focus. Light + dark. */
+
+:root {
+  /* neutrals (warm paper light / ink dark) — admin-owned, --adm-* prefixed */
+  --adm-bg: #f6f5f1;
+  --adm-surface: #fffefb;
+  --adm-surface-2: #eeebe4;
+  --adm-ink: #1c1e21;
+  --adm-ink-muted: #5c6067;
+  --adm-line: #e3e0d8;
+  --adm-line-strong: #cbc7bc;
+
+  /* semantic tints (text variants meet 4.5:1 on their soft backgrounds) */
+  --adm-danger: #b42318;
+  --adm-danger-contrast: #ffffff;
+  --adm-danger-soft: #fbeeed;
+  --adm-danger-line: #eec5c0;
+  --adm-danger-ink: #912a18;
+  --adm-ok-soft: #eaf5ee;
+  --adm-ok-ink: #1c6b3a;
+  --adm-warn-soft: #faf3e1;
+  --adm-warn-ink: #8a5a0f;
+
+  /* accent fallbacks — the D-06 inline block overrides these per config */
+  --accent: #2563eb;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+
+  /* type */
+  --adm-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --adm-fs-display: clamp(1.9rem, 1.45rem + 2vw, 2.5rem);
+  --adm-fs-h2: 1.3rem;
+  --adm-fs-h3: 1.05rem;
+  --adm-fs-body: 1rem;
+  --adm-fs-small: 0.8125rem;
+  --adm-fs-label: 0.8125rem;
+
+  /* spacing rhythm (4px base) */
+  --adm-sp-1: 4px;
+  --adm-sp-2: 8px;
+  --adm-sp-3: 12px;
+  --adm-sp-4: 16px;
+  --adm-sp-5: 24px;
+  --adm-sp-6: 32px;
+  --adm-sp-7: 48px;
+
+  --adm-radius: 10px;
+  --adm-radius-lg: 14px;
+  --adm-measure: 72rem;
+}
+
+/* ---------- reset, scoped ---------- */
+.admin,
+.admin *,
+.admin *::before,
+.admin *::after {
+  box-sizing: border-box;
+}
+.admin {
+  margin: 0;
+  background: var(--adm-bg);
+  color: var(--adm-ink);
+  font: 400 var(--adm-fs-body) / 1.6 var(--adm-font);
+  -webkit-text-size-adjust: 100%;
+}
+.admin h1,
+.admin h2,
+.admin h3,
+.admin p,
+.admin ul,
+.admin ol,
+.admin dl,
+.admin dd,
+.admin figure,
+.admin fieldset,
+.admin legend {
+  margin: 0;
+  padding: 0;
+}
+.admin ul,
+.admin ol {
+  list-style: none;
+}
+.admin button,
+.admin input,
+.admin select,
+.admin textarea {
+  font: inherit;
+  color: inherit;
+}
+.admin img,
+.admin svg {
+  display: block;
+  max-width: 100%;
+}
+.admin a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.admin a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.admin ::selection {
+  background: var(--accent-soft);
+}
+
+/* obvious keyboard focus everywhere (craft floor: focus rings from palette) */
+.admin :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* ---------- skip link ---------- */
+.admin-skip {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 60;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  padding: 10px 16px;
+  font-weight: 600;
+  border-radius: 0 0 var(--adm-radius) 0;
+}
+.admin-skip:focus {
+  left: 0;
+  text-decoration: none;
+}
+
+/* ---------- masthead ---------- */
+.admin-masthead {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--adm-bg);
+  border-bottom: 1px solid var(--adm-line);
+}
+.admin-masthead-inner {
+  max-width: var(--adm-measure);
+  margin: 0 auto;
+  padding: 0 20px;
+}
+.admin-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--adm-sp-4);
+  min-height: 60px;
+  padding: var(--adm-sp-2) 0;
+}
+.admin-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--adm-ink);
+  font-weight: 700;
+  font-size: 1.075rem;
+  letter-spacing: -0.01em;
+}
+.admin-brand:hover {
+  text-decoration: none;
+  color: var(--adm-ink);
+}
+.admin-brand-mark {
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+.admin-brand-sub {
+  color: var(--adm-ink-muted);
+  font-size: var(--adm-fs-small);
+  font-weight: 500;
+  letter-spacing: 0;
+  padding-left: 10px;
+  border-left: 1px solid var(--adm-line-strong);
+}
+.admin-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--adm-sp-3);
+}
+
+/* ---------- navigation ---------- */
+.admin-nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.admin-nav a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 8px;
+  color: var(--adm-ink-muted);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+.admin-nav a:hover {
+  background: var(--adm-surface-2);
+  color: var(--adm-ink);
+  text-decoration: none;
+}
+.admin-nav a[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.admin-nav-wide {
+  padding-bottom: 10px;
+}
+
+/* mobile disclosure: native <details>, keyboard-operable, no JS */
+.admin-menu {
+  display: none;
+  padding-bottom: 10px;
+}
+.admin-menu-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 14px;
+  background: var(--adm-surface);
+  border: 1px solid var(--adm-line-strong);
+  border-radius: 8px;
+  color: var(--adm-ink);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.admin-menu-toggle::-webkit-details-marker {
+  display: none;
+}
+.admin-menu-toggle:hover {
+  background: var(--adm-surface-2);
+}
+.admin-menu[open] .admin-menu-toggle {
+  background: var(--adm-surface-2);
+  border-color: var(--adm-ink-muted);
+}
+.admin-menu .admin-nav ul {
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--adm-sp-2) 0 0;
+}
+.admin-menu .admin-nav a {
+  width: 100%;
+}
+
+/* ---------- main ---------- */
+.admin-main {
+  max-width: var(--adm-measure);
+  margin: 0 auto;
+  padding: var(--adm-sp-6) 20px var(--adm-sp-7);
+}
+.admin-narrow {
+  max-width: 27rem;
+  margin: 0 auto;
+}
+.admin-page-head {
+  padding-bottom: var(--adm-sp-5);
+  margin-bottom: var(--adm-sp-6);
+  border-bottom: 1px solid var(--adm-line);
+}
+.admin-page-head h1 {
+  font-size: var(--adm-fs-display);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  margin-bottom: var(--adm-sp-3);
+  text-wrap: balance;
+}
+.admin-lede {
+  color: var(--adm-ink-muted);
+  font-size: 1.0625rem;
+  max-width: 65ch;
+}
+
+/* ---------- panels, headings ---------- */
+.admin-panel {
+  background: var(--adm-surface);
+  border: 1px solid var(--adm-line);
+  border-radius: var(--adm-radius-lg);
+  padding: var(--adm-sp-5) var(--adm-sp-5);
+  margin-bottom: var(--adm-sp-5);
+}
+.admin-panel > h2 {
+  font-size: var(--adm-fs-h2);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  margin-bottom: var(--adm-sp-4);
+}
+.admin-panel > h3,
+.admin h3 {
+  font-size: var(--adm-fs-h3);
+  font-weight: 600;
+  line-height: 1.3;
+  margin: var(--adm-sp-5) 0 var(--adm-sp-3);
+}
+.admin-panel > h3:first-child {
+  margin-top: 0;
+}
+.admin-section-title {
+  font-size: var(--adm-fs-h2);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  margin: var(--adm-sp-6) 0 var(--adm-sp-4);
+}
+.admin-meta {
+  color: var(--adm-ink-muted);
+  font-size: var(--adm-fs-small);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- dashboard contents list (editorial, no metric cards) ---------- */
+.admin-contents ul {
+  border-top: 1px solid var(--adm-line);
+}
+.admin-contents li {
+  display: grid;
+  gap: 2px;
+  padding: var(--adm-sp-4) 2px;
+  border-bottom: 1px solid var(--adm-line);
+}
+.admin-contents a {
+  color: var(--adm-ink);
+  font-size: 1.0625rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  width: fit-content;
+}
+.admin-contents a:hover {
+  color: var(--accent);
+  text-decoration: none;
+}
+.admin-contents p {
+  color: var(--adm-ink-muted);
+  font-size: 0.9375rem;
+  max-width: 65ch;
+}
+
+/* ---------- forms ---------- */
+.admin-form fieldset {
+  border: 1px solid var(--adm-line);
+  border-radius: var(--adm-radius);
+  padding: var(--adm-sp-4) var(--adm-sp-4) var(--adm-sp-2);
+  margin-bottom: var(--adm-sp-4);
+  min-width: 0;
+}
+.admin-form legend {
+  padding: 0 var(--adm-sp-2);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--adm-ink);
+}
+.admin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0 var(--adm-sp-4);
+}
+.admin-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: var(--adm-sp-3);
+  min-width: 0;
+}
+.admin-field > label,
+.admin-field-label {
+  font-size: var(--adm-fs-label);
+  font-weight: 600;
+  color: var(--adm-ink);
+}
+.admin-field input,
+.admin-field select,
+.admin-field textarea {
+  width: 100%;
+  background: var(--adm-surface);
+  border: 1px solid var(--adm-line-strong);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 0.9375rem;
+  font-variant-numeric: tabular-nums;
+}
+.admin-field textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--adm-fs-small);
+  line-height: 1.55;
+  resize: vertical;
+}
+.admin-field input:hover,
+.admin-field select:hover,
+.admin-field textarea:hover {
+  border-color: var(--adm-ink-muted);
+}
+.admin-field input:focus-visible,
+.admin-field select:focus-visible,
+.admin-field textarea:focus-visible {
+  border-color: var(--accent);
+  outline-offset: 1px;
+}
+.admin-field-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+.admin-field-check input {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+}
+.admin-field-check label {
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
+.admin-hint {
+  color: var(--adm-ink-muted);
+  font-size: var(--adm-fs-small);
+}
+
+/* weekly rule rows (availability) */
+.admin-rule-list {
+  display: grid;
+  gap: 10px;
+  margin-bottom: var(--adm-sp-5);
+}
+.admin-rule-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)) auto;
+  gap: var(--adm-sp-3) var(--adm-sp-4);
+  align-items: end;
+  background: var(--adm-surface);
+  border: 1px solid var(--adm-line);
+  border-radius: var(--adm-radius);
+  padding: var(--adm-sp-3) var(--adm-sp-4);
+}
+.admin-rule-form .admin-field {
+  margin-bottom: 0;
+}
+
+/* ---------- buttons ---------- */
+.admin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--adm-sp-2);
+  min-height: 44px;
+  padding: 0 18px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  transition: filter 120ms ease-out, background-color 120ms ease-out;
+}
+.admin-btn:hover {
+  filter: brightness(0.93);
+  text-decoration: none;
+  color: var(--accent-contrast);
+}
+.admin-btn-quiet {
+  background: var(--adm-surface-2);
+  color: var(--adm-ink);
+  border-color: var(--adm-line-strong);
+}
+.admin-btn-quiet:hover {
+  filter: none;
+  background: var(--adm-surface-2);
+  border-color: var(--adm-ink-muted);
+  color: var(--adm-ink);
+}
+.admin-btn-danger {
+  background: var(--adm-danger);
+  color: var(--adm-danger-contrast);
+}
+.admin-btn-danger:hover {
+  color: var(--adm-danger-contrast);
+}
+.admin-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.admin-form > .admin-btn,
+.admin-panel > form > .admin-btn {
+  margin-top: var(--adm-sp-1);
+}
+
+/* ---------- alerts, empty states ---------- */
+.admin-alert {
+  border: 1px solid;
+  border-radius: var(--adm-radius);
+  padding: 12px 16px;
+  font-size: 0.9375rem;
+  margin-bottom: var(--adm-sp-5);
+  max-width: 75ch;
+}
+.admin-alert-error {
+  background: var(--adm-danger-soft);
+  border-color: var(--adm-danger-line);
+  color: var(--adm-danger-ink);
+}
+.admin-alert-notice {
+  background: var(--adm-surface-2);
+  border-color: var(--adm-line);
+  color: var(--adm-ink);
+}
+.admin-empty {
+  border: 1px dashed var(--adm-line-strong);
+  border-radius: var(--adm-radius);
+  background: var(--adm-surface);
+  color: var(--adm-ink-muted);
+  padding: var(--adm-sp-5);
+  font-size: 0.9375rem;
+  margin-bottom: var(--adm-sp-5);
+}
+
+/* ---------- tables ---------- */
+.admin-table-wrap {
+  overflow-x: auto;
+  background: var(--adm-surface);
+  border: 1px solid var(--adm-line);
+  border-radius: var(--adm-radius-lg);
+  margin-bottom: var(--adm-sp-5);
+}
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+.admin-table th {
+  text-align: left;
+  font-size: var(--adm-fs-small);
+  font-weight: 600;
+  color: var(--adm-ink-muted);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--adm-line-strong);
+  white-space: nowrap;
+}
+.admin-table td {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--adm-line);
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+}
+.admin-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.admin-table tbody tr:hover {
+  background: var(--adm-surface-2);
+}
+.admin-table .admin-cell-actions {
+  white-space: nowrap;
+}
+
+/* ---------- badges + sync states ---------- */
+.admin-badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--adm-line);
+  background: var(--adm-surface-2);
+  color: var(--adm-ink-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.admin-badge-confirmed {
+  background: var(--adm-ok-soft);
+  border-color: transparent;
+  color: var(--adm-ok-ink);
+}
+.admin-badge-pending {
+  background: var(--adm-warn-soft);
+  border-color: transparent;
+  color: var(--adm-warn-ink);
+}
+.admin-sync {
+  font-size: var(--adm-fs-small);
+  font-weight: 500;
+}
+.admin-sync.sync-pending {
+  color: var(--adm-warn-ink);
+}
+.admin-sync.sync-failed {
+  color: var(--adm-danger-ink);
+  font-weight: 600;
+}
+.admin-sync.sync-written,
+.admin-sync.sync-done {
+  color: var(--adm-ok-ink);
+}
+.admin-sync.sync-unwritten,
+.admin-sync.sync-none {
+  color: var(--adm-ink-muted);
+}
+.admin-link-danger {
+  color: var(--adm-danger-ink);
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+/* ---------- danger zone (destructive actions) ---------- */
+.admin-danger-zone {
+  border: 1px solid var(--adm-danger-line);
+  background: var(--adm-danger-soft);
+  border-radius: var(--adm-radius);
+  padding: var(--adm-sp-4);
+  margin-top: var(--adm-sp-4);
+}
+.admin-danger-zone p {
+  color: var(--adm-danger-ink);
+  font-size: 0.9375rem;
+  margin-bottom: var(--adm-sp-3);
+  max-width: 65ch;
+}
+.admin-panel-danger {
+  border-color: var(--adm-danger-line);
+}
+
+/* ---------- troubleshooter result ---------- */
+.admin-result {
+  background: var(--adm-surface);
+  border: 1px solid var(--adm-line);
+  border-radius: var(--adm-radius-lg);
+  padding: var(--adm-sp-5);
+  margin-bottom: var(--adm-sp-5);
+}
+.admin-result-code {
+  display: inline-block;
+  font-size: var(--adm-fs-small);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--adm-warn-ink);
+  background: var(--adm-warn-soft);
+  border-radius: 6px;
+  padding: 2px 8px;
+  margin-bottom: var(--adm-sp-3);
+  font-variant-numeric: tabular-nums;
+}
+.admin-result p {
+  max-width: 75ch;
+  margin-bottom: var(--adm-sp-3);
+}
+.admin-slot-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--adm-sp-2);
+}
+.admin-slot-list li {
+  background: var(--adm-surface-2);
+  border: 1px solid var(--adm-line);
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.admin-inline-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)) auto;
+  gap: var(--adm-sp-3) var(--adm-sp-4);
+  align-items: end;
+}
+.admin-inline-form .admin-field {
+  margin-bottom: 0;
+}
+
+/* ---------- footer ---------- */
+.admin-footer {
+  border-top: 1px solid var(--adm-line);
+  color: var(--adm-ink-muted);
+  font-size: var(--adm-fs-small);
+  padding: var(--adm-sp-5) 20px var(--adm-sp-6);
+  text-align: center;
+}
+
+/* ---------- responsive ---------- */
+@media (max-width: 47.99rem) {
+  .admin-nav-wide {
+    display: none;
+  }
+  .admin-menu {
+    display: block;
+  }
+  .admin-main {
+    padding-top: var(--adm-sp-5);
+  }
+  .admin-panel {
+    padding: var(--adm-sp-4);
+  }
+  .admin-brand-sub {
+    display: none;
+  }
+  .admin-rule-form,
+  .admin-inline-form {
+    grid-template-columns: 1fr 1fr;
+  }
+  .admin-rule-form .admin-btn,
+  .admin-inline-form .admin-btn {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+}
+
+@media (max-width: 30rem) {
+  .admin-rule-form,
+  .admin-inline-form {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------- dark theme ---------- */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --adm-bg: #131417;
+    --adm-surface: #1b1d21;
+    --adm-surface-2: #25282e;
+    --adm-ink: #e9e7e2;
+    --adm-ink-muted: #a8a49c;
+    --adm-line: #2c2f35;
+    --adm-line-strong: #3d4148;
+    --adm-danger: #f97066;
+    --adm-danger-contrast: #2d0a08;
+    --adm-danger-soft: #331a1a;
+    --adm-danger-line: #5c2f2c;
+    --adm-danger-ink: #fca9a3;
+    --adm-ok-soft: #17301f;
+    --adm-ok-ink: #8fe3b0;
+    --adm-warn-soft: #33270f;
+    --adm-warn-ink: #f0c674;
+    --accent: #60a5fa;
+    --accent-contrast: #0b0d10;
+    --accent-soft: rgba(96, 165, 250, 0.14);
+  }
+  .admin-table tbody tr:hover {
+    background: var(--adm-surface-2);
+  }
+}
+
+/* ---------- reduced motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .admin *,
+  .admin *::before,
+  .admin *::after {
+    transition: none !important;
+  }
+}

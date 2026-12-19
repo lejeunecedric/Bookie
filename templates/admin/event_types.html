@@ -1,75 +1,193 @@
-{% extends "base.html" %}
+{% extends "admin/base.html" %}
 {% block title %}Event types · Bookie admin{% endblock %}
 {% block content %}
-<section>
+<header class="admin-page-head">
   <h1>Event types</h1>
-  {% if let Some(message) = error %}
-  <p class="form-error">{{ message }}</p>
-  {% endif %}
+  <p class="admin-lede">Event types define what visitors can book and the rules each booking follows.</p>
+</header>
+{% if let Some(message) = error %}
+<p class="admin-alert admin-alert-error" role="alert">{{ message }}</p>
+{% endif %}
+
+<section class="admin-panel" aria-labelledby="et-list-title">
+  <h2 id="et-list-title">Current event types</h2>
+  {% if event_types.is_empty() %}
+  <p class="admin-empty">No event types yet. Create one below.</p>
+  {% else %}
   <ul>
     {% for et in event_types %}
-    <li>{{ et.title }} ({{ et.slug }}, {{ et.duration_min }} min)</li>
+    <li>{{ et.title }} <span class="admin-meta">{{ et.slug }} · {{ et.duration_min }} min</span></li>
     {% endfor %}
   </ul>
-
-  <h2>New event type</h2>
-  <form method="post" action="/admin/event_types">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <label>Slug <input type="text" name="slug" required></label>
-    <label>Title <input type="text" name="title" required></label>
-    <label>Description <input type="text" name="description"></label>
-    <label>Duration (minutes) <input type="number" name="duration_min" min="1" required></label>
-    <label>Slot increment (minutes) <input type="number" name="slot_increment_min" min="1" required></label>
-    <label>Buffer before (minutes) <input type="number" name="buffer_before_min" min="0"></label>
-    <label>Buffer after (minutes) <input type="number" name="buffer_after_min" min="0"></label>
-    <label>Minimum notice (minutes) <input type="number" name="min_notice_min" min="0"></label>
-    <label>Booking window (days) <input type="number" name="booking_window_days" min="0"></label>
-    <label>Video mode
-      <select name="video_mode">
-        <option value="none">None</option>
-        <option value="jitsi">Jitsi</option>
-        <option value="custom">Custom URL</option>
-        <option value="kmeet">kMeet</option>
-      </select>
-    </label>
-    <label>Jitsi host <input type="text" name="jitsi_host"></label>
-    <label>Video URL template <input type="text" name="video_url_template"></label>
-    <button class="btn" type="submit">Create event type</button>
-  </form>
-
-  <h2>Edit event types</h2>
-  {% for et in event_types %}
-  <form method="post" action="/admin/event_types/{{ et.id }}/edit">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    <label>Slug <input type="text" name="slug" value="{{ et.slug }}" required></label>
-    <label>Title <input type="text" name="title" value="{{ et.title }}" required></label>
-    <label>Description <input type="text" name="description" value="{{ et.description }}"></label>
-    <label>Duration (minutes) <input type="number" name="duration_min" value="{{ et.duration_min }}" min="1" required></label>
-    <label>Slot increment (minutes) <input type="number" name="slot_increment_min" value="{{ et.slot_increment_min }}" min="1" required></label>
-    <label>Buffer before (minutes) <input type="number" name="buffer_before_min" value="{{ et.buffer_before_min }}" min="0"></label>
-    <label>Buffer after (minutes) <input type="number" name="buffer_after_min" value="{{ et.buffer_after_min }}" min="0"></label>
-    <label>Minimum notice (minutes) <input type="number" name="min_notice_min" value="{{ et.min_notice_min }}" min="0"></label>
-    <label>Booking window (days) <input type="number" name="booking_window_days" value="{{ et.booking_window_days }}" min="0"></label>
-    <label>Video mode
-      <select name="video_mode">
-        <option value="none"{% if et.video_mode == "none" %} selected{% endif %}>None</option>
-        <option value="jitsi"{% if et.video_mode == "jitsi" %} selected{% endif %}>Jitsi</option>
-        <option value="custom"{% if et.video_mode == "custom" %} selected{% endif %}>Custom URL</option>
-        <option value="kmeet"{% if et.video_mode == "kmeet" %} selected{% endif %}>kMeet</option>
-      </select>
-    </label>
-    {% if let Some(host) = et.jitsi_host %}
-    <label>Jitsi host <input type="text" name="jitsi_host" value="{{ host }}"></label>
-    {% else %}
-    <label>Jitsi host <input type="text" name="jitsi_host"></label>
-    {% endif %}
-    {% if let Some(template) = et.video_url_template %}
-    <label>Video URL template <input type="text" name="video_url_template" value="{{ template }}"></label>
-    {% else %}
-    <label>Video URL template <input type="text" name="video_url_template"></label>
-    {% endif %}
-    <button class="btn" type="submit">Save event type</button>
-  </form>
-  {% endfor %}
+  {% endif %}
 </section>
+
+<section class="admin-panel" aria-labelledby="et-new-title">
+  <h2 id="et-new-title">New event type</h2>
+  <form method="post" action="/admin/event_types" class="admin-form">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <fieldset>
+      <legend>Basics</legend>
+      <div class="admin-grid">
+        <div class="admin-field">
+          <label for="new-slug">Slug</label>
+          <input id="new-slug" type="text" name="slug" required>
+        </div>
+        <div class="admin-field">
+          <label for="new-title">Title</label>
+          <input id="new-title" type="text" name="title" required>
+        </div>
+      </div>
+      <div class="admin-field">
+        <label for="new-description">Description</label>
+        <input id="new-description" type="text" name="description">
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Scheduling rules</legend>
+      <div class="admin-grid">
+        <div class="admin-field">
+          <label for="new-duration">Duration (minutes)</label>
+          <input id="new-duration" type="number" name="duration_min" min="1" required>
+        </div>
+        <div class="admin-field">
+          <label for="new-increment">Slot increment (minutes)</label>
+          <input id="new-increment" type="number" name="slot_increment_min" min="1" required>
+        </div>
+        <div class="admin-field">
+          <label for="new-buffer-before">Buffer before (minutes)</label>
+          <input id="new-buffer-before" type="number" name="buffer_before_min" min="0">
+        </div>
+        <div class="admin-field">
+          <label for="new-buffer-after">Buffer after (minutes)</label>
+          <input id="new-buffer-after" type="number" name="buffer_after_min" min="0">
+        </div>
+        <div class="admin-field">
+          <label for="new-notice">Minimum notice (minutes)</label>
+          <input id="new-notice" type="number" name="min_notice_min" min="0">
+        </div>
+        <div class="admin-field">
+          <label for="new-window">Booking window (days)</label>
+          <input id="new-window" type="number" name="booking_window_days" min="0">
+        </div>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Video</legend>
+      <div class="admin-grid">
+        <div class="admin-field">
+          <label for="new-video-mode">Video mode</label>
+          <select id="new-video-mode" name="video_mode">
+            <option value="none">None</option>
+            <option value="jitsi">Jitsi</option>
+            <option value="custom">Custom URL</option>
+            <option value="kmeet">kMeet</option>
+          </select>
+        </div>
+        <div class="admin-field">
+          <label for="new-jitsi-host">Jitsi host</label>
+          <input id="new-jitsi-host" type="text" name="jitsi_host">
+        </div>
+        <div class="admin-field">
+          <label for="new-video-template">Video URL template</label>
+          <input id="new-video-template" type="text" name="video_url_template">
+        </div>
+      </div>
+    </fieldset>
+    <button class="admin-btn" type="submit">Create event type</button>
+  </form>
+</section>
+
+<h2 class="admin-section-title" id="et-edit-title">Edit event types</h2>
+{% for et in event_types %}
+<section class="admin-panel" aria-labelledby="et-edit-{{ et.id }}-title">
+  <h3 id="et-edit-{{ et.id }}-title">{{ et.title }}</h3>
+  <form method="post" action="/admin/event_types/{{ et.id }}/edit" class="admin-form">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <fieldset>
+      <legend>Basics</legend>
+      <div class="admin-grid">
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-slug">Slug</label>
+          <input id="edit-{{ et.id }}-slug" type="text" name="slug" value="{{ et.slug }}" required>
+        </div>
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-title">Title</label>
+          <input id="edit-{{ et.id }}-title" type="text" name="title" value="{{ et.title }}" required>
+        </div>
+      </div>
+      <div class="admin-field">
+        <label for="edit-{{ et.id }}-description">Description</label>
+        <input id="edit-{{ et.id }}-description" type="text" name="description" value="{{ et.description }}">
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Scheduling rules</legend>
+      <div class="admin-grid">
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-duration">Duration (minutes)</label>
+          <input id="edit-{{ et.id }}-duration" type="number" name="duration_min" value="{{ et.duration_min }}" min="1" required>
+        </div>
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-increment">Slot increment (minutes)</label>
+          <input id="edit-{{ et.id }}-increment" type="number" name="slot_increment_min" value="{{ et.slot_increment_min }}" min="1" required>
+        </div>
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-buffer-before">Buffer before (minutes)</label>
+          <input id="edit-{{ et.id }}-buffer-before" type="number" name="buffer_before_min" value="{{ et.buffer_before_min }}" min="0">
+        </div>
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-buffer-after">Buffer after (minutes)</label>
+          <input id="edit-{{ et.id }}-buffer-after" type="number" name="buffer_after_min" value="{{ et.buffer_after_min }}" min="0">
+        </div>
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-notice">Minimum notice (minutes)</label>
+          <input id="edit-{{ et.id }}-notice" type="number" name="min_notice_min" value="{{ et.min_notice_min }}" min="0">
+        </div>
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-window">Booking window (days)</label>
+          <input id="edit-{{ et.id }}-window" type="number" name="booking_window_days" value="{{ et.booking_window_days }}" min="0">
+        </div>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Video</legend>
+      <div class="admin-grid">
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-video-mode">Video mode</label>
+          <select id="edit-{{ et.id }}-video-mode" name="video_mode">
+            <option value="none"{% if et.video_mode == "none" %} selected{% endif %}>None</option>
+            <option value="jitsi"{% if et.video_mode == "jitsi" %} selected{% endif %}>Jitsi</option>
+            <option value="custom"{% if et.video_mode == "custom" %} selected{% endif %}>Custom URL</option>
+            <option value="kmeet"{% if et.video_mode == "kmeet" %} selected{% endif %}>kMeet</option>
+          </select>
+        </div>
+        {% if let Some(host) = et.jitsi_host %}
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-jitsi-host">Jitsi host</label>
+          <input id="edit-{{ et.id }}-jitsi-host" type="text" name="jitsi_host" value="{{ host }}">
+        </div>
+        {% else %}
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-jitsi-host">Jitsi host</label>
+          <input id="edit-{{ et.id }}-jitsi-host" type="text" name="jitsi_host">
+        </div>
+        {% endif %}
+        {% if let Some(template) = et.video_url_template %}
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-video-template">Video URL template</label>
+          <input id="edit-{{ et.id }}-video-template" type="text" name="video_url_template" value="{{ template }}">
+        </div>
+        {% else %}
+        <div class="admin-field">
+          <label for="edit-{{ et.id }}-video-template">Video URL template</label>
+          <input id="edit-{{ et.id }}-video-template" type="text" name="video_url_template">
+        </div>
+        {% endif %}
+      </div>
+    </fieldset>
+    <button class="admin-btn" type="submit">Save event type</button>
+  </form>
+</section>
+{% endfor %}
 {% endblock %}

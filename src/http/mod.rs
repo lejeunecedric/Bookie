@@ -57,9 +57,10 @@ pub struct AppState {
 pub fn build_router(state: AppState) -> Router {
     let limiter_state = state.clone();
     let limited = Router::new()
-        // Embedded assets: two FIXED routes, exact-key lookup only
+        // Embedded assets: three FIXED routes, exact-key lookup only
         // (TM-P1-04 — no path-parameter route under /static).
         .route("/static/css/app.css", get(assets::app_css))
+        .route("/static/css/admin.css", get(assets::admin_css))
         .route("/static/js/htmx.min.js", get(assets::htmx_js))
         .route("/h/{host_slug}/{event_slug}", get(public::slot_page))
         .route(

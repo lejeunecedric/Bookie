@@ -181,7 +181,7 @@ async fn authenticated_blocked_day_renders_reason_and_preserves_sqlite() {
     let response = admin_request(
         &app,
         "GET",
-        &format!("/admin/troubleshoot?event={id}&date=2026-12-07"),
+        &format!("/admin/troubleshoot?event={id}&date=2026-12-07&time="),
         None,
         Some(&cookie),
     )

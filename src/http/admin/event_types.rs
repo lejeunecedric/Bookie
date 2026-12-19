@@ -25,6 +25,7 @@ use super::auth::{AdminSession, authenticate, constant_time_eq};
 struct EventTypesView {
     accent_css: String,
     csrf_token: String,
+    nav_active: &'static str,
     event_types: Vec<EventTypeRow>,
     error: Option<String>,
 }
@@ -385,6 +386,7 @@ async fn render(
         HtmlTemplate(EventTypesView {
             accent_css: accent_css(&state.cfg.server.accent_color),
             csrf_token: csrf_token.to_string(),
+            nav_active: "event_types",
             event_types,
             error,
         }),

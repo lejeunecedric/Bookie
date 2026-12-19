@@ -40,13 +40,15 @@ async fn post_form_hx(app: &axum::Router, uri: &str, form: &str, hx: bool) -> (S
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn assets_served_at_two_fixed_routes_only() {
+async fn assets_served_at_fixed_routes_only() {
     let cfg = test_runtime_config();
     let store = memory_store_seeded(&cfg).await;
     let app = router_for(store, cfg);
 
     let (status, _) = get(&app, "/static/css/app.css").await;
     assert_eq!(status, StatusCode::OK, "app.css served");
+    let (status, _) = get(&app, "/static/css/admin.css").await;
+    assert_eq!(status, StatusCode::OK, "admin.css served");
     let (status, _) = get(&app, "/static/js/htmx.min.js").await;
     assert_eq!(status, StatusCode::OK, "htmx vendored");
 

@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Bookie admin{% endblock %}</title>
+{# Admin-only shell (261219-29a): dedicated stylesheet, never app.css.
+   D-06: inline accent :root block computed in Rust from [server] accent_color,
+   emitted after admin.css so it wins — same contract as public base.html. #}
+<link rel="stylesheet" href="/static/css/admin.css">
+<style>{{ accent_css }}</style>
+</head>
+<body class="admin">
+<a class="admin-skip" href="#admin-main">Skip to content</a>
+<header class="admin-masthead">
+  <div class="admin-masthead-inner">
+    <div class="admin-bar">
+      {# Brand links to the dashboard only when authenticated; on the login
+         screen it is plain text so the page offers no admin navigation. #}
+      {% if csrf_token != "" %}
+      <a class="admin-brand" href="/admin">
+      {% else %}
+      <span class="admin-brand">
+      {% endif %}
+        <svg class="admin-brand-mark" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="M7.5 14h3M7.5 17h3M13.5 14h3"/></svg>
+        <span>Bookie</span>
+        <span class="admin-brand-sub">Host workspace</span>
+      {% if csrf_token != "" %}
+      </a>
+      {% else %}
+      </span>
+      {% endif %}
+      {% if csrf_token != "" %}
+      <div class="admin-bar-actions">
+        <form class="admin-logout" method="post" action="/admin/logout">
+          <input type="hidden" name="csrf" value="{{ csrf_token }}">
+          <button class="admin-btn admin-btn-quiet" type="submit">Log out</button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+    {% if csrf_token != "" %}
+    <nav class="admin-nav admin-nav-wide" aria-label="Host dashboard">
+      <ul>
+        {% include "admin/nav_links.html" %}
+      </ul>
+    </nav>
+    {# Mobile navigation: native details/summary disclosure — labeled,
+       keyboard-operable, works without JavaScript. #}
+    <details class="admin-menu">
+      <summary class="admin-menu-toggle">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        <span>Menu</span>
+      </summary>
+      <nav class="admin-nav" aria-label="Host dashboard">
+        <ul>
+          {% include "admin/nav_links.html" %}
+        </ul>
+      </nav>
+    </details>
+    {% endif %}
+  </div>
+</header>
+<main class="admin-main" id="admin-main">
+{% block content %}{% endblock %}
+</main>
+<footer class="admin-footer">
+  <p>Bookie admin · self-hosted scheduling workspace</p>
+</footer>
+</body>
+</html>

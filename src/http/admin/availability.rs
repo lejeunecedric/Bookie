@@ -18,6 +18,7 @@ use crate::config::parse_day_name;
 struct AvailabilityView {
     accent_css: String,
     csrf_token: String,
+    nav_active: &'static str,
     error: Option<String>,
     rules: Vec<WeeklyRuleView>,
 }
@@ -270,6 +271,7 @@ async fn render(
         HtmlTemplate(AvailabilityView {
             accent_css: accent_css(&state.cfg.server.accent_color),
             csrf_token: csrf_token.to_string(),
+            nav_active: "availability",
             error,
             rules,
         }),

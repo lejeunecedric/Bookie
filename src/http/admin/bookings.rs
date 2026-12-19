@@ -18,6 +18,7 @@ use super::auth::{AdminSession, authenticate, constant_time_eq};
 struct CancelConfirmationView {
     accent_css: String,
     csrf_token: String,
+    nav_active: &'static str,
     booking_id: i64,
     attendee_name: String,
     local_start: String,
@@ -32,6 +33,8 @@ struct CancelForm {
 #[template(path = "admin/bookings.html")]
 struct BookingsView {
     accent_css: String,
+    csrf_token: String,
+    nav_active: &'static str,
     bookings: Vec<BookingView>,
 }
 
@@ -68,7 +71,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route_layer(axum::middleware::from_fn_with_state(state, authenticate))
 }
 
-async fn list(State(state): State<AppState>, _session: AdminSession) -> Response {
+async fn list(State(state): State<AppState>, session: AdminSession) -> Response {
     let rows = match sqlx::query_as::<_, BookingSyncRow>(
         "SELECT b.id, b.attendee_name, b.local_start, b.status, b.calendar_href, \
          o.status AS sync_status \
@@ -107,6 +110,8 @@ async fn list(State(state): State<AppState>, _session: AdminSession) -> Response
 
     HtmlTemplate(BookingsView {
         accent_css: accent_css(&state.cfg.server.accent_color),
+        csrf_token: session.csrf_token,
+        nav_active: "bookings",
         bookings,
     })
     .into_response()
@@ -134,6 +139,7 @@ async fn confirm_cancel(
     HtmlTemplate(CancelConfirmationView {
         accent_css: accent_css(&state.cfg.server.accent_color),
         csrf_token: session.csrf_token,
+        nav_active: "bookings",
         booking_id,
         attendee_name: row.0,
         local_start: row.1,

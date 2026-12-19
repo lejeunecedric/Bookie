@@ -24,6 +24,7 @@ use super::auth::{AdminSession, authenticate, constant_time_eq};
 struct TemplatesView {
     accent_css: String,
     csrf_token: String,
+    nav_active: &'static str,
     templates: Vec<TemplateRowView>,
     warnings: Vec<String>,
     error: Option<String>,
@@ -206,6 +207,7 @@ async fn render(
         HtmlTemplate(TemplatesView {
             accent_css: accent_css(&state.cfg.server.accent_color),
             csrf_token: csrf_token.to_string(),
+            nav_active: "templates",
             templates,
             warnings,
             error,

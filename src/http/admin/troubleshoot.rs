@@ -28,6 +28,8 @@ use super::auth::{AdminSession, authenticate};
 #[template(path = "admin/troubleshoot.html")]
 struct TroubleshootView {
     accent_css: String,
+    csrf_token: String,
+    nav_active: &'static str,
     event_id: String,
     date: String,
     time: String,
@@ -73,18 +75,22 @@ pub fn router(state: AppState) -> Router<AppState> {
 async fn troubleshoot(
     State(state): State<AppState>,
     Query(query): Query<TroubleshootQuery>,
-    _session: AdminSession,
+    session: AdminSession,
 ) -> Response {
     let raw_event = query
         .event
         .as_deref()
         .or(query.event_type.as_deref())
         .or(query.event_id.as_deref());
+    if raw_event.is_none() && query.date.is_none() && query.time.is_none() {
+        return render_form(&state, &session.csrf_token, StatusCode::OK, None);
+    }
     let event_id = match raw_event.and_then(|raw| raw.parse::<i64>().ok()) {
         Some(id) => id,
         None => {
             return render_error(
                 &state,
+                &session.csrf_token,
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Invalid or missing event type. Choose an active event type.",
             );
@@ -99,17 +105,19 @@ async fn troubleshoot(
         None => {
             return render_error(
                 &state,
+                &session.csrf_token,
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Invalid date. Use YYYY-MM-DD.",
             );
         }
     };
-    let requested = match query.time.as_deref() {
+    let requested = match query.time.as_deref().filter(|raw| !raw.is_empty()) {
         Some(raw) => match parse_time(raw) {
             Some(time) => Some(time),
             None => {
                 return render_error(
                     &state,
+                    &session.csrf_token,
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "Invalid time. Use HH:MM or HH:MM:SS.",
                 );
@@ -130,6 +138,7 @@ async fn troubleshoot(
         Ok(_) => {
             return render_error(
                 &state,
+                &session.csrf_token,
                 StatusCode::NOT_FOUND,
                 "Event type not found. Choose an active event type.",
             );
@@ -156,7 +165,13 @@ async fn troubleshoot(
     };
     if let Some(CalendarHealth::Unreachable { .. }) = health {
         let diagnosis = unreachable_diagnosis(&state, health.as_ref(), None).await;
-        return render_diagnosis(&state, &input, diagnosis, StatusCode::OK);
+        return render_diagnosis(
+            &state,
+            &session.csrf_token,
+            &input,
+            diagnosis,
+            StatusCode::OK,
+        );
     }
     busy.extend(provider_busy);
 
@@ -181,7 +196,13 @@ async fn troubleshoot(
     let diagnosis = diagnose(
         outcome, &spec, &rules, &overrides, &busy, day, &host_zone, now, requested,
     );
-    render_diagnosis(&state, &input, diagnosis, StatusCode::OK)
+    render_diagnosis(
+        &state,
+        &session.csrf_token,
+        &input,
+        diagnosis,
+        StatusCode::OK,
+    )
 }
 
 async fn persisted_calendar_busy(
@@ -585,15 +606,26 @@ async fn unreachable_diagnosis(
     }
 }
 
-fn render_error(state: &AppState, status: StatusCode, message: &str) -> Response {
+fn render_error(state: &AppState, csrf_token: &str, status: StatusCode, message: &str) -> Response {
+    render_form(state, csrf_token, status, Some(message))
+}
+
+fn render_form(
+    state: &AppState,
+    csrf_token: &str,
+    status: StatusCode,
+    error: Option<&str>,
+) -> Response {
     (
         status,
         HtmlTemplate(TroubleshootView {
             accent_css: accent_css(&state.cfg.server.accent_color),
+            csrf_token: csrf_token.to_string(),
+            nav_active: "troubleshoot",
             event_id: String::new(),
             date: String::new(),
             time: String::new(),
-            error: Some(message.to_string()),
+            error: error.map(str::to_string),
             reason_code: None,
             explanation: None,
             diagnostic: None,
@@ -605,6 +637,7 @@ fn render_error(state: &AppState, status: StatusCode, message: &str) -> Response
 
 fn render_diagnosis(
     state: &AppState,
+    csrf_token: &str,
     input: &Input,
     diagnosis: Diagnosis,
     status: StatusCode,
@@ -620,6 +653,8 @@ fn render_diagnosis(
         status,
         HtmlTemplate(TroubleshootView {
             accent_css: accent_css(&state.cfg.server.accent_color),
+            csrf_token: csrf_token.to_string(),
+            nav_active: "troubleshoot",
             event_id: input.event_id.clone(),
             date: input.date.clone(),
             time: input.time.clone(),

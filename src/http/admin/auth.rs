@@ -55,6 +55,9 @@ pub const SESSION_TTL_HOURS: i64 = 8;
 struct LoginView {
     accent_css: String,
     error: bool,
+    // Empty on the login page: the shell hides nav + logout without a session.
+    csrf_token: String,
+    nav_active: &'static str,
 }
 
 #[derive(Template)]
@@ -62,6 +65,7 @@ struct LoginView {
 struct DashboardView {
     accent_css: String,
     csrf_token: String,
+    nav_active: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +109,8 @@ async fn login_page(State(state): State<AppState>) -> Response {
     HtmlTemplate(LoginView {
         accent_css: accent_css(&state.cfg.server.accent_color),
         error: false,
+        csrf_token: String::new(),
+        nav_active: "login",
     })
     .into_response()
 }
@@ -169,6 +175,8 @@ async fn login(
             HtmlTemplate(LoginView {
                 accent_css: accent_css(&state.cfg.server.accent_color),
                 error: true,
+                csrf_token: String::new(),
+                nav_active: "login",
             }),
         )
             .into_response();
@@ -218,6 +226,7 @@ async fn dashboard(State(state): State<AppState>, session: AdminSession) -> Resp
     HtmlTemplate(DashboardView {
         accent_css: accent_css(&state.cfg.server.accent_color),
         csrf_token: session.csrf_token,
+        nav_active: "dashboard",
     })
     .into_response()
 }

@@ -1,6 +1,6 @@
 //! Embedded static assets via rust-embed (compile-time `static/` snapshot).
 //!
-//! TM-P1-04: assets are served ONLY at the two fixed routes below. The
+//! TM-P1-04: assets are served ONLY at the three fixed routes below. The
 //! request path is never joined or used as a lookup key — each route looks
 //! up one exact key in the compile-time asset set; anything else under
 //! /static/* falls through to the router's 404 fallback.
@@ -25,6 +25,11 @@ fn serve(key: &str, content_type: &str) -> Response {
 /// GET /static/css/app.css — the embedded stylesheet (exact key only).
 pub async fn app_css() -> Response {
     serve("css/app.css", "text/css; charset=utf-8")
+}
+
+/// GET /static/css/admin.css — the admin-only stylesheet (exact key only).
+pub async fn admin_css() -> Response {
+    serve("css/admin.css", "text/css; charset=utf-8")
 }
 
 /// GET /static/js/htmx.min.js — vendored htmx 4.0.2 (exact key only).
@@ -77,5 +82,11 @@ mod tests {
     fn css_embedded_and_small() {
         let css = Assets::get("css/app.css").expect("app.css embedded");
         assert!(css.data.len() < 12288, "UI-SPEC budget: < 12 KB");
+        let admin = Assets::get("css/admin.css").expect("admin.css embedded");
+        assert!(
+            admin.data.len() < 20480,
+            "admin.css budget: < 20 KB, got {}",
+            admin.data.len()
+        );
     }
 }
