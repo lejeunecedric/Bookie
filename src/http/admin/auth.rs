@@ -15,12 +15,25 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 
+use crate::config::RuntimeConfig;
 use crate::db::SessionStore;
 use crate::db::models::{self, SessionRow};
 
 use super::super::AppState;
 use super::super::middleware::rate_check;
 use super::super::templates::{HtmlTemplate, accent_css};
+
+/// `Secure` cookies are only stored by browsers over HTTPS. Bookie ships
+/// plain-HTTP bindings by default, where a hardcoded `Secure` makes admin
+/// login silently impossible (the cookie is dropped, no error shown). The
+/// flag follows the configured public URL scheme instead.
+fn cookie_secure_flag(cfg: &RuntimeConfig) -> &'static str {
+    if cfg.server.base_url.starts_with("https://") {
+        "Secure; "
+    } else {
+        ""
+    }
+}
 
 /// Verify a plaintext password against the configured Argon2 PHC.
 #[must_use]
@@ -178,9 +191,10 @@ async fn login(
         }
     };
     let mut response = Redirect::to("/admin").into_response();
+    let secure = cookie_secure_flag(&state.cfg);
     for cookie in [
         format!(
-            "{SESSION_COOKIE}={}; Max-Age={}; Path=/; HttpOnly; Secure; SameSite=Strict",
+            "{SESSION_COOKIE}={}; Max-Age={}; Path=/; HttpOnly; {secure}SameSite=Strict",
             issued.token,
             SESSION_TTL_HOURS * 3600
         ),
@@ -188,7 +202,7 @@ async fn login(
         // submitted in forms; it is deliberately NOT HttpOnly. The session
         // cookie remains HttpOnly and only its hash is stored in SQLite.
         format!(
-            "{CSRF_COOKIE}={}; Max-Age={}; Path=/; Secure; SameSite=Strict",
+            "{CSRF_COOKIE}={}; Max-Age={}; Path=/; {secure}SameSite=Strict",
             issued.csrf_token,
             SESSION_TTL_HOURS * 3600
         ),
@@ -227,9 +241,10 @@ async fn logout(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     let mut response = Redirect::to("/admin/login").into_response();
+    let secure = cookie_secure_flag(&state.cfg);
     for cookie in [
-        format!("{SESSION_COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict"),
-        format!("{CSRF_COOKIE}=; Max-Age=0; Path=/; Secure; SameSite=Strict"),
+        format!("{SESSION_COOKIE}=; Max-Age=0; Path=/; HttpOnly; {secure}SameSite=Strict"),
+        format!("{CSRF_COOKIE}=; Max-Age=0; Path=/; {secure}SameSite=Strict"),
     ] {
         if let Ok(value) = HeaderValue::from_str(&cookie) {
             response.headers_mut().append(SET_COOKIE, value);

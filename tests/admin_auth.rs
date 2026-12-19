@@ -203,6 +203,17 @@ async fn admin_request(
     }
 }
 
+/// All `Set-Cookie` header values joined, lowercased checks happen at call
+/// sites so each test asserts the exact scheme-dependent expectations.
+fn all_set_cookies(headers: &HeaderMap) -> String {
+    headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn session_cookie(headers: &HeaderMap) -> String {
     let values: Vec<String> = headers
         .get_all("set-cookie")
@@ -212,17 +223,53 @@ fn session_cookie(headers: &HeaderMap) -> String {
         .map(|value| value.split(';').next().unwrap().to_string())
         .collect();
     assert_eq!(values.len(), 2, "session and CSRF cookies must be issued");
-    let all_set_cookie = headers
-        .get_all("set-cookie")
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .to_ascii_lowercase();
-    for flag in ["secure", "httponly", "samesite=strict", "path=/"] {
+    let all_set_cookie = all_set_cookies(headers).to_ascii_lowercase();
+    // `Secure` is scheme-dependent (see the dedicated test below): the
+    // default test config serves plain HTTP, where browsers would drop a
+    // Secure cookie and login would silently fail.
+    for flag in ["httponly", "samesite=strict", "path=/"] {
         assert!(all_set_cookie.contains(flag), "missing {flag} in cookies");
     }
     values.join("; ")
+}
+
+/// The `Secure` cookie flag is only honored by browsers over HTTPS, but
+/// Bookie ships plain-HTTP bindings by default — a hardcoded `Secure`
+/// makes admin login silently impossible on http:// (cookie dropped, no
+/// error shown). The flag must follow the configured public URL scheme.
+#[tokio::test]
+async fn login_cookie_secure_flag_follows_base_url_scheme() {
+    // HTTP deployment (default base_url): Secure must be OMITTED.
+    let http_cfg = admin_cfg(ADMIN_PASSWORD);
+    assert!(http_cfg.server.base_url.starts_with("http://"));
+    let http_app = router_for(memory_store_seeded(&http_cfg).await, http_cfg);
+    let response = login(&http_app, ADMIN_PASSWORD).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    let cookies = all_set_cookies(&response.headers).to_ascii_lowercase();
+    assert!(
+        !cookies.contains("secure"),
+        "Secure must be omitted on http:// deployments, got: {cookies}"
+    );
+    assert!(cookies.contains("httponly"));
+    assert!(cookies.contains("samesite=strict"));
+
+    // HTTPS deployment: Secure must be PRESENT.
+    let mut fc = test_file_config();
+    let phc = Argon2::default()
+        .hash_password(ADMIN_PASSWORD.as_bytes())
+        .expect("argon2id hash")
+        .to_string();
+    fc.admin.password_hash = SecretString::new(phc);
+    fc.server.base_url = "https://book.example.com".into();
+    let https_cfg = resolve(fc).expect("https test config resolves");
+    let https_app = router_for(memory_store_seeded(&https_cfg).await, https_cfg);
+    let response = login(&https_app, ADMIN_PASSWORD).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    let cookies = all_set_cookies(&response.headers).to_ascii_lowercase();
+    assert!(
+        cookies.contains("secure"),
+        "Secure must be present on https:// deployments, got: {cookies}"
+    );
 }
 
 async fn login(app: &axum::Router, password: &str) -> AdminResponse {

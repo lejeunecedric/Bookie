@@ -5,7 +5,7 @@ milestone_name: milestone
 status: executing
 stopped_at: Phase 7 complete — /healthz (9 tests) + webpki-roots TLS wiring + systemd/deploy docs verified, full gate 442/0/0; musl cross-build + docker build NOT verified (no musl-gcc/docker in environment)
 last_updated: "2026-12-19T00:00:00.000Z"
-last_activity: 2026-12-19 -- Phase 7 complete (Packaging & Deploy Proof)
+last_activity: 2026-12-19 -- Quick fix: Secure cookie scheme-dependent (HTTP admin login), gate 443/0/0
 progress:
   total_phases: 8
   completed_phases: 8
@@ -75,6 +75,7 @@ Recent decisions affecting current work:
 - [Phase 7]: /healthz is unauthenticated and outside the rate limiter (D-69) — infrastructure probes carry no credentials and must never be throttled.
 - [Phase 7]: DB-writable check is read-only via BEGIN IMMEDIATE/ROLLBACK (D-71) — proves writability without mutating rows.
 - [Phase 7]: webpki-roots wired via use_preconfigured_tls (D-67) — HTTPS works in FROM scratch with zero system certs.
+- [Quick 20261219]: Secure cookie flag follows `server.base_url` scheme — hardcoded `Secure` silently broke admin login on the default plain-HTTP bind (browsers drop Secure cookies over http://).
 
 ### Pending Todos
 
