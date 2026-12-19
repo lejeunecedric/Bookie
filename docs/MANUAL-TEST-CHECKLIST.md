@@ -1,9 +1,7 @@
-# Manual Test Checklist — Phase 2 Exit Criterion
+# Manual Verification Checklist
 
-This is the human-runnable acceptance checklist for Bookie Phase 2 (real
-availability via CalDAV). Work through it against a live instance before
-calling Phase 2 done. Each section is self-contained: prerequisites, steps,
-and the expected observable result.
+Use this checklist against a test instance to verify CalDAV interoperability
+and the host dashboard. Use a disposable database and test credentials.
 
 Verified end-to-end against a local **Radicale 3.9.3** on 2026-12-16 (the
 Radicale section below reflects that run). The cloud-provider sections
@@ -36,6 +34,16 @@ Conventions used below:
 
 Sanity check: the day strip renders and at least one future day shows slot
 buttons (your calendar is free in those windows).
+
+### Dashboard smoke check
+
+1. Sign in at `/admin/login` using the browser-facing URL. The dashboard
+   should load at `/admin` without redirecting back to login.
+2. Open Event types, Availability, Calendars, Email templates, Bookings and
+   Troubleshooter. The current section should be marked in navigation.
+3. Narrow the browser to phone width. Open and close **Menu** with a click
+   or with Enter while focused, then follow a link to another section.
+4. Log out and revisit `/admin`; confirm it redirects to `/admin/login`.
 
 ---
 

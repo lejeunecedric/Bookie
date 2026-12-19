@@ -1,7 +1,12 @@
 # Bookie — Deployment & Operations Guide
 
-**Phase 7 / DEPLOY-01..04.** This document covers building, installing,
-running, backing up, and monitoring a Bookie instance.
+This guide covers installing, running, backing up, and monitoring Bookie.
+For a local trial, start with the [README quick start](../README.md#quick-start).
+
+The [v0.1.0 release](https://github.com/lejeunecedric/Bookie/releases/tag/v0.1.0)
+ships a dynamically linked Linux x86-64 binary. For the current dashboard,
+build from `main` with `cargo build --locked --release`, or use the static
+build recipe below. The release binary is not a musl build.
 
 ---
 
@@ -62,7 +67,7 @@ ldd target/x86_64-unknown-linux-musl/release/bookie
 | `aarch64-unknown-linux-musl` | ✅ `rustup target add` succeeded | ✅ Yes | ❌ Failed: `failed to find tool "aarch64-linux-musl-gcc"` (ring crate) — same missing cross-compiler |
 
 **The musl build was NOT verified in the Phase 7 environment.** The build
-script is provided and correct; run it on a host with `musl-tools`
+script is provided; run it on a host with the required musl toolchain
 installed to produce the static binaries.
 
 ### TLS trusted roots (webpki-roots wiring — D-67)
@@ -70,13 +75,10 @@ installed to produce the static binaries.
 The static binary wires `webpki-roots` (compiled-in Mozilla root program)
 into reqwest via `use_preconfigured_tls`, bypassing
 `rustls-platform-verifier` (which requires a system trust store). This
-means **HTTPS CalDAV works in FROM scratch containers with zero system
-files**. Verified: compiles cleanly, all 442 tests pass.
-
-**Caveat:** LAN calendars using internal/self-signed CAs are not in the
-Mozilla root program. On non-scratch deployments, add your internal CA to
-the system trust store. On scratch deployments, use plain HTTP for
-internal calendars (with `allow_private = true`).
+allows HTTPS CalDAV with publicly trusted certificates without requiring a
+system trust store. CalDAV connections using a private CA or self-signed
+certificate are not trusted by this client; adding a CA to the operating
+system alone does not change the embedded trust store.
 
 ---
 
@@ -94,7 +96,15 @@ cp config.example.toml /etc/bookie/config.toml
 bookie hash-password
 ```
 
-Key sections: `[server]` (bind_addr, db_path), `[host]` (slug, timezone),
+Paste the hash into `[admin]` → `password_hash`, then sign in at
+`/admin/login` with the original password.
+
+For an internet-facing instance, terminate HTTPS at a reverse proxy and set
+`[server] base_url` to the browser-facing `https://` URL, even if the proxy
+connects to Bookie over HTTP. Bookie uses that scheme to set the `Secure`
+flag on admin cookies. Use plain HTTP only for local testing.
+
+Key sections: `[server]` (bind_addr, base_url, db_path), `[host]` (slug, timezone),
 `[[event_types]]`, `[[availability.weekly]]`, `[admin]` (password_hash),
 `[[caldav]]` (calendar connections), `[smtp]` (email), `[cron]` (secret).
 
@@ -150,10 +160,11 @@ docker volume create bookie-data
 
 docker run -d \
   --name bookie \
-  -p 3000:3000 \
+  -p 127.0.0.1:3000:3000 \
   -v bookie-data:/data \
   -e BOOKIE__SERVER__BIND_ADDR=0.0.0.0:3000 \
   -e BOOKIE__SERVER__DB_PATH=/data/bookie.db \
+  -e BOOKIE__SERVER__BASE_URL=http://localhost:3000 \
   -e BOOKIE__HOST__SLUG=your-name \
   -e BOOKIE__HOST__TIMEZONE=Europe/Paris \
   -e BOOKIE__ADMIN__PASSWORD_HASH='$argon2id$...' \
@@ -280,6 +291,7 @@ After installation, verify:
 
 - [ ] `curl http://127.0.0.1:3000/healthz` returns 200 with `"status":"ok"`
 - [ ] `curl http://127.0.0.1:3000/h/<host-slug>/<event-slug>` renders the booking page
+- [ ] `/admin/login` opens the dashboard after sign-in at the actual public URL
 - [ ] `bookie caldav-test --config /etc/bookie/config.toml` passes all discovery steps
 - [ ] A test booking flows end-to-end (confirmation email + calendar write-back)
 - [ ] `sqlite3 /var/lib/bookie/bookie.db ".backup '/tmp/test-backup.db'"` succeeds
