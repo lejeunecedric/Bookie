@@ -71,6 +71,7 @@ fn event(uid: &str, lines: &[&str]) -> String {
 struct Harness {
     app: Router,
     store: Arc<Store>,
+    mock: MockServer,
 }
 
 /// Seed one connection + one VEVENT calendar pointing at the mock, mount the
@@ -124,7 +125,7 @@ async fn harness(report_status: u16, calendar_data: Option<&str>) -> Harness {
         Arc::new(cfg.clone()),
     ));
     let app = common::router_with_calendar(store.clone(), Arc::new(cfg), provider);
-    Harness { app, store }
+    Harness { app, store, mock }
 }
 
 /// Seed a busy_cache row directly (bypassing the provider) with a chosen age.
@@ -201,6 +202,19 @@ async fn happy_path_busy_removed_from_slots() {
         "the slot right after the series block must stay"
     );
     assert!(slot_count(&body) > 0, "the page must still be bookable");
+    let requests = h
+        .mock
+        .received_requests()
+        .await
+        .expect("request recording enabled");
+    assert!(
+        requests.iter().any(|request| {
+            request.method.as_str() == "REPORT"
+                && request.url.path() == "/dav/work/"
+                && String::from_utf8_lossy(&request.body).contains("calendar-query")
+        }),
+        "expected a CalDAV calendar-query REPORT to the fixture"
+    );
 
     // The busy_cache row carries the merged UTC pairs.
     let (json,): (String,) = sqlx::query_as("SELECT intervals_json FROM busy_cache")
@@ -320,6 +334,13 @@ async fn unreachable_plus_expired_cache_renders_zero_slots() {
         body.contains("Calendar temporarily unavailable — no slots can be shown right now. Please try again shortly."),
         "the 02-05 unreachable banner renders (D-14)"
     );
+    let requests = h.mock.received_requests().await.unwrap();
+    assert!(
+        requests.iter().any(|r| r.method.as_str() == "REPORT"
+            && r.url.path() == "/dav/work/"
+            && String::from_utf8_lossy(&r.body).contains("calendar-query")),
+        "expired cache must trigger REPORT against the failing fixture"
+    );
     // last_error persists the variant name only (TM-P2-11).
     let (last_error,): (Option<String>,) =
         sqlx::query_as("SELECT last_error FROM calendar_connections")
@@ -355,6 +376,10 @@ async fn unreachable_plus_fresh_cache_serves_cached_intervals() {
         "the cached busy interval is served"
     );
     assert!(body.contains("day-strip"));
+    assert!(
+        h.mock.received_requests().await.unwrap().is_empty(),
+        "fresh cache must avoid network requests"
+    );
     // A cache hit performs no fetch → no failure recorded.
     let (last_error,): (Option<String>,) =
         sqlx::query_as("SELECT last_error FROM calendar_connections")
@@ -383,6 +408,13 @@ async fn unparseable_event_fails_closed_window_busy() {
     // 02-05: the whole window is busy (PD-12) with honest health — the
     // fully-booked state renders, not the generic empty copy.
     assert!(body.contains("Fully booked"));
+    let requests = h.mock.received_requests().await.unwrap();
+    assert!(
+        requests.iter().any(|r| r.method.as_str() == "REPORT"
+            && r.url.path() == "/dav/work/"
+            && String::from_utf8_lossy(&r.body).contains("calendar-query")),
+        "malformed data must come from the fixture REPORT"
+    );
 
     // The whole-window pair is cached; the connection is marked healthy
     // (the fetch itself succeeded).
