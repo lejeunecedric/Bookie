@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="Bookie — calendar brand mark" width="96">
+</p>
+
 # Bookie
 
 **A self-hosted scheduling tool for CalDAV calendars.** Share a booking link, let visitors choose a free time, and have Bookie write the meeting to your calendar.
@@ -6,10 +10,20 @@
 
 Bookie runs as one Rust executable with embedded SQLite and web assets. There is no separate database or frontend build. Connect a CalDAV account for calendar sync and an SMTP server for email delivery.
 
+## Screenshots
+
+**Public booking page** — visitors pick a slot in their own timezone, with host branding and FR/EN/DE/ES language selection:
+
+<img src="docs/screenshots/booking-page.png" alt="Public booking page: event title, day strip with the selected day, morning and afternoon slot grids, language selector" width="420">
+
+**Host dashboard** (`/admin`) — event types, availability, calendars, email templates, branding, bookings and the availability troubleshooter in one workspace:
+
+![Host dashboard: navigation bar and overview of event types, availability, calendars, email templates, bookings and troubleshooter sections](docs/screenshots/admin-dashboard.png)
+
 ## What you can do
 
 - **Share a booking page.** Visitors see available times in their own timezone, can download an `.ics` file, and can manage their booking through reschedule and cancellation links.
-- **Set the rules for each meeting type.** Choose duration, slot interval, weekly hours, date exceptions, buffers, minimum notice and booking horizon. Use Jitsi, Infomaniak kMeet, a custom meeting URL or no video link.
+- **Set the rules for each meeting type.** Choose duration, slot interval, weekly hours (per-day checkboxes in the dashboard), « unavailable » date-range blocks, buffers, minimum notice and booking horizon. Use Jitsi, Infomaniak kMeet, a custom meeting URL or no video link.
 - **Use your existing calendar.** Bookie reads CalDAV busy times and writes bookings back. If it cannot establish safe availability, it hides slots rather than guessing.
 - **Manage it from `/admin`.** The single-admin dashboard manages event types, availability, calendars, email templates and bookings. An availability troubleshooter explains why a slot is missing. On narrow screens, open the **Menu** to switch sections.
 - **Send confirmations, cancellations and reminders.** Configure SMTP to enable email delivery through the durable outbox.
