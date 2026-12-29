@@ -24,7 +24,7 @@ For Nextcloud, Radicale, Fastmail, iCloud, Infomaniak and other CalDAV servers, 
 
 ### 1. Get the executable
 
-The [v0.1.0 release](https://github.com/lejeunecedric/Bookie/releases/tag/v0.1.0) provides a dynamically linked Linux x86-64 binary. It predates the redesigned admin dashboard; **build from `main` for the version described here**. Building from source needs Rust 1.94 or newer and a C toolchain for bundled SQLite.
+The [v0.2.0 release](https://github.com/lejeunecedric/Bookie/releases/tag/v0.2.0) provides a dynamically linked Linux x86-64 binary with the redesigned admin dashboard, public interface localization (FR/EN/DE/ES), branding, and encrypted-at-rest CalDAV credentials. Building from source needs Rust 1.94 or newer and a C toolchain for bundled SQLite.
 
 ```bash
 git clone https://github.com/lejeunecedric/Bookie.git
