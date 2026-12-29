@@ -55,16 +55,42 @@ pub async fn boot_open(cfg: RuntimeConfig) -> Result<(Store, RuntimeConfig), Boo
         Err(e) => tracing::warn!(error = %e, "outbox orphan recovery failed — continuing"),
     }
 
-    if let Err(e) = models::seed_event_types(store.pool(), &cfg.event_types).await {
-        tracing::warn!(error = %e, "seeding event_types failed — continuing with existing rows");
-    }
-    if let Err(e) = models::seed_availability(store.pool(), &cfg.availability.weekly).await {
-        tracing::warn!(error = %e, "seeding availability_rules failed — continuing");
-    }
-    if let Err(e) =
-        models::seed_date_overrides(store.pool(), &cfg.availability.date_overrides).await
-    {
-        tracing::warn!(error = %e, "seeding date_overrides failed — continuing");
+    // D1 (issue #2 / phase 7.1, decided 2026-12-29): config seeding of
+    // availability data is BOOTSTRAP-ONLY — the admin owns this data after
+    // the first boot and config never overwrites it. Existing installations
+    // (data present but no flag yet) are marked as seeded WITHOUT running the
+    // seeders, so upgrading never wipes admin changes. Fail-safe posture: a
+    // flag read error or a data-detection error skips seeding (never wipes).
+    // A failed flag write is self-healing: the next boot sees existing data
+    // and skips seeding as well.
+    let already_seeded = match models::meta_get(store.pool(), "config_seeded").await {
+        Ok(value) => value.is_some(),
+        Err(e) => {
+            tracing::warn!(error = %e, "reading config_seeded flag failed — skipping config seed to protect admin data");
+            true
+        }
+    };
+    if !already_seeded {
+        let has_data = models::availability_data_exists(store.pool())
+            .await
+            .unwrap_or(true);
+        if !has_data {
+            if let Err(e) = models::seed_event_types(store.pool(), &cfg.event_types).await {
+                tracing::warn!(error = %e, "seeding event_types failed — continuing with existing rows");
+            }
+            if let Err(e) = models::seed_availability(store.pool(), &cfg.availability.weekly).await
+            {
+                tracing::warn!(error = %e, "seeding availability_rules failed — continuing");
+            }
+            if let Err(e) =
+                models::seed_date_overrides(store.pool(), &cfg.availability.date_overrides).await
+            {
+                tracing::warn!(error = %e, "seeding date_overrides failed — continuing");
+            }
+        }
+        if let Err(e) = models::meta_set(store.pool(), "config_seeded", "1").await {
+            tracing::warn!(error = %e, "writing config_seeded flag failed — continuing");
+        }
     }
     // D-11: config [[caldav]] → calendar_connections (idempotent upsert).
     // Warn-and-continue like the other seeders, except crypto errors:

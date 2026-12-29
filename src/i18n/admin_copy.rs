@@ -314,6 +314,11 @@ pub struct AdminCopy {
     pub availability_blocks_empty: &'static str,
     pub availability_block_delete_confirm: &'static str,
     pub availability_block_delete_submit: &'static str,
+    // Pre-migration-0013 exceptions without block_id (AVAIL-10, issue #2):
+    // listed and deletable in the admin, still honored by the engine.
+    pub availability_legacy_heading: &'static str,
+    pub availability_legacy_empty: &'static str,
+    pub availability_legacy_delete_confirm: &'static str,
     // Handler-made validation errors of the weekly-save and block forms.
     /// Weekly form: unparseable HH:MM start or end.
     pub availability_error_time_range: &'static str,
@@ -639,7 +644,7 @@ static EN: AdminCopy = AdminCopy {
     availability_start_label: "Start",
     availability_end_label: "End",
     availability_days_label: "Days",
-    availability_weekly_hint: "Saving applies these hours to every checked day and removes unchecked days for this scope.",
+    availability_weekly_hint: "Each checked day keeps its own hours; unchecked days are removed for this scope.",
     availability_scope_label: "Scope",
     availability_scope_global: "Global",
     availability_scope_event: "Event",
@@ -653,6 +658,9 @@ static EN: AdminCopy = AdminCopy {
     availability_blocks_empty: "No unavailable blocks yet.",
     availability_block_delete_confirm: "Delete this unavailable block? Every covered day becomes bookable again.",
     availability_block_delete_submit: "Yes, delete",
+    availability_legacy_heading: "Existing exceptions",
+    availability_legacy_empty: "No earlier exceptions.",
+    availability_legacy_delete_confirm: "Delete this exception? The date falls back to the weekly hours.",
     availability_error_time_range: "Invalid time range.",
     availability_error_start_before_end: "Start must be before end.",
     availability_error_scope: "Invalid availability scope.",
@@ -867,7 +875,7 @@ static FR: AdminCopy = AdminCopy {
     availability_start_label: "Début",
     availability_end_label: "Fin",
     availability_days_label: "Jours",
-    availability_weekly_hint: "L'enregistrement applique ces horaires à chaque jour coché et supprime les jours non cochés pour cette portée.",
+    availability_weekly_hint: "Chaque jour coché conserve ses propres horaires ; les jours non cochés sont supprimés pour cette portée.",
     availability_scope_label: "Portée",
     availability_scope_global: "Global",
     availability_scope_event: "Événement",
@@ -881,6 +889,9 @@ static FR: AdminCopy = AdminCopy {
     availability_blocks_empty: "Aucun bloc d'indisponibilité pour le moment.",
     availability_block_delete_confirm: "Supprimer ce bloc d'indisponibilité ? Chaque jour couvert redevient réservable.",
     availability_block_delete_submit: "Oui, supprimer",
+    availability_legacy_heading: "Exceptions existantes",
+    availability_legacy_empty: "Aucune exception antérieure.",
+    availability_legacy_delete_confirm: "Supprimer cette exception ? La date repasse sous les horaires hebdomadaires.",
     availability_error_time_range: "Plage horaire invalide.",
     availability_error_start_before_end: "Le début doit précéder la fin.",
     availability_error_scope: "Portée de disponibilité invalide.",
@@ -1095,7 +1106,7 @@ static DE: AdminCopy = AdminCopy {
     availability_start_label: "Beginn",
     availability_end_label: "Ende",
     availability_days_label: "Tage",
-    availability_weekly_hint: "Beim Speichern gelten diese Zeiten für jeden aktivierten Tag; nicht aktivierte Tage werden für diesen Bereich entfernt.",
+    availability_weekly_hint: "Jeder aktivierte Tag behält seine eigenen Zeiten; nicht aktivierte Tage werden für diesen Bereich entfernt.",
     availability_scope_label: "Geltungsbereich",
     availability_scope_global: "Global",
     availability_scope_event: "Termin",
@@ -1109,6 +1120,9 @@ static DE: AdminCopy = AdminCopy {
     availability_blocks_empty: "Noch keine Sperrblöcke vorhanden.",
     availability_block_delete_confirm: "Diesen Sperrblock löschen? Alle abgedeckten Tage werden wieder buchbar.",
     availability_block_delete_submit: "Ja, löschen",
+    availability_legacy_heading: "Vorhandene Ausnahmen",
+    availability_legacy_empty: "Keine früheren Ausnahmen.",
+    availability_legacy_delete_confirm: "Diese Ausnahme löschen? Der Tag fällt auf die wöchentlichen Zeiten zurück.",
     availability_error_time_range: "Ungültiger Zeitbereich.",
     availability_error_start_before_end: "Der Beginn muss vor dem Ende liegen.",
     availability_error_scope: "Ungültiger Verfügbarkeits-Bereich.",
@@ -1323,7 +1337,7 @@ static ES: AdminCopy = AdminCopy {
     availability_start_label: "Inicio",
     availability_end_label: "Fin",
     availability_days_label: "Días",
-    availability_weekly_hint: "Al guardar, estos horarios se aplican a cada día marcado y los días sin marcar se eliminan para este ámbito.",
+    availability_weekly_hint: "Cada día marcado conserva sus propios horarios; los días sin marcar se eliminan para este ámbito.",
     availability_scope_label: "Ámbito",
     availability_scope_global: "Global",
     availability_scope_event: "Evento",
@@ -1337,6 +1351,9 @@ static ES: AdminCopy = AdminCopy {
     availability_blocks_empty: "Aún no hay bloques de no disponibilidad.",
     availability_block_delete_confirm: "¿Eliminar este bloque de no disponibilidad? Cada día cubierto volverá a estar reservable.",
     availability_block_delete_submit: "Sí, eliminar",
+    availability_legacy_heading: "Excepciones anteriores",
+    availability_legacy_empty: "No hay excepciones anteriores.",
+    availability_legacy_delete_confirm: "¿Eliminar esta excepción? La fecha volverá a los horarios semanales.",
     availability_error_time_range: "Rango horario no válido.",
     availability_error_start_before_end: "El inicio debe ser anterior al fin.",
     availability_error_scope: "Ámbito de disponibilidad no válido.",
@@ -1434,7 +1451,7 @@ mod tests {
 
     /// Every field of the table, in declaration order — keeps the
     /// non-empty sweep below honest when fields are added.
-    fn fields(c: &AdminCopy) -> [&'static str; 221] {
+    fn fields(c: &AdminCopy) -> [&'static str; 224] {
         [
             c.shell_title,
             c.skip_to_content,
@@ -1568,6 +1585,9 @@ mod tests {
             c.availability_blocks_empty,
             c.availability_block_delete_confirm,
             c.availability_block_delete_submit,
+            c.availability_legacy_heading,
+            c.availability_legacy_empty,
+            c.availability_legacy_delete_confirm,
             c.availability_error_time_range,
             c.availability_error_start_before_end,
             c.availability_error_scope,
@@ -1913,7 +1933,7 @@ mod tests {
         assert_eq!(en.availability_days_label, "Days");
         assert_eq!(
             en.availability_weekly_hint,
-            "Saving applies these hours to every checked day and removes unchecked days for this scope."
+            "Each checked day keeps its own hours; unchecked days are removed for this scope."
         );
         assert_eq!(en.availability_scope_label, "Scope");
         assert_eq!(en.availability_scope_global, "Global");
@@ -1931,6 +1951,12 @@ mod tests {
             "Delete this unavailable block? Every covered day becomes bookable again."
         );
         assert_eq!(en.availability_block_delete_submit, "Yes, delete");
+        assert_eq!(en.availability_legacy_heading, "Existing exceptions");
+        assert_eq!(en.availability_legacy_empty, "No earlier exceptions.");
+        assert_eq!(
+            en.availability_legacy_delete_confirm,
+            "Delete this exception? The date falls back to the weekly hours."
+        );
         assert_eq!(en.availability_error_time_range, "Invalid time range.");
         assert_eq!(
             en.availability_error_start_before_end,
@@ -2293,6 +2319,10 @@ mod tests {
         assert_ne!(
             Locale::De.admin_copy().availability_block_delete_confirm,
             Locale::Es.admin_copy().availability_block_delete_confirm
+        );
+        assert_ne!(
+            Locale::Fr.admin_copy().availability_legacy_heading,
+            Locale::En.admin_copy().availability_legacy_heading
         );
         assert_ne!(
             Locale::Fr.admin_copy().calendars_heading,

@@ -53,6 +53,12 @@ timezone = "UTC"
 #   materialize lazily when a visitor joins.
 
 # One [[event_types]] block per bookable meeting type.
+# NOTE (bootstrap-only, phase 7.1 / D1): config-defined event types, weekly
+# hours and date overrides are seeded into the database on FIRST boot only.
+# After that, the admin UI owns this data: restarts never overwrite admin
+# changes, and editing this file no longer re-seeds an existing database.
+# To change data on an existing installation, use the admin UI (or edit the
+# database directly). CalDAV connection seeding is unaffected.
 [[event_types]]
 slug = "30min"
 title = "30 Minute Meeting"
@@ -78,6 +84,9 @@ video = "jitsi"
 # end = "17:00"
 
 [availability]
+# Bootstrap-only seeding: see the NOTE above [[event_types]] — these global
+# weekly hours and date overrides are loaded on first boot only; the admin
+# UI owns them afterwards.
 # Global weekly hours, evaluated in the HOST timezone. day is a weekday name
 # (monday..sunday); start/end are 24h wall-clock times.
 [[availability.weekly]]

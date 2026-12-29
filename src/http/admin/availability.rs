@@ -23,6 +23,7 @@ struct AvailabilityView {
     error: Option<String>,
     weeks: Vec<WeekScopeView>,
     blocks: Vec<BlockView>,
+    legacy: Vec<LegacyOverrideView>,
     /// Shell copy table for the request locale (i18n lot).
     t: &'static AdminCopy,
 }
@@ -37,15 +38,16 @@ struct WeekScopeView {
     scope: &'static str,
     event_type_id: Option<i64>,
     days: Vec<DayCheckView>,
-    start: String,
-    end: String,
 }
 
 struct DayCheckView {
     index: usize,
     name: &'static str,
     checked: bool,
-    hours: Option<String>,
+    /// AVAIL-09 (issue #2): each day carries its OWN hours, pre-filled from
+    /// the existing rule, so saving never homogenizes heterogeneous hours.
+    start: String,
+    end: String,
 }
 
 struct BlockView {
@@ -55,41 +57,97 @@ struct BlockView {
     end: String,
 }
 
+/// A pre-migration-0013 exception (no block_id): still honored by the engine
+/// and now visible and deletable in the admin (AVAIL-10, issue #2).
+struct LegacyOverrideView {
+    id: i64,
+    scope_label: String,
+    date: String,
+    kind: String,
+    hours: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct WeeklySaveForm {
     csrf: String,
     scope: String,
     event_type_id: Option<i64>,
-    // Distinct field names rather than a repeated `days[]` key: axum::Form
+    // Distinct field names rather than repeated keys: axum::Form
     // (serde_urlencoded) does not deserialize Vec from repeated keys and the
     // project does not carry axum-extra — no new dependency for this lot.
     day_0: Option<String>,
+    start_0: Option<String>,
+    end_0: Option<String>,
     day_1: Option<String>,
+    start_1: Option<String>,
+    end_1: Option<String>,
     day_2: Option<String>,
+    start_2: Option<String>,
+    end_2: Option<String>,
     day_3: Option<String>,
+    start_3: Option<String>,
+    end_3: Option<String>,
     day_4: Option<String>,
+    start_4: Option<String>,
+    end_4: Option<String>,
     day_5: Option<String>,
+    start_5: Option<String>,
+    end_5: Option<String>,
     day_6: Option<String>,
-    start: Option<String>,
-    end: Option<String>,
+    start_6: Option<String>,
+    end_6: Option<String>,
 }
 
 impl WeeklySaveForm {
-    fn checked_days(&self) -> Vec<i64> {
-        [
-            &self.day_0,
-            &self.day_1,
-            &self.day_2,
-            &self.day_3,
-            &self.day_4,
-            &self.day_5,
-            &self.day_6,
-        ]
-        .iter()
-        .enumerate()
-        .filter(|(_, field)| field.is_some())
-        .map(|(index, _)| index as i64)
-        .collect()
+    fn day_field(&self, index: usize) -> &Option<String> {
+        match index {
+            0 => &self.day_0,
+            1 => &self.day_1,
+            2 => &self.day_2,
+            3 => &self.day_3,
+            4 => &self.day_4,
+            5 => &self.day_5,
+            _ => &self.day_6,
+        }
+    }
+
+    fn start_field(&self, index: usize) -> &Option<String> {
+        match index {
+            0 => &self.start_0,
+            1 => &self.start_1,
+            2 => &self.start_2,
+            3 => &self.start_3,
+            4 => &self.start_4,
+            5 => &self.start_5,
+            _ => &self.start_6,
+        }
+    }
+
+    fn end_field(&self, index: usize) -> &Option<String> {
+        match index {
+            0 => &self.end_0,
+            1 => &self.end_1,
+            2 => &self.end_2,
+            3 => &self.end_3,
+            4 => &self.end_4,
+            5 => &self.end_5,
+            _ => &self.end_6,
+        }
+    }
+
+    /// Checked days with their own raw hours (AVAIL-09). Unchecked days are
+    /// deleted by the save; an empty selection clears the scope's week.
+    fn checked_days(&self) -> Vec<(i64, String, String)> {
+        (0..7usize)
+            .filter(|index| self.day_field(*index).is_some())
+            .map(|index| {
+                (
+                    index as i64,
+                    self.start_field(index).clone().unwrap_or_default(),
+                    self.end_field(index).clone().unwrap_or_default(),
+                )
+            })
+            .collect()
     }
 }
 
@@ -103,7 +161,7 @@ struct BlockForm {
 }
 
 #[derive(Deserialize)]
-struct BlockDeleteForm {
+struct DeleteConfirmForm {
     csrf: String,
     confirm: Option<String>,
 }
@@ -116,6 +174,10 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route(
             "/admin/availability/blocks/{block_id}/delete",
             post(delete_block),
+        )
+        .route(
+            "/admin/availability/legacy/{id}/delete",
+            post(delete_legacy),
         )
         .route_layer(axum::middleware::from_fn_with_state(state, authenticate))
 }
@@ -134,16 +196,13 @@ async fn save_weekly(
     }
     let t = session.locale.admin_copy();
     let days = form.checked_days();
-    // REQ-A1: the POST replaces the scope's week — checked days are created
-    // or updated with the common hours, unchecked days are deleted. Hours
-    // are only required when at least one day is checked; an empty
-    // selection clears the week.
-    let mut hours: Option<(String, String)> = None;
-    if !days.is_empty() {
-        let (Some(start_min), Some(end_min)) = (
-            form.start.as_deref().and_then(parse_hhmm),
-            form.end.as_deref().and_then(parse_hhmm),
-        ) else {
+    // REQ-A1 + AVAIL-09 (issue #2): the POST replaces the scope's week —
+    // checked days are created or updated with THEIR OWN hours, unchecked
+    // days are deleted. Each pair is validated independently so heterogeneous
+    // existing hours are preserved instead of silently homogenized. An empty
+    // selection clears the week and skips time validation.
+    for (_, start, end) in &days {
+        let (Some(start_min), Some(end_min)) = (parse_hhmm(start), parse_hhmm(end)) else {
             return render(
                 &state,
                 &session,
@@ -161,10 +220,6 @@ async fn save_weekly(
             )
             .await;
         }
-        hours = Some((
-            form.start.clone().unwrap_or_default(),
-            form.end.clone().unwrap_or_default(),
-        ));
     }
     let Some(event_id) = validated_scope(&state, &form.scope, form.event_type_id).await else {
         return render(
@@ -187,22 +242,20 @@ async fn save_weekly(
     {
         return db_error(sqlx::Error::Protocol("availability update failed".into()));
     }
-    if let Some((start, end)) = hours {
-        for day in days {
-            if sqlx::query(
-                "INSERT INTO availability_rules (event_type_id, day_of_week, start_hhmm, end_hhmm) \
-                 VALUES (?, ?, ?, ?)",
-            )
-            .bind(event_id)
-            .bind(day)
-            .bind(&start)
-            .bind(&end)
-            .execute(&mut *tx)
-            .await
-            .is_err()
-            {
-                return db_error(sqlx::Error::Protocol("availability insert failed".into()));
-            }
+    for (day, start, end) in days {
+        if sqlx::query(
+            "INSERT INTO availability_rules (event_type_id, day_of_week, start_hhmm, end_hhmm) \
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(event_id)
+        .bind(day)
+        .bind(&start)
+        .bind(&end)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        {
+            return db_error(sqlx::Error::Protocol("availability insert failed".into()));
         }
     }
     if tx.commit().await.is_err() {
@@ -287,14 +340,9 @@ async fn delete_block(
     State(state): State<AppState>,
     session: AdminSession,
     Path(block_id): Path<String>,
-    Form(form): Form<BlockDeleteForm>,
+    Form(form): Form<DeleteConfirmForm>,
 ) -> Response {
-    if !authorized(&session, &form.csrf)
-        || !form
-            .confirm
-            .as_deref()
-            .is_some_and(|confirm| confirm.eq_ignore_ascii_case("yes"))
-    {
+    if !confirmed(&session, &form) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let deleted = sqlx::query("DELETE FROM date_overrides WHERE block_id = ?")
@@ -308,6 +356,39 @@ async fn delete_block(
         Ok(_) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => db_error(error),
     }
+}
+
+/// AVAIL-10 (issue #2): delete a single pre-migration exception (no
+/// block_id). The `block_id IS NULL` guard keeps block rows unreachable from
+/// this route even if an id is guessed.
+async fn delete_legacy(
+    State(state): State<AppState>,
+    session: AdminSession,
+    Path(id): Path<i64>,
+    Form(form): Form<DeleteConfirmForm>,
+) -> Response {
+    if !confirmed(&session, &form) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let deleted = sqlx::query("DELETE FROM date_overrides WHERE id = ? AND block_id IS NULL")
+        .bind(id)
+        .execute(state.store.pool())
+        .await;
+    match deleted {
+        Ok(result) if result.rows_affected() > 0 => {
+            Redirect::to("/admin/availability").into_response()
+        }
+        Ok(_) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => db_error(error),
+    }
+}
+
+fn confirmed(session: &AdminSession, form: &DeleteConfirmForm) -> bool {
+    authorized(session, &form.csrf)
+        && form
+            .confirm
+            .as_deref()
+            .is_some_and(|confirm| confirm.eq_ignore_ascii_case("yes"))
 }
 
 /// 128-bit random block identifier (32 lowercase hex chars), same
@@ -382,6 +463,16 @@ async fn render(
             .fetch_all(pool)
             .await
             .unwrap_or_default();
+    let titles: std::collections::HashMap<i64, String> = event_types.iter().cloned().collect();
+    let scope_label = |event_type_id: Option<i64>| -> String {
+        match event_type_id {
+            None => t.availability_scope_global.to_string(),
+            Some(id) => titles
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| format!("{} #{id}", t.availability_scope_event)),
+        }
+    };
 
     let mut scopes: Vec<(Option<i64>, String, String)> = vec![(
         None,
@@ -409,14 +500,11 @@ async fn render(
                         index: index as usize,
                         name: weekday_name(index as i64),
                         checked: rule.is_some(),
-                        hours: rule.map(|row| format!("{}–{}", row.start_hhmm, row.end_hhmm)),
+                        start: rule.map(|row| row.start_hhmm.clone()).unwrap_or_default(),
+                        end: rule.map(|row| row.end_hhmm.clone()).unwrap_or_default(),
                     }
                 })
                 .collect();
-            let (start, end) = scope_rules
-                .first()
-                .map(|row| (row.start_hhmm.clone(), row.end_hhmm.clone()))
-                .unwrap_or_default();
             WeekScopeView {
                 heading,
                 dom_id,
@@ -427,34 +515,46 @@ async fn render(
                 },
                 event_type_id: event_id,
                 days,
-                start,
-                end,
             }
         })
         .collect();
 
-    let blocks = sqlx::query_as::<_, (String, Option<i64>, String, String, Option<String>)>(
-        "SELECT d.block_id, d.event_type_id, MIN(d.date), MAX(d.date), e.title \
-         FROM date_overrides d LEFT JOIN event_types e ON e.id = d.event_type_id \
-         WHERE d.block_id IS NOT NULL \
-         GROUP BY d.block_id ORDER BY MIN(d.date)",
+    let blocks = sqlx::query_as::<_, (String, Option<i64>, String, String)>(
+        "SELECT block_id, event_type_id, MIN(date), MAX(date) \
+         FROM date_overrides WHERE block_id IS NOT NULL \
+         GROUP BY block_id, event_type_id ORDER BY MIN(date)",
     )
     .fetch_all(pool)
     .await
     .unwrap_or_default()
     .into_iter()
-    .map(|(block_id, event_type_id, start, end, title)| {
-        let scope_label = match (event_type_id, title) {
-            (None, _) => t.availability_scope_global.to_string(),
-            (Some(_), Some(title)) => title,
-            (Some(id), None) => format!("{} #{id}", t.availability_scope_event),
-        };
-        BlockView {
-            block_id,
-            scope_label,
-            start,
-            end,
-        }
+    .map(|(block_id, event_type_id, start, end)| BlockView {
+        scope_label: scope_label(event_type_id),
+        block_id,
+        start,
+        end,
+    })
+    .collect();
+
+    // AVAIL-10 (issue #2): pre-migration exceptions (no block_id) stay
+    // visible and deletable; the engine keeps honoring them either way.
+    let legacy = sqlx::query_as::<_, models::DateOverrideRow>(
+        "SELECT id, event_type_id, date, kind, start_hhmm, end_hhmm \
+         FROM date_overrides WHERE block_id IS NULL ORDER BY date, id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+    .iter()
+    .map(|row| LegacyOverrideView {
+        id: row.id,
+        scope_label: scope_label(row.event_type_id),
+        date: row.date.clone(),
+        kind: row.kind.clone(),
+        hours: match (row.start_hhmm.as_deref(), row.end_hhmm.as_deref()) {
+            (Some(start), Some(end)) => Some(format!("{start}–{end}")),
+            _ => None,
+        },
     })
     .collect();
 
@@ -467,6 +567,7 @@ async fn render(
             error,
             weeks,
             blocks,
+            legacy,
             t,
         }),
     )

@@ -24,21 +24,12 @@
         <li class="admin-field-check">
           <input id="av-{{ week.dom_id }}-day-{{ day.index }}" type="checkbox" name="day_{{ day.index }}" value="on"{% if day.checked %} checked{% endif %}>
           <label for="av-{{ week.dom_id }}-day-{{ day.index }}">{{ day.name }}</label>
-          {% if let Some(hours) = day.hours %}<span class="admin-meta">{{ hours }}</span>{% endif %}
+          <input id="av-{{ week.dom_id }}-start-{{ day.index }}" type="time" name="start_{{ day.index }}" value="{{ day.start }}" aria-label="{{ t.availability_start_label }} — {{ day.name }}">
+          <input id="av-{{ week.dom_id }}-end-{{ day.index }}" type="time" name="end_{{ day.index }}" value="{{ day.end }}" aria-label="{{ t.availability_end_label }} — {{ day.name }}">
         </li>
         {% endfor %}
       </ul>
     </fieldset>
-    <div class="admin-grid">
-      <div class="admin-field">
-        <label for="av-{{ week.dom_id }}-start">{{ t.availability_start_label }}</label>
-        <input id="av-{{ week.dom_id }}-start" type="time" name="start" value="{{ week.start }}">
-      </div>
-      <div class="admin-field">
-        <label for="av-{{ week.dom_id }}-end">{{ t.availability_end_label }}</label>
-        <input id="av-{{ week.dom_id }}-end" type="time" name="end" value="{{ week.end }}">
-      </div>
-    </div>
     <p class="admin-hint">{{ t.availability_weekly_hint }}</p>
     <button class="admin-btn" type="submit">{{ t.availability_weekly_submit }}</button>
   </form>
@@ -81,6 +72,24 @@
         <input type="hidden" name="csrf" value="{{ csrf_token }}">
         <input type="hidden" name="confirm" value="yes">
         <p class="admin-hint">{{ t.availability_block_delete_confirm }}</p>
+        <button class="admin-btn admin-btn-danger" type="submit">{{ t.availability_block_delete_submit }}</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <h3>{{ t.availability_legacy_heading }}</h3>
+  {% if legacy.is_empty() %}
+  <p class="admin-empty">{{ t.availability_legacy_empty }}</p>
+  {% else %}
+  <ul class="admin-rule-list">
+    {% for row in legacy %}
+    <li>
+      <span>{{ row.scope_label }} · {{ row.date }} · {{ row.kind }}{% if let Some(hours) = row.hours %} {{ hours }}{% endif %}</span>
+      <form method="post" action="/admin/availability/legacy/{{ row.id }}/delete" class="admin-inline-form">
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="confirm" value="yes">
+        <p class="admin-hint">{{ t.availability_legacy_delete_confirm }}</p>
         <button class="admin-btn admin-btn-danger" type="submit">{{ t.availability_block_delete_submit }}</button>
       </form>
     </li>
