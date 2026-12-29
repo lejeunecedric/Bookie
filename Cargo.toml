@@ -1,6 +1,6 @@
 [package]
 name = "bookie"
-version = "0.2.0" # the `--version` acceptance criterion depends on this
+version = "0.2.1" # the `--version` acceptance criterion depends on this
 edition = "2024"
 description = "Self-hosted meeting scheduler: a Calendly alternative on CalDAV + SQLite"
 license = "MIT"
