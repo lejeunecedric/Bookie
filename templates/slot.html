@@ -4,9 +4,8 @@
    language menu, visible even with neither logo nor site name (the
    logo/name themselves stay conditional inside it). brand-* carries the
    persisted left/right position (CHECK-constrained value, auto-escaped);
-   the site name is auto-escaped by Askama. DOM order is logo/name group
-   then menu: brand-right reverses the flex row so the logo sits right
-   and the selector left (see app.css). The no-JS language links keep the
+   the site name is auto-escaped by Askama. The grid centers the menu
+   while positioning the logo/name group on the chosen side. The no-JS language links keep the
    visitor's query pairs via lang_prefix (pre-encoded, &-terminated) and
    unfold vertically from the native details/summary. #}
 {% block branding %}

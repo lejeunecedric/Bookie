@@ -214,19 +214,13 @@ dl.detail dd { margin: 0; font-size: var(--fs-body); }
 
 /* Branding banner (0012 + REQ-HL-01): always rendered on the public slot
    page — it carries the language menu even with neither logo nor site
-   name. DOM order is logo/name group then menu. The language selector is
-   ALWAYS horizontally centered on the banner (position:absolute + 50%),
-   regardless of the brand-left/brand-right position of the logo/name
-   group; the dropdown unfolds centered under the summary. */
-.brand-banner { display: flex; align-items: center; gap: var(--sp-sm); margin-bottom: var(--sp-md); position: relative; }
-.brand-identity { display: flex; align-items: center; gap: var(--sp-sm); min-width: 0; max-width: calc(100% - 60px); }
-.brand-banner.brand-right { flex-direction: row-reverse; }
-.brand-banner.brand-right .brand-identity { flex-direction: row-reverse; }
-.brand-banner > .lang-switch {
-  position: absolute; left: 50%; top: 50%;
-  transform: translate(-50%, -50%);
-}
-.brand-logo { flex: none; max-height: 64px; max-width: min(45vw, 320px); object-fit: contain; }
+   name. Equal outer grid columns keep the menu centered while reserving
+   space for branding, including when the branding is absent. */
+.brand-banner { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: var(--sp-sm); margin-bottom: var(--sp-md); }
+.brand-identity { grid-column: 1; grid-row: 1; display: flex; align-items: center; gap: var(--sp-sm); min-width: 0; }
+.brand-banner.brand-right .brand-identity { grid-column: 3; flex-direction: row-reverse; }
+.brand-banner > .lang-switch { grid-column: 2; grid-row: 1; }
+.brand-logo { flex: 0 1 auto; min-width: 0; max-height: 64px; max-width: 100%; object-fit: contain; }
 .brand-site-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 1.25rem; }
 
 /* Footer language selector (lang_switch.html include): a block nav whose
@@ -236,7 +230,7 @@ nav.lang-switch { display: flex; justify-content: center; gap: var(--sp-sm); fle
 
 /* Header language menu (REQ-HL-01): native details/summary — no JS,
    keyboard-operable. The four links unfold as a vertical dropdown
-   anchored under the summary (opposite edge from the logo side). */
+   centered under the summary. */
 .lang-switch { position: relative; flex: none; }
 .lang-switch summary {
   cursor: pointer; list-style: none; display: inline-flex; align-items: center;
@@ -257,15 +251,14 @@ nav.lang-switch { display: flex; justify-content: center; gap: var(--sp-sm); fle
   background: var(--surface); border: var(--border); border-radius: var(--r-sm);
   box-shadow: var(--sh-pop); padding: var(--sp-xs);
 }
-.brand-banner > .lang-menu { left: 50%; right: auto; transform: translateX(-50%); }
+.brand-banner .lang-menu { left: 50%; transform: translateX(-50%); }
 .lang-menu a {
   display: block; padding: var(--sp-xs) var(--sp-sm); border-radius: var(--r-sm);
   color: var(--text); font-size: var(--fs-small); white-space: nowrap;
 }
 .lang-menu a:hover { background: var(--accent-soft); text-decoration: none; }
 
-/* small screens: the banner wraps instead of squeezing the logo */
+/* Limit logo height on small screens. */
 @media (max-width: 480px) {
-  .brand-banner { flex-wrap: wrap; }
   .brand-logo { max-height: 48px; }
 }
