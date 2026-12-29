@@ -32,11 +32,14 @@
 - **REQ-A3 — Blocs « non disponible » par plage de dates.**
   Nouvelle section « Non disponible » : formulaire d'ajout d'un bloc avec
   jour de début et jour de fin (champs `date`, `YYYY-MM-DD`), liste des blocs
-  existants, suppression individuelle. Stockage : la plage est enregistrée
-  comme une ligne `date_overrides` (kind = `blocked`) **par jour couvert**
-  (expansion côté serveur, invariant : une seule table, engine inchangé) ;
-  une plage vide (fin < début) est refusée avec l'erreur localisée existante.
-  Le scope (évènement) est conservé comme aujourd'hui.
+  existants (groupés par bloc), suppression individuelle. Stockage :
+  **migration 0013** — `ALTER TABLE date_overrides ADD COLUMN block_id TEXT`
+  (nullable, sans effet sur l'engine) ; une plage est enregistrée comme une
+  ligne `date_overrides` (kind = `blocked`) **par jour couvert**, toutes
+  partagées entre elles par un même `block_id` généré à la création ; la
+  suppression d'un bloc supprime ses lignes par `block_id` (les blocs qui se
+  chevauchent restent intacts). Une plage vide (fin < début) est refusée avec
+  une erreur localisée. Le scope (évènement) est conservé comme aujourd'hui.
 
 ## Hors périmètre
 
