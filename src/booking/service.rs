@@ -285,6 +285,9 @@ pub struct RescheduledBooking {
     pub row: BookingRow,
     pub reschedule_token: String,
     pub cancel_token: String,
+    /// SEC-01: fresh plaintext confirmation secret (hash stored in the move
+    /// tx) — the inline success render needs it for the .ics link's `?s=`.
+    pub confirm_secret: String,
 }
 
 /// Reschedule move errors: the token gate (PD-29 distinct states / 404 for
@@ -508,6 +511,15 @@ pub async fn reschedule(
         return Err(RescheduleError::Cancelled);
     }
 
+    // 5b. SEC-01: rotate the confirmation secret — the inline success render
+    //    needs a valid ?s= for the .ics link (TM-P4-04: same move tx). The
+    //    old plaintext secret dies with the move (D-17 old-links-die rule).
+    let confirm_secret = crate::booking::service::new_confirm_secret();
+    let confirm_secret_hash = models::sha256_hex(&confirm_secret);
+    models::rotate_confirm_secret(&mut *tx, booking_id, &confirm_secret_hash)
+        .await
+        .map_err(|e| RescheduleError::Booking(BookingError::Db(e)))?;
+
     // 6. MAIL-02 (04-07): notice seeding + PD-36 reminder re-timing —
     //    inside the SAME move transaction (atomic with the move). PD-39:
     //    [email.reschedule] false → NO notice row (no send, no Cc). The
@@ -608,6 +620,7 @@ pub async fn reschedule(
         row,
         reschedule_token,
         cancel_token,
+        confirm_secret,
     })
 }
 

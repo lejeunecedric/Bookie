@@ -307,6 +307,22 @@ pub async fn booking_by_id_and_secret<'e, E: Executor<'e, Database = Sqlite>>(
     .map_err(DbError::from)
 }
 
+/// SEC-01: rotate the confirmation secret hash (a reschedule mints a fresh
+/// one so the inline success render can link the .ics with a valid ?s=).
+pub async fn rotate_confirm_secret<'e, E: Executor<'e, Database = Sqlite>>(
+    exec: E,
+    booking_id: i64,
+    confirm_secret_hash: &str,
+) -> Result<()> {
+    sqlx::query("UPDATE bookings SET confirm_secret_hash = ? WHERE id = ?")
+        .bind(confirm_secret_hash)
+        .bind(booking_id)
+        .execute(exec)
+        .await
+        .map(|_| ())
+        .map_err(DbError::from)
+}
+
 /// Global weekly rules (event_type_id IS NULL). Per-event custom hours are
 /// seeded per event id by `seed_event_types` and read via
 /// `weekly_rules_for_event` (PD-19).

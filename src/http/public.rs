@@ -1615,8 +1615,8 @@ pub async fn reschedule_submit(
                     }
                 },
                 ics_url: format!(
-                    "/h/{}/{}/book/{}/calendar.ics",
-                    state.cfg.host.slug, event_slug, res.row.id
+                    "/h/{}/{}/book/{}/calendar.ics?s={}",
+                    state.cfg.host.slug, event_slug, res.row.id, res.confirm_secret
                 ),
                 back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
                 email: res.row.attendee_email.clone(),
@@ -2088,8 +2088,8 @@ async fn confirmation_view(
             }
         },
         ics_url: format!(
-            "/h/{}/{}/book/{}/calendar.ics",
-            state.cfg.host.slug, event_slug, booking.id
+            "/h/{}/{}/book/{}/calendar.ics?s={}",
+            state.cfg.host.slug, event_slug, booking.id, secret
         ),
         back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
         email: booking.attendee_email.clone(),
