@@ -10,6 +10,7 @@ use sqlx::FromRow;
 use crate::db::models;
 use crate::http::AppState;
 use crate::http::templates::{HtmlTemplate, accent_css};
+use crate::i18n::AdminCopy;
 
 use super::auth::{AdminSession, authenticate, constant_time_eq};
 
@@ -22,6 +23,8 @@ struct CancelConfirmationView {
     booking_id: i64,
     attendee_name: String,
     local_start: String,
+    /// Shell copy table for the request locale (i18n lot).
+    t: &'static AdminCopy,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +39,8 @@ struct BookingsView {
     csrf_token: String,
     nav_active: &'static str,
     bookings: Vec<BookingView>,
+    /// Shell copy table for the request locale (i18n lot).
+    t: &'static AdminCopy,
 }
 
 struct BookingView {
@@ -94,10 +99,11 @@ async fn list(State(state): State<AppState>, session: AdminSession) -> Response 
         }
     };
 
+    let t = session.locale.admin_copy();
     let bookings = rows
         .into_iter()
         .map(|row| {
-            let sync = sync_diagnostic(&row);
+            let sync = sync_diagnostic(&row, t);
             BookingView {
                 id: row.id,
                 attendee_name: row.attendee_name,
@@ -113,6 +119,7 @@ async fn list(State(state): State<AppState>, session: AdminSession) -> Response 
         csrf_token: session.csrf_token,
         nav_active: "bookings",
         bookings,
+        t,
     })
     .into_response()
 }
@@ -143,6 +150,7 @@ async fn confirm_cancel(
         booking_id,
         attendee_name: row.0,
         local_start: row.1,
+        t: session.locale.admin_copy(),
     })
     .into_response()
 }
@@ -181,31 +189,31 @@ async fn cancel(
     Redirect::to("/admin/bookings").into_response()
 }
 
-fn sync_diagnostic(row: &BookingSyncRow) -> SyncView {
+fn sync_diagnostic(row: &BookingSyncRow, t: &AdminCopy) -> SyncView {
     match row.sync_status.as_deref() {
         Some("pending") | Some("sending") => SyncView {
             state: "pending",
-            message: "Calendar sync pending",
+            message: t.bookings_sync_pending,
         },
         Some("dead") => SyncView {
             state: "failed",
-            message: "Calendar sync failed",
+            message: t.bookings_sync_failed,
         },
         Some("done") if row.calendar_href.is_some() => SyncView {
             state: "written",
-            message: "Calendar event written",
+            message: t.bookings_sync_written,
         },
         Some(_) => SyncView {
             state: "done",
-            message: "Calendar sync complete",
+            message: t.bookings_sync_complete,
         },
         None if row.status == "confirmed" => SyncView {
             state: "unwritten",
-            message: "No calendar write-back configured",
+            message: t.bookings_sync_unwritten,
         },
         None => SyncView {
             state: "none",
-            message: "No calendar operation",
+            message: t.bookings_sync_none,
         },
     }
 }

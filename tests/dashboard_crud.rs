@@ -909,7 +909,17 @@ async fn authenticated_create_calendar_connection_persists_without_disclosing_pa
         .unwrap();
     assert_eq!(url, "https://caldav.example.com/dav");
     assert_eq!(username, "alice");
-    assert_eq!(password, PASSWORD.as_bytes());
+    assert_ne!(
+        password,
+        PASSWORD.as_bytes(),
+        "stored blob must differ from the plaintext password"
+    );
+    assert_eq!(
+        bookie::crypto::decrypt_stored(&password)
+            .expect("stored blob decrypts under the provisioned key"),
+        PASSWORD.as_bytes(),
+        "decrypted blob must equal the submitted password"
+    );
     assert_eq!((enabled, allow_private), (1, 1));
 
     let page = admin_request(&app, "GET", "/admin/calendars", None, Some(&cookie)).await;
@@ -943,7 +953,13 @@ async fn calendar_edit_retains_or_replaces_password_without_disclosure() {
     let store = memory_store_seeded(&cfg).await;
     let app = router_for(store.clone(), cfg);
     let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
-    insert_calendar(&store, 41, OLD).await;
+    // SEC-04: a stored connection holds an encrypted blob, never plaintext.
+    // The fixture blob is minted under the provisioned key
+    // (BOOKIE_CALDAV_KEY_FILE) so the retention assertion can require a blob
+    // that differs from the clear password yet decrypts back to it.
+    let old_blob =
+        bookie::crypto::encrypt_stored(OLD).expect("fixture blob minted under the provisioned key");
+    insert_calendar(&store, 41, &old_blob).await;
 
     let retained = admin_request(
         &app,
@@ -961,7 +977,9 @@ async fn calendar_edit_retains_or_replaces_password_without_disclosure() {
             .fetch_one(store.pool())
             .await
             .unwrap();
-    assert_eq!(password, OLD);
+    assert_eq!(password, old_blob);
+    assert_ne!(password, OLD);
+    assert_eq!(bookie::crypto::decrypt_stored(&password).unwrap(), OLD);
     assert_eq!(url, "https://caldav.example.com/new");
 
     let replaced = admin_request(
@@ -980,7 +998,11 @@ async fn calendar_edit_retains_or_replaces_password_without_disclosure() {
             .fetch_one(store.pool())
             .await
             .unwrap();
-    assert_eq!(password, NEW.as_bytes());
+    assert_ne!(password, NEW.as_bytes());
+    assert_eq!(
+        bookie::crypto::decrypt_stored(&password).unwrap(),
+        NEW.as_bytes()
+    );
     assert!(!retained.body.contains("old-caldav-secret"));
     assert!(!replaced.body.contains(NEW));
 

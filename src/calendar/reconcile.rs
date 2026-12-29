@@ -116,7 +116,11 @@ pub async fn reconcile_once(
     let Some((username, password_bytes, allow_private)) = creds else {
         return Err(ReconcileError::NoTarget);
     };
-    let password_bytes = password_bytes.unwrap_or_default();
+    let password_bytes = match password_bytes {
+        Some(blob) => crate::crypto::decrypt_stored(&blob)
+            .map_err(|_| ReconcileError::Request("credential-decryption"))?,
+        None => Vec::new(),
+    };
 
     // (3) The PROPFIND sweep — the ONLY HTTP call of the pass (a read).
     let server_uids =

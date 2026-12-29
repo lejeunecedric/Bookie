@@ -12,14 +12,14 @@
 <div class="notice stack-xs" role="status"
      hx-get="/h/{{ host_slug }}/{{ event_slug }}/slots"
      hx-trigger="every 60s" hx-target="#slots-panel" hx-swap="innerHTML">
-  <p>Calendar temporarily unavailable — no slots can be shown right now. Please try again shortly.</p>
-  <p><a href="">Try again</a></p>
+  <p>{{ t.unreachable_banner }}</p>
+  <p><a href="">{{ t.try_again }}</a></p>
 </div>
 {% else %}
 {% if let Some(panel) = panel %}
   {% for g in panel.groups %}
-  <h2 class="group" id="grp-{{ g.name|lower }}" tabindex="-1">{{ g.name }}</h2>
-  <div class="slots" role="group" aria-labelledby="grp-{{ g.name|lower }}">
+  <h2 class="group" id="grp-{{ g.key }}" tabindex="-1">{{ g.name }}</h2>
+  <div class="slots" role="group" aria-labelledby="grp-{{ g.key }}">
     {% for s in g.slots %}
     <button type="button" class="slot"
       hx-get="/h/{{ host_slug }}/{{ event_slug }}/form?slot={{ s.value }}"
@@ -33,16 +33,35 @@
   {% if day_state.is_fully_booked() %}
   {# BOOK-06 state 2 — fully booked (UI-SPEC §2): neutral empty state,
      no error styling; nudge to other days/event types. #}
-  <h2 class="group" tabindex="-1">Fully booked</h2>
-  <p class="muted">Every slot on {{ empty_day_label }} is booked. Try another day on the strip, or a different event type.</p>
+  <h2 class="group" tabindex="-1">{{ t.fully_booked_heading }}</h2>
+  <p class="muted">{{ fully_booked_body }}</p>
   {% else %}
     {% if day_state.is_rules_excluded() %}
     {# BOOK-06 state 3 — rules-exclude (UI-SPEC §3): neutral empty state +
        the derivable reason (fixed copy from the closed engine enum,
        TM-P2-19 — no free text ever reaches the banner). #}
-    <h2 class="group" tabindex="-1">No availability</h2>
+    <h2 class="group" tabindex="-1">{{ t.no_availability_heading }}</h2>
     <p class="muted">{{ empty_day_label }}: {% if let Some(reason) = day_state.reason_copy %}{{ reason }}{% endif %}</p>
     {% endif %}
   {% endif %}
 {% endif %}
+{% endif %}
+{# OOB exchange (REQ-B2): standalone fragment renders only. The nav
+   replaces the page's #day-strip (new selected day); the empty
+   #booking-panel div clears any open booking form. htmx swaps OOB
+   elements by id, so both carry hx-swap-oob. The day loop is byte-identical
+   to slot.html's strip. #}
+{% if is_fragment %}
+<nav id="day-strip" class="day-strip" aria-label="{{ t.day_strip_aria }}" hx-swap-oob="true">
+  {% for d in days %}
+  {% if d.disabled %}
+  <span class="day is-disabled" aria-disabled="true" tabindex="-1"{% if !d.state.title_hint.is_empty() %} title="{{ d.state.title_hint }}" aria-label="{{ d.label }} — {{ d.state.title_hint }}"{% endif %}>{{ d.label }}</span>
+  {% elif d.selected %}
+  <a class="day is-selected" aria-pressed="true" href="{{ d.href }}" hx-get="/h/{{ host_slug }}/{{ event_slug }}/slots{{ d.href }}" hx-target="#slots-panel" hx-swap="innerHTML" hx-push-url="{{ d.href }}">{{ d.label }}</a>
+  {% else %}
+  <a class="day" href="{{ d.href }}" hx-get="/h/{{ host_slug }}/{{ event_slug }}/slots{{ d.href }}" hx-target="#slots-panel" hx-swap="innerHTML" hx-push-url="{{ d.href }}">{{ d.label }}</a>
+  {% endif %}
+  {% endfor %}
+</nav>
+<div id="booking-panel" class="stack-xs" aria-live="polite" hx-swap-oob="true"></div>
 {% endif %}

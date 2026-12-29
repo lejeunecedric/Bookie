@@ -21,6 +21,7 @@ use crate::calendar::{CalendarHealth, Interval};
 use crate::db::models::{self, DATETIME_FMT, EventTypeRow};
 use crate::http::AppState;
 use crate::http::templates::{HtmlTemplate, accent_css};
+use crate::i18n::AdminCopy;
 
 use super::auth::{AdminSession, authenticate};
 
@@ -38,6 +39,8 @@ struct TroubleshootView {
     explanation: Option<String>,
     diagnostic: Option<String>,
     slots: Vec<SlotView>,
+    /// Shell copy table for the request locale (i18n lot).
+    t: &'static AdminCopy,
 }
 
 struct SlotView {
@@ -83,16 +86,17 @@ async fn troubleshoot(
         .or(query.event_type.as_deref())
         .or(query.event_id.as_deref());
     if raw_event.is_none() && query.date.is_none() && query.time.is_none() {
-        return render_form(&state, &session.csrf_token, StatusCode::OK, None);
+        return render_form(&state, &session, StatusCode::OK, None);
     }
+    let t = session.locale.admin_copy();
     let event_id = match raw_event.and_then(|raw| raw.parse::<i64>().ok()) {
         Some(id) => id,
         None => {
             return render_error(
                 &state,
-                &session.csrf_token,
+                &session,
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Invalid or missing event type. Choose an active event type.",
+                t.troubleshoot_error_event,
             );
         }
     };
@@ -105,9 +109,9 @@ async fn troubleshoot(
         None => {
             return render_error(
                 &state,
-                &session.csrf_token,
+                &session,
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Invalid date. Use YYYY-MM-DD.",
+                t.troubleshoot_error_date,
             );
         }
     };
@@ -117,9 +121,9 @@ async fn troubleshoot(
             None => {
                 return render_error(
                     &state,
-                    &session.csrf_token,
+                    &session,
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    "Invalid time. Use HH:MM or HH:MM:SS.",
+                    t.troubleshoot_error_time,
                 );
             }
         },
@@ -138,9 +142,9 @@ async fn troubleshoot(
         Ok(_) => {
             return render_error(
                 &state,
-                &session.csrf_token,
+                &session,
                 StatusCode::NOT_FOUND,
-                "Event type not found. Choose an active event type.",
+                t.troubleshoot_error_not_found,
             );
         }
         Err(error) => return internal_error(error),
@@ -164,14 +168,8 @@ async fn troubleshoot(
         Err(error) => return internal_error(error),
     };
     if let Some(CalendarHealth::Unreachable { .. }) = health {
-        let diagnosis = unreachable_diagnosis(&state, health.as_ref(), None).await;
-        return render_diagnosis(
-            &state,
-            &session.csrf_token,
-            &input,
-            diagnosis,
-            StatusCode::OK,
-        );
+        let diagnosis = unreachable_diagnosis(&state, t, health.as_ref(), None).await;
+        return render_diagnosis(&state, &session, &input, diagnosis, StatusCode::OK);
     }
     busy.extend(provider_busy);
 
@@ -194,15 +192,9 @@ async fn troubleshoot(
     let now = (state.clock)();
     let outcome = day_outcome(&spec, &rules, &overrides, &busy, day, &host_zone, now);
     let diagnosis = diagnose(
-        outcome, &spec, &rules, &overrides, &busy, day, &host_zone, now, requested,
+        t, outcome, &spec, &rules, &overrides, &busy, day, &host_zone, now, requested,
     );
-    render_diagnosis(
-        &state,
-        &session.csrf_token,
-        &input,
-        diagnosis,
-        StatusCode::OK,
-    )
+    render_diagnosis(&state, &session, &input, diagnosis, StatusCode::OK)
 }
 
 async fn persisted_calendar_busy(
@@ -347,21 +339,12 @@ fn booking_interval(row: &models::BookingRow) -> Option<Interval> {
     ))
 }
 
-fn rule_diagnosis(reason: RuleReason) -> Diagnosis {
+fn rule_diagnosis(t: &'static AdminCopy, reason: RuleReason) -> Diagnosis {
     let (code, explanation) = match reason {
-        RuleReason::BlockedDay => ("blocked_day", "A blocked date override closes this day."),
-        RuleReason::OutsideHours => (
-            "outside_hours",
-            "No weekly rule, valid override, or slot grid opening covers this date/time.",
-        ),
-        RuleReason::BookingWindow => (
-            "booking_window",
-            "This date is beyond the event type's advance-booking window.",
-        ),
-        RuleReason::MinNotice => (
-            "min_notice",
-            "This slot is inside the event type's minimum-notice horizon.",
-        ),
+        RuleReason::BlockedDay => ("blocked_day", t.troubleshoot_reason_blocked_day),
+        RuleReason::OutsideHours => ("outside_hours", t.troubleshoot_reason_outside_hours),
+        RuleReason::BookingWindow => ("booking_window", t.troubleshoot_reason_booking_window),
+        RuleReason::MinNotice => ("min_notice", t.troubleshoot_reason_min_notice),
     };
     Diagnosis {
         code: Some(code),
@@ -371,31 +354,32 @@ fn rule_diagnosis(reason: RuleReason) -> Diagnosis {
     }
 }
 
-fn fully_booked_diagnosis(candidates: usize) -> Diagnosis {
+fn fully_booked_diagnosis(t: &'static AdminCopy, candidates: usize) -> Diagnosis {
     Diagnosis {
         code: Some("fully_booked"),
         explanation: format!(
-            "All {candidates} candidate slot(s) are taken or overlap a buffer/calendar busy interval."
+            "{}{}{}",
+            t.troubleshoot_fully_booked_prefix, candidates, t.troubleshoot_fully_booked_suffix
         ),
         diagnostic: None,
         slots: Vec::new(),
     }
 }
 
-fn available_diagnosis(slots: Vec<OpenSlot>) -> Diagnosis {
+fn available_diagnosis(t: &'static AdminCopy, slots: Vec<OpenSlot>) -> Diagnosis {
     Diagnosis {
         code: None,
-        explanation: "The availability engine reports open slot(s) for this request.".to_string(),
+        explanation: t.troubleshoot_available.to_string(),
         diagnostic: None,
         slots,
     }
 }
 
-fn day_diagnosis(outcome: DayOutcome) -> Diagnosis {
+fn day_diagnosis(t: &'static AdminCopy, outcome: DayOutcome) -> Diagnosis {
     match outcome {
-        DayOutcome::Slots(slots) => available_diagnosis(slots),
-        DayOutcome::FullyBooked { candidates } => fully_booked_diagnosis(candidates),
-        DayOutcome::RulesExcluded { reason } => rule_diagnosis(reason),
+        DayOutcome::Slots(slots) => available_diagnosis(t, slots),
+        DayOutcome::FullyBooked { candidates } => fully_booked_diagnosis(t, candidates),
+        DayOutcome::RulesExcluded { reason } => rule_diagnosis(t, reason),
     }
 }
 
@@ -410,6 +394,7 @@ fn contains_requested(slots: &[OpenSlot], requested: NaiveTime) -> bool {
 /// resulting DayOutcome, not template copy, chooses the label.
 #[allow(clippy::too_many_arguments)]
 fn slot_diagnosis(
+    t: &'static AdminCopy,
     spec: &SlotSpec,
     rules: &[WeeklyRule],
     overrides: &[DateOverride],
@@ -423,7 +408,7 @@ fn slot_diagnosis(
     if let DayOutcome::Slots(slots) = without_busy
         && contains_requested(&slots, requested)
     {
-        return fully_booked_diagnosis(1);
+        return fully_booked_diagnosis(t, 1);
     }
 
     let without_notice = SlotSpec {
@@ -435,7 +420,7 @@ fn slot_diagnosis(
     if let DayOutcome::Slots(slots) = notice_probe
         && contains_requested(&slots, requested)
     {
-        return rule_diagnosis(RuleReason::MinNotice);
+        return rule_diagnosis(t, RuleReason::MinNotice);
     }
 
     // A past candidate is also a min-notice exclusion. Move the injected
@@ -450,14 +435,15 @@ fn slot_diagnosis(
         if let DayOutcome::Slots(slots) = past_probe
             && contains_requested(&slots, requested)
         {
-            return rule_diagnosis(RuleReason::MinNotice);
+            return rule_diagnosis(t, RuleReason::MinNotice);
         }
     }
-    rule_diagnosis(RuleReason::OutsideHours)
+    rule_diagnosis(t, RuleReason::OutsideHours)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn diagnose(
+    t: &'static AdminCopy,
     outcome: DayOutcome,
     spec: &SlotSpec,
     rules: &[WeeklyRule],
@@ -475,11 +461,11 @@ fn diagnose(
             .iter()
             .find(|slot| slot.local_start.time() == requested)
         {
-            return available_diagnosis(vec![*slot]);
+            return available_diagnosis(t, vec![*slot]);
         }
-        return slot_diagnosis(spec, rules, overrides, busy, day, zone, now, requested);
+        return slot_diagnosis(t, spec, rules, overrides, busy, day, zone, now, requested);
     }
-    day_diagnosis(outcome)
+    day_diagnosis(t, outcome)
 }
 
 fn safe_class(raw: &str) -> &'static str {
@@ -516,25 +502,42 @@ fn safe_status(raw: &str) -> &'static str {
 
 /// Sanitized diagnostics from persisted provider/write-back state. Raw
 /// provider details, URLs, and credentials are deliberately not rendered.
+/// The per-locale sentence fragments interleave the same sanitized class/
+/// status values, IDs and counts as before — no detail is added or
+/// removed, only the surrounding copy is translated. Pure punctuation
+/// identical in every locale (trailing ".", the " (" … ")." around the
+/// failure count) stays literal here.
 async fn unreachable_diagnosis(
     state: &AppState,
+    t: &'static AdminCopy,
     health: Option<&CalendarHealth>,
     error: Option<&str>,
 ) -> Diagnosis {
     let mut details = Vec::new();
     match health {
         Some(CalendarHealth::Unreachable { detail }) => {
-            details.push(format!("Provider health: {}.", safe_class(detail)));
+            details.push(format!(
+                "{}{}.",
+                t.troubleshoot_provider_health_prefix,
+                safe_class(detail)
+            ));
         }
         Some(CalendarHealth::Partial { failed }) => {
             details.push(format!(
-                "Provider health: {failed} calendar read(s) failed."
+                "{}{}{}",
+                t.troubleshoot_provider_health_prefix,
+                failed,
+                t.troubleshoot_provider_partial_suffix
             ));
         }
         Some(CalendarHealth::Healthy) | None => {}
     }
     if let Some(error) = error {
-        details.push(format!("Provider error class: {}.", safe_class(error)));
+        details.push(format!(
+            "{}{}.",
+            t.troubleshoot_provider_error_prefix,
+            safe_class(error)
+        ));
     }
 
     let connections = sqlx::query_as::<_, (i64, Option<String>, i64)>(
@@ -549,12 +552,22 @@ async fn unreachable_diagnosis(
             for (id, last_error, failures) in rows {
                 if let Some(error) = last_error {
                     details.push(format!(
-                        "Connection {id}: persisted provider error {} ({failures} consecutive failure(s)).",
-                        safe_class(&error)
+                        "{}{}{}{} ({}{}).",
+                        t.troubleshoot_connection_prefix,
+                        id,
+                        t.troubleshoot_connection_error_infix,
+                        safe_class(&error),
+                        failures,
+                        t.troubleshoot_connection_failures
                     ));
                 } else {
                     details.push(format!(
-                        "Connection {id}: {failures} consecutive failure(s)."
+                        "{}{}{}{}{}.",
+                        t.troubleshoot_connection_prefix,
+                        id,
+                        t.troubleshoot_connection_plain_infix,
+                        failures,
+                        t.troubleshoot_connection_failures
                     ));
                 }
             }
@@ -576,11 +589,18 @@ async fn unreachable_diagnosis(
         Ok(rows) => {
             for (id, status, last_error) in rows {
                 details.push(format!(
-                    "Write-back operation {id}: status {}.",
+                    "{}{}{}{}.",
+                    t.troubleshoot_writeback_prefix,
+                    id,
+                    t.troubleshoot_writeback_status_infix,
                     safe_status(&status)
                 ));
                 if let Some(error) = last_error {
-                    details.push(format!("Write-back error class: {}.", safe_class(&error)));
+                    details.push(format!(
+                        "{}{}.",
+                        t.troubleshoot_writeback_error_prefix,
+                        safe_class(&error)
+                    ));
                 }
             }
         }
@@ -589,30 +609,32 @@ async fn unreachable_diagnosis(
         }
     }
     if details.is_empty() {
-        details.push(
-            "The provider reported a failure; no persisted connection/write-back error was available."
-                .to_string(),
-        );
+        details.push(t.troubleshoot_provider_no_detail.to_string());
     }
     Diagnosis {
         code: Some("calendar_unreachable"),
-        explanation: "Calendar busy read failed. This is a provider/connectivity diagnostic, not a rule exclusion."
-            .to_string(),
+        explanation: t.troubleshoot_provider_explanation.to_string(),
         diagnostic: Some(format!(
-            "{} Corrective path: check the enabled CalDAV connection, credentials, and network, then retry the busy read.",
-            details.join(" ")
+            "{} {}",
+            details.join(" "),
+            t.troubleshoot_provider_corrective
         )),
         slots: Vec::new(),
     }
 }
 
-fn render_error(state: &AppState, csrf_token: &str, status: StatusCode, message: &str) -> Response {
-    render_form(state, csrf_token, status, Some(message))
+fn render_error(
+    state: &AppState,
+    session: &AdminSession,
+    status: StatusCode,
+    message: &str,
+) -> Response {
+    render_form(state, session, status, Some(message))
 }
 
 fn render_form(
     state: &AppState,
-    csrf_token: &str,
+    session: &AdminSession,
     status: StatusCode,
     error: Option<&str>,
 ) -> Response {
@@ -620,7 +642,7 @@ fn render_form(
         status,
         HtmlTemplate(TroubleshootView {
             accent_css: accent_css(&state.cfg.server.accent_color),
-            csrf_token: csrf_token.to_string(),
+            csrf_token: session.csrf_token.clone(),
             nav_active: "troubleshoot",
             event_id: String::new(),
             date: String::new(),
@@ -630,6 +652,7 @@ fn render_form(
             explanation: None,
             diagnostic: None,
             slots: Vec::new(),
+            t: session.locale.admin_copy(),
         }),
     )
         .into_response()
@@ -637,7 +660,7 @@ fn render_form(
 
 fn render_diagnosis(
     state: &AppState,
-    csrf_token: &str,
+    session: &AdminSession,
     input: &Input,
     diagnosis: Diagnosis,
     status: StatusCode,
@@ -653,7 +676,7 @@ fn render_diagnosis(
         status,
         HtmlTemplate(TroubleshootView {
             accent_css: accent_css(&state.cfg.server.accent_color),
-            csrf_token: csrf_token.to_string(),
+            csrf_token: session.csrf_token.clone(),
             nav_active: "troubleshoot",
             event_id: input.event_id.clone(),
             date: input.date.clone(),
@@ -663,6 +686,7 @@ fn render_diagnosis(
             explanation: Some(diagnosis.explanation),
             diagnostic: diagnosis.diagnostic,
             slots,
+            t: session.locale.admin_copy(),
         }),
     )
         .into_response()

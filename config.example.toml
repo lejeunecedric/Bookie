@@ -18,9 +18,20 @@ accent_color = "#2563eb"
 # trusted_proxy = "10.0.0.0/8"
 
 [admin]
+# Admin username — REQUIRED for admin login to be enabled.
+# Without an explicit username, admin login is DISABLED (fail closed):
+# pre-username configs that only set password_hash are locked out until
+# the operator intentionally adds a username here.
+# Choose a dedicated admin identifier — do NOT reuse SMTP/CalDAV/email
+# credentials. Override: BOOKIE__ADMIN__USERNAME.
+# username = "admin"
 # Argon2id PHC string — generate with: bookie hash-password
 # Only the HASH ever appears here; never the plaintext password.
+# Override: BOOKIE__ADMIN__PASSWORD_HASH.
 # password_hash = "$argon2id$v=19$m=19456,t=2,p=1$..."
+#
+# MIGRATION from password-only configs: add a `username` line above.
+# Until you do, /admin/login rejects every attempt (fail closed).
 
 [host]
 # URL identity: visitors book at /h/<slug>/<event-slug>

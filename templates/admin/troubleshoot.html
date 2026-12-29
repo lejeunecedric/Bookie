@@ -1,26 +1,26 @@
 {% extends "admin/base.html" %}
-{% block title %}Availability troubleshooter · Bookie{% endblock %}
+{% block title %}{{ t.troubleshoot_title }}{% endblock %}
 {% block content %}
 <header class="admin-page-head">
-  <h1>Availability troubleshooter</h1>
-  <p class="admin-lede">Read-only check using the same availability engine as the booking page.</p>
+  <h1>{{ t.troubleshoot_heading }}</h1>
+  <p class="admin-lede">{{ t.troubleshoot_lede }}</p>
 </header>
 <section class="admin-panel" aria-labelledby="ts-form-title">
-  <h2 id="ts-form-title">Check a slot</h2>
+  <h2 id="ts-form-title">{{ t.troubleshoot_form_heading }}</h2>
   <form method="get" action="/admin/troubleshoot" class="admin-inline-form">
     <div class="admin-field">
-      <label for="ts-event">Event type</label>
+      <label for="ts-event">{{ t.troubleshoot_event_label }}</label>
       <input id="ts-event" type="number" name="event" value="{{ event_id }}" required>
     </div>
     <div class="admin-field">
-      <label for="ts-date">Date</label>
+      <label for="ts-date">{{ t.troubleshoot_date_label }}</label>
       <input id="ts-date" type="date" name="date" value="{{ date }}" required>
     </div>
     <div class="admin-field">
-      <label for="ts-time">Time (optional)</label>
+      <label for="ts-time">{{ t.troubleshoot_time_label }}</label>
       <input id="ts-time" type="time" name="time" value="{{ time }}">
     </div>
-    <button class="admin-btn" type="submit">Check availability</button>
+    <button class="admin-btn" type="submit">{{ t.troubleshoot_submit }}</button>
   </form>
 </section>
 {% if let Some(error) = error %}
@@ -28,7 +28,7 @@
 {% endif %}
 {% if let Some(code) = reason_code %}
 <section class="admin-result" aria-labelledby="ts-result-title">
-  <h2 id="ts-result-title">Result</h2>
+  <h2 id="ts-result-title">{{ t.troubleshoot_result_heading }}</h2>
   <p data-reason-code="{{ code }}"><span class="admin-result-code">{{ code }}</span><br>
   {% if let Some(explanation) = explanation %}{{ explanation }}{% endif %}</p>
 </section>
@@ -44,11 +44,11 @@
 {% endif %}
 {% if !slots.is_empty() %}
 <section class="admin-panel" aria-labelledby="ts-slots-title">
-  <h2 id="ts-slots-title">Open slots</h2>
+  <h2 id="ts-slots-title">{{ t.troubleshoot_slots_heading }}</h2>
   <ul class="admin-slot-list">
     {% for slot in slots %}<li>{{ slot.time }}</li>{% endfor %}
   </ul>
 </section>
 {% endif %}
-<p><a href="/admin">Back to dashboard</a></p>
+<p><a href="/admin">{{ t.troubleshoot_back_link }}</a></p>
 {% endblock %}

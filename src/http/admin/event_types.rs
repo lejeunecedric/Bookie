@@ -17,6 +17,7 @@ use crate::config::valid_slug;
 use crate::db::models::{self, EventTypeRow};
 use crate::http::AppState;
 use crate::http::templates::{HtmlTemplate, accent_css};
+use crate::i18n::AdminCopy;
 
 use super::auth::{AdminSession, authenticate, constant_time_eq};
 
@@ -28,6 +29,8 @@ struct EventTypesView {
     nav_active: &'static str,
     event_types: Vec<EventTypeRow>,
     error: Option<String>,
+    /// Shell copy table for the request locale (i18n lot).
+    t: &'static AdminCopy,
 }
 
 #[derive(Deserialize)]
@@ -72,7 +75,33 @@ struct EventTypeFields {
     video_url_template: Option<String>,
 }
 
-fn optional_number(value: Option<&str>) -> Result<Option<i64>, &'static str> {
+/// Internal validation-error code of the create/edit forms. Error kinds
+/// are identified by this enum only — never by comparing translated
+/// strings, which would be fragile across locales. Each code maps to one
+/// per-locale `AdminCopy` field at render time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EventTypeError {
+    RequiredFields,
+    RuleNumbers,
+    RuleNegative,
+    VideoMode,
+    SlugTaken,
+}
+
+impl EventTypeError {
+    /// Per-locale message for this code, from the session's copy table.
+    fn message(self, t: &AdminCopy) -> &'static str {
+        match self {
+            Self::RequiredFields => t.event_types_error_required,
+            Self::RuleNumbers => t.event_types_error_rule_numbers,
+            Self::RuleNegative => t.event_types_error_rule_nonnegative,
+            Self::VideoMode => t.event_types_error_video_mode,
+            Self::SlugTaken => t.event_types_error_slug_taken,
+        }
+    }
+}
+
+fn optional_number(value: Option<&str>) -> Result<Option<i64>, EventTypeError> {
     match value {
         None => Ok(None),
         Some(value) => {
@@ -83,7 +112,7 @@ fn optional_number(value: Option<&str>) -> Result<Option<i64>, &'static str> {
                 value
                     .parse::<i64>()
                     .map(Some)
-                    .map_err(|_| "Invalid event type: rule fields must be whole numbers.")
+                    .map_err(|_| EventTypeError::RuleNumbers)
             }
         }
     }
@@ -104,7 +133,7 @@ fn optional_text(value: &str) -> Option<String> {
 fn event_type_fields(
     form: &EventTypeForm,
     existing: Option<&EventTypeRow>,
-) -> Result<EventTypeFields, &'static str> {
+) -> Result<EventTypeFields, EventTypeError> {
     let buffer_before_min = optional_number(form.buffer_before_min.as_deref())?
         .unwrap_or_else(|| existing.map_or(0, |row| row.buffer_before_min));
     let buffer_after_min = optional_number(form.buffer_after_min.as_deref())?
@@ -122,7 +151,7 @@ fn event_type_fields(
     .into_iter()
     .any(|value| value < 0)
     {
-        return Err("Invalid event type: rule fields must be zero or greater.");
+        return Err(EventTypeError::RuleNegative);
     }
 
     let video_mode = match form.video_mode.as_deref() {
@@ -133,7 +162,7 @@ fn event_type_fields(
     };
     // Same vocabulary as src/config.rs event-type validation.
     if !matches!(video_mode.as_str(), "jitsi" | "custom" | "kmeet" | "none") {
-        return Err("Invalid event type: video mode must be 'jitsi', 'custom', 'kmeet' or 'none'.");
+        return Err(EventTypeError::VideoMode);
     }
 
     let text_field = |value: &Option<String>, current: &Option<String>| match value {
@@ -163,7 +192,7 @@ pub fn router(state: AppState) -> Router<AppState> {
 }
 
 async fn list(State(state): State<AppState>, session: AdminSession) -> Response {
-    render(&state, &session.csrf_token, None, StatusCode::OK).await
+    render(&state, &session, None, StatusCode::OK).await
 }
 
 fn valid_required_fields(form: &EventTypeForm) -> bool {
@@ -173,11 +202,11 @@ fn valid_required_fields(form: &EventTypeForm) -> bool {
         && form.slot_increment_min > 0
 }
 
-async fn invalid_form(state: &AppState, session: &AdminSession, message: &str) -> Response {
+async fn invalid_form(state: &AppState, session: &AdminSession, error: EventTypeError) -> Response {
     render(
         state,
-        &session.csrf_token,
-        Some(message.to_string()),
+        session,
+        Some(error.message(session.locale.admin_copy()).to_string()),
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await
@@ -195,16 +224,11 @@ async fn create(
         return StatusCode::FORBIDDEN.into_response();
     }
     if !valid_required_fields(&form) {
-        return invalid_form(
-            &state,
-            &session,
-            "Invalid event type: a valid slug, title, duration and slot increment are required.",
-        )
-        .await;
+        return invalid_form(&state, &session, EventTypeError::RequiredFields).await;
     }
     let fields = match event_type_fields(&form, None) {
         Ok(fields) => fields,
-        Err(message) => return invalid_form(&state, &session, message).await,
+        Err(error) => return invalid_form(&state, &session, error).await,
     };
     let slug = form.slug.trim();
     let existing: Option<(i64,)> = match sqlx::query_as("SELECT id FROM event_types WHERE slug = ?")
@@ -219,7 +243,7 @@ async fn create(
         }
     };
     if existing.is_some() {
-        return invalid_form(&state, &session, "That slug is already taken.").await;
+        return invalid_form(&state, &session, EventTypeError::SlugTaken).await;
     }
     let inserted = sqlx::query(
         "INSERT INTO event_types (slug, title, description, duration_min, slot_increment_min, \
@@ -261,12 +285,7 @@ async fn edit(
         return StatusCode::FORBIDDEN.into_response();
     }
     if !valid_required_fields(&form) {
-        return invalid_form(
-            &state,
-            &session,
-            "Invalid event type: a valid slug, title, duration and slot increment are required.",
-        )
-        .await;
+        return invalid_form(&state, &session, EventTypeError::RequiredFields).await;
     }
     let existing = match sqlx::query_as::<_, EventTypeRow>(
         "SELECT id, slug, title, description, duration_min, slot_increment_min, \
@@ -286,7 +305,7 @@ async fn edit(
     };
     let fields = match event_type_fields(&form, Some(&existing)) {
         Ok(fields) => fields,
-        Err(message) => return invalid_form(&state, &session, message).await,
+        Err(error) => return invalid_form(&state, &session, error).await,
     };
     let slug = form.slug.trim();
     let duplicate: Option<(i64,)> =
@@ -303,7 +322,7 @@ async fn edit(
             }
         };
     if duplicate.is_some() {
-        return invalid_form(&state, &session, "That slug is already taken.").await;
+        return invalid_form(&state, &session, EventTypeError::SlugTaken).await;
     }
     let updated = sqlx::query(
         "UPDATE event_types SET slug = ?, title = ?, description = ?, duration_min = ?, \
@@ -368,7 +387,7 @@ async fn deactivate(
 
 async fn render(
     state: &AppState,
-    csrf_token: &str,
+    session: &AdminSession,
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
@@ -385,10 +404,11 @@ async fn render(
         status,
         HtmlTemplate(EventTypesView {
             accent_css: accent_css(&state.cfg.server.accent_color),
-            csrf_token: csrf_token.to_string(),
+            csrf_token: session.csrf_token.clone(),
             nav_active: "event_types",
             event_types,
             error,
+            t: session.locale.admin_copy(),
         }),
     )
         .into_response()

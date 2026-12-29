@@ -503,9 +503,22 @@ impl CaldavProvider {
         // REPORT is a WebDAV method, not an HTTP/1.1 standard one.
         let method = reqwest::Method::from_bytes(b"REPORT").expect("REPORT is a valid method name");
         let body = build_free_busy_query_xml(from, to);
+        // SEC-04: decrypt the stored blob before use. Fail closed — a missing
+        // key, legacy plaintext, or tampered blob yields Transient (never a
+        // plaintext fallback).
+        let password_bytes = match cal.password_bytes.as_deref() {
+            Some(blob) => match crate::crypto::decrypt_stored(blob) {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!(error = %e, "caldav free-busy: credential decryption failed (fail closed)");
+                    return FreeBusyVerdict::Transient;
+                }
+            },
+            None => Vec::new(),
+        };
         // TM-P2-11: the password bytes are exposed exactly once, here, to
         // build the Basic-auth header; never logged, never cached.
-        let password = String::from_utf8_lossy(cal.password_bytes.as_deref().unwrap_or(&[]));
+        let password = String::from_utf8_lossy(&password_bytes);
         // PD-14: per-connection ≥1 s request floor (in-memory, per boot).
         self.wait_for_floor(cal.connection_id).await;
         let mut resp = match client
@@ -603,9 +616,22 @@ impl CaldavProvider {
         // REPORT is a WebDAV method, not an HTTP/1.1 standard one.
         let method = reqwest::Method::from_bytes(b"REPORT").expect("REPORT is a valid method name");
         let body = build_report_xml(from, to);
+        // SEC-04: decrypt the stored blob before use. Fail closed — a missing
+        // key, legacy plaintext, or tampered blob fails the fetch (never a
+        // plaintext fallback).
+        let password_bytes = match cal.password_bytes.as_deref() {
+            Some(blob) => crate::crypto::decrypt_stored(blob).map_err(|e| {
+                tracing::warn!(error = %e, "caldav calendar-query: credential decryption failed (fail closed)");
+                FetchFailure {
+                    error: ProviderError::Network("credential decryption failed".into()),
+                    retry_after: None,
+                }
+            })?,
+            None => Vec::new(),
+        };
         // TM-P2-11: the password bytes are exposed exactly once, here, to build
         // the Basic-auth header; never logged, never cached, never in errors.
-        let password = String::from_utf8_lossy(cal.password_bytes.as_deref().unwrap_or(&[]));
+        let password = String::from_utf8_lossy(&password_bytes);
         // PD-14: per-connection ≥1 s request floor (in-memory, per boot).
         self.wait_for_floor(cal.connection_id).await;
         let mut resp = client

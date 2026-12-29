@@ -10,9 +10,11 @@ pub mod availability;
 pub mod booking;
 pub mod calendar;
 pub mod config;
+pub mod crypto;
 pub mod db;
 pub mod email;
 pub mod http;
+pub mod i18n;
 pub mod ics;
 pub mod secrets;
 pub mod tls;
@@ -65,10 +67,16 @@ pub async fn boot_open(cfg: RuntimeConfig) -> Result<(Store, RuntimeConfig), Boo
         tracing::warn!(error = %e, "seeding date_overrides failed — continuing");
     }
     // D-11: config [[caldav]] → calendar_connections (idempotent upsert).
-    // Warn-and-continue like the other seeders: a broken connection row
-    // degrades CalDAV reads (02-02 fail-closes), it must not brick boot.
-    if let Err(e) = models::seed_caldav_connections(store.pool(), &cfg.caldav).await {
-        tracing::warn!(error = %e, "seeding calendar_connections failed — continuing");
+    // Warn-and-continue like the other seeders, except crypto errors:
+    // a broken connection row degrades CalDAV reads (02-02 fail-closes),
+    // but a Crypto failure means connection secrets cannot be
+    // decrypted/encrypted — blocking, boot aborts.
+    match models::seed_caldav_connections(store.pool(), &cfg.caldav).await {
+        Ok(()) => {}
+        Err(e @ db::DbError::Crypto(_)) => return Err(e.into()),
+        Err(e) => {
+            tracing::warn!(error = %e, "seeding calendar_connections failed — continuing")
+        }
     }
     // D-11/D-12 (02-03): seed the discovered calendars per configured
     // connection — warn-and-continue like the seeders above: an

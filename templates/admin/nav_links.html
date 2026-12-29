@@ -1,10 +1,13 @@
 {# Shared admin navigation items, included by admin/base.html in both the
    desktop bar and the mobile disclosure. `nav_active` marks the current
-   section with aria-current="page" (meaningful, screen-reader announced). #}
-<li><a href="/admin"{% if nav_active == "dashboard" %} aria-current="page"{% endif %}>Dashboard</a></li>
-<li><a href="/admin/event_types"{% if nav_active == "event_types" %} aria-current="page"{% endif %}>Event types</a></li>
-<li><a href="/admin/availability"{% if nav_active == "availability" %} aria-current="page"{% endif %}>Availability</a></li>
-<li><a href="/admin/calendars"{% if nav_active == "calendars" %} aria-current="page"{% endif %}>Calendars</a></li>
-<li><a href="/admin/templates"{% if nav_active == "templates" %} aria-current="page"{% endif %}>Email templates</a></li>
-<li><a href="/admin/bookings"{% if nav_active == "bookings" %} aria-current="page"{% endif %}>Bookings</a></li>
-<li><a href="/admin/troubleshoot"{% if nav_active == "troubleshoot" %} aria-current="page"{% endif %}>Troubleshooter</a></li>
+   section with aria-current="page" (meaningful, screen-reader announced).
+   i18n lot: labels render from the `t` AdminCopy table (src/i18n/
+   admin_copy.rs) — never hardcoded, never translated blindly. #}
+<li><a href="/admin"{% if nav_active == "dashboard" %} aria-current="page"{% endif %}>{{ t.nav_dashboard }}</a></li>
+<li><a href="/admin/event_types"{% if nav_active == "event_types" %} aria-current="page"{% endif %}>{{ t.nav_event_types }}</a></li>
+<li><a href="/admin/availability"{% if nav_active == "availability" %} aria-current="page"{% endif %}>{{ t.nav_availability }}</a></li>
+<li><a href="/admin/calendars"{% if nav_active == "calendars" %} aria-current="page"{% endif %}>{{ t.nav_calendars }}</a></li>
+<li><a href="/admin/templates"{% if nav_active == "templates" %} aria-current="page"{% endif %}>{{ t.nav_templates }}</a></li>
+<li><a href="/admin/branding"{% if nav_active == "branding" %} aria-current="page"{% endif %}>{{ t.nav_branding }}</a></li>
+<li><a href="/admin/bookings"{% if nav_active == "bookings" %} aria-current="page"{% endif %}>{{ t.nav_bookings }}</a></li>
+<li><a href="/admin/troubleshoot"{% if nav_active == "troubleshoot" %} aria-current="page"{% endif %}>{{ t.nav_troubleshoot }}</a></li>

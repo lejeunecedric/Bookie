@@ -767,3 +767,15 @@
     transition: none !important;
   }
 }
+
+/* ---------- branding (0012) ---------- */
+.admin-branding-preview {
+  display: flex; align-items: center; gap: var(--adm-sp-4);
+  margin-bottom: var(--adm-sp-4);
+}
+.admin-branding-logo {
+  max-height: 96px; max-width: min(100%, 320px); object-fit: contain;
+  background: var(--adm-surface-2); border: 1px solid var(--adm-line);
+  border-radius: var(--adm-radius); padding: var(--adm-sp-2);
+}
+.admin-branding-positions { display: flex; gap: var(--adm-sp-5); }

@@ -631,14 +631,26 @@ pub async fn seed_date_overrides(pool: &SqlitePool, overrides: &[DateOverride]) 
 /// Seed the [[caldav]] config connections into `calendar_connections` (D-11).
 /// Idempotent upsert keyed on `(base_url, username)`: re-runs UPDATE the
 /// existing row (keeping its id) instead of duplicating it. `password_bytes`
-/// is an OPAQUE BLOB (SEC-04): the SecretString's bytes written once via the
-/// named `expose()` path — never plaintext in logs, never in a TEXT column.
+/// is an OPAQUE BLOB (SEC-04 / V2-07): the SecretString's bytes are
+/// encrypted at rest via `crate::crypto::encrypt_stored` before every write —
+/// never plaintext in the DB/WAL, never in a TEXT column. Without a
+/// provisioned key the write fails closed (no fallback to plaintext).
 /// Calendars rows are NOT seeded here: discovery (02-02) owns them.
 pub async fn seed_caldav_connections(
     pool: &SqlitePool,
     connections: &[CaldavSection],
 ) -> Result<()> {
     for cal in connections {
+        // SEC-04: encrypt before storage. Fail closed — no key provisioned
+        // means the plaintext never reaches the DB/WAL.
+        let password_blob = crate::crypto::encrypt_stored(cal.password.expose().as_bytes())
+            .map_err(|e| {
+                tracing::error!(
+                    error = %e,
+                    "caldav seed refused: credential encryption unavailable (fail closed)"
+                );
+                DbError::from(e)
+            })?;
         let existing: Option<(i64,)> = sqlx::query_as(
             "SELECT id FROM calendar_connections WHERE base_url = ? AND username = ?",
         )
@@ -651,7 +663,7 @@ pub async fn seed_caldav_connections(
                 sqlx::query(
                     "UPDATE calendar_connections SET password_bytes = ?1, allow_private = ?2 WHERE id = ?3",
                 )
-                .bind(cal.password.expose().as_bytes())
+                .bind(&password_blob)
                 .bind(cal.allow_private as i64)
                 .bind(id)
                 .execute(pool)
@@ -664,7 +676,7 @@ pub async fn seed_caldav_connections(
                 )
                 .bind(&cal.url)
                 .bind(&cal.username)
-                .bind(cal.password.expose().as_bytes())
+                .bind(&password_blob)
                 .bind(cal.allow_private as i64)
                 .execute(pool)
                 .await?;
@@ -1236,6 +1248,87 @@ pub async fn reconcile_bookings_snapshot(
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+// ---------------------------------------------------------------------------
+// Branding (0012): singleton row — optional raster logo + banner position +
+// optional public site name. The logo bytes are validated at the HTTP upload
+// boundary (magic bytes, 512 KiB, PNG/JPEG/WebP only); the site name is
+// trimmed and length-checked at the admin boundary. These accessors never
+// inspect content.
+// ---------------------------------------------------------------------------
+
+/// Maximum accepted site name length, in characters (admin boundary;
+/// the migration CHECK is the defense-in-depth backstop).
+pub const MAX_SITE_NAME_CHARS: usize = 100;
+
+/// The single branding row (migration 0012 guarantees id = 1 exists).
+#[derive(Debug, Clone, FromRow)]
+pub struct BrandingRow {
+    pub logo_blob: Option<Vec<u8>>,
+    pub logo_content_type: Option<String>,
+    pub logo_position: String,
+    pub site_name: Option<String>,
+}
+
+pub async fn branding(pool: &SqlitePool) -> Result<BrandingRow> {
+    sqlx::query_as::<_, BrandingRow>(
+        "SELECT logo_blob, logo_content_type, logo_position, site_name \
+         FROM branding WHERE id = 1",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(DbError::from)
+}
+
+/// Replace the stored logo. `content_type` must be one of the sniffed
+/// constants (image/png, image/jpeg, image/webp) — enforced by the
+/// migration CHECK as defense in depth.
+pub async fn set_branding_logo(pool: &SqlitePool, content_type: &str, bytes: &[u8]) -> Result<()> {
+    sqlx::query(
+        "UPDATE branding SET logo_blob = ?, logo_content_type = ?, \
+         updated_at = datetime('now') WHERE id = 1",
+    )
+    .bind(bytes)
+    .bind(content_type)
+    .execute(pool)
+    .await
+    .map_err(DbError::from)?;
+    Ok(())
+}
+
+pub async fn clear_branding_logo(pool: &SqlitePool) -> Result<()> {
+    sqlx::query(
+        "UPDATE branding SET logo_blob = NULL, logo_content_type = NULL, \
+         updated_at = datetime('now') WHERE id = 1",
+    )
+    .execute(pool)
+    .await
+    .map_err(DbError::from)?;
+    Ok(())
+}
+
+/// Persist the banner position. Callers validate against left/right before
+/// this; the migration CHECK is the defense-in-depth backstop.
+pub async fn set_branding_position(pool: &SqlitePool, position: &str) -> Result<()> {
+    sqlx::query("UPDATE branding SET logo_position = ?, updated_at = datetime('now') WHERE id = 1")
+        .bind(position)
+        .execute(pool)
+        .await
+        .map_err(DbError::from)?;
+    Ok(())
+}
+
+/// Persist the optional public site name. Callers trim and length-check
+/// before this (`None` clears); the migration CHECK (1..=100 chars, no
+/// leading/trailing spaces) is the defense-in-depth backstop.
+pub async fn set_branding_site_name(pool: &SqlitePool, site_name: Option<&str>) -> Result<()> {
+    sqlx::query("UPDATE branding SET site_name = ?, updated_at = datetime('now') WHERE id = 1")
+        .bind(site_name)
+        .execute(pool)
+        .await
+        .map_err(DbError::from)?;
+    Ok(())
 }
 
 #[cfg(test)]

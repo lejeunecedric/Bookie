@@ -20,6 +20,7 @@ use crate::email::transport::SmtpTransport;
 
 pub mod admin;
 pub mod assets;
+pub mod branding;
 pub mod cron;
 pub mod healthz;
 pub mod middleware;
@@ -62,6 +63,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/css/app.css", get(assets::app_css))
         .route("/static/css/admin.css", get(assets::admin_css))
         .route("/static/js/htmx.min.js", get(assets::htmx_js))
+        // 0012: the host logo — one FIXED route, exact lookup only
+        // (TM-P1-04 style: no path parameter, nosniff on the response).
+        .route("/branding/logo", get(branding::logo))
         .route("/h/{host_slug}/{event_slug}", get(public::slot_page))
         .route(
             "/h/{host_slug}/{event_slug}/slots",
@@ -108,6 +112,11 @@ pub fn build_router(state: AppState) -> Router {
         limiter_state,
         middleware::rate_limit,
     ));
+    // i18n lot: locale resolution is the OUTERMOST layer — applied last so
+    // it runs before the rate limiter (even the 429 page carries the
+    // visitor's exact `lang`) and wraps the admin group merged above:
+    // public and admin pages share the one bounded `bookie_lang` cookie.
+    let limited = limited.layer(axum::middleware::from_fn(middleware::locale));
     // D-69: /healthz is OUTSIDE the rate limiter — infrastructure probes
     // (k8s liveness/readiness, load balancers) must never be rate-limited.
     // It is also unauthenticated: probes carry no credentials.

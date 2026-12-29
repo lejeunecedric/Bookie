@@ -52,7 +52,7 @@ async fn enable_write_back(pool: &SqlitePool, base_url: &str) {
          VALUES (?, 'fixture-user', ?, 1, 1)",
     )
     .bind(base_url)
-    .bind(b"fixture-secret".to_vec())
+    .bind(bookie::crypto::encrypt_stored(b"fixture-secret").expect("synthetic CalDAV key required"))
     .execute(pool)
     .await
     .expect("seed calendar connection");
@@ -362,7 +362,7 @@ async fn disabled_writeback_is_a_noop() {
          VALUES (?, 'fixture-user', ?, 1, 1)",
     )
     .bind(mock.uri())
-    .bind(b"fixture-secret".to_vec())
+    .bind(bookie::crypto::encrypt_stored(b"fixture-secret").expect("synthetic CalDAV key required"))
     .execute(&pool)
     .await
     .unwrap();

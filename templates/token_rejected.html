@@ -1,20 +1,20 @@
 {% extends "base.html" %}
-{% block title %}Link rejected · Bookie{% endblock %}
+{% block title %}{{ t.link_rejected_title }} · Bookie{% endblock %}
 {% block content %}
 <div class="card">
 {% if cause == "expired" %}
-  <h1>This link has expired</h1>
-  <p>Reschedule and cancel links stop working once your meeting starts. Book a new slot if you still need this meeting.</p>
+  <h1>{{ t.rejected_expired_heading }}</h1>
+  <p>{{ t.rejected_expired_body }}</p>
 {% else if cause == "used" %}
-  <h1>This link has already been used</h1>
-  <p>Each link works only once. If you need to change or cancel this booking, open your latest confirmation page.</p>
+  <h1>{{ t.rejected_used_heading }}</h1>
+  <p>{{ t.rejected_used_body }}</p>
 {% else if cause == "wrong_action" %}
-  <h1>This link is for a different action</h1>
-  <p>This token was issued for {{ issuing_action }}, not the action you requested. Open your latest confirmation page for the right link.</p>
+  <h1>{{ t.rejected_wrong_heading }}</h1>
+  <p>{{ t.rejected_wrong_body_prefix }}{{ issuing_action }}{{ t.rejected_wrong_body_suffix }}</p>
 {% else %}
-  <h1>Page not found</h1>
-  <p>We couldn't find that booking page. The link may be out of date.</p>
+  <h1>{{ t.not_found_heading }}</h1>
+  <p>{{ t.not_found_body }}</p>
 {% endif %}
-  <p><a href="/">← Back to the booking page</a></p>
+  <p><a href="{{ back_url }}">{{ t.back_to_booking }}</a></p>
 </div>
 {% endblock %}

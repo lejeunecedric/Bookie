@@ -23,15 +23,18 @@ use tower::ServiceExt;
 
 pub const ADMIN_PASSWORD: &str = "correct horse battery staple";
 
-/// Test config whose `[admin].password_hash` is a real argon2id PHC of
-/// `password` (D-51: the config hash is the only credential; the salt is
-/// OS-random per hash, exactly like `bookie hash-password`).
+/// Test config whose `[admin].username` + `password_hash` are a real
+/// credential pair: the argon2id PHC of `password` (D-51: the config hash
+/// is the only credential; the salt is OS-random per hash, exactly like
+/// `bookie hash-password`) plus the shared `ADMIN_USERNAME` (username+password
+/// lot: a blank username disables admin login, fail closed).
 pub fn admin_cfg(password: &str) -> RuntimeConfig {
     let mut fc = test_file_config();
     let phc = Argon2::default()
         .hash_password(password.as_bytes())
         .expect("argon2id hash")
         .to_string();
+    fc.admin.username = ADMIN_USERNAME.into();
     fc.admin.password_hash = SecretString::new(phc);
     resolve(fc).expect("admin test config resolves")
 }
@@ -259,6 +262,7 @@ async fn login_cookie_secure_flag_follows_base_url_scheme() {
         .hash_password(ADMIN_PASSWORD.as_bytes())
         .expect("argon2id hash")
         .to_string();
+    fc.admin.username = ADMIN_USERNAME.into();
     fc.admin.password_hash = SecretString::new(phc);
     fc.server.base_url = "https://book.example.com".into();
     let https_cfg = resolve(fc).expect("https test config resolves");
@@ -272,15 +276,19 @@ async fn login_cookie_secure_flag_follows_base_url_scheme() {
     );
 }
 
-async fn login(app: &axum::Router, password: &str) -> AdminResponse {
+async fn login_with(app: &axum::Router, username: &str, password: &str) -> AdminResponse {
     admin_request(
         app,
         "POST",
         "/admin/login",
-        Some(&format!("password={password}")),
+        Some(&format!("username={username}&password={password}")),
         None,
     )
     .await
+}
+
+async fn login(app: &axum::Router, password: &str) -> AdminResponse {
+    login_with(app, ADMIN_USERNAME, password).await
 }
 
 #[tokio::test]
@@ -298,6 +306,7 @@ async fn dashboard_links_to_existing_admin_sections() {
         "/admin/availability",
         "/admin/calendars",
         "/admin/templates",
+        "/admin/branding",
         "/admin/bookings",
         "/admin/troubleshoot",
     ] {
@@ -533,5 +542,147 @@ async fn login_failures_are_rate_limited_and_success_resets_bucket() {
     assert_eq!(
         login(&reset_app, "wrong-password").await.status,
         StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Username+password lot — targeted credential matrix (all fail-closed)
+// ---------------------------------------------------------------------------
+
+async fn session_count(store: &Store) -> i64 {
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    count
+}
+
+/// Valid username + valid password authenticates and opens a session.
+#[tokio::test]
+async fn login_accepts_correct_username_and_password() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    let response = login_with(&app, ADMIN_USERNAME, ADMIN_PASSWORD).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    assert_eq!(response.headers.get("location").unwrap(), "/admin");
+    let cookie = session_cookie(&response.headers);
+    assert_eq!(
+        session_count(&store).await,
+        1,
+        "valid credentials must create exactly one session"
+    );
+    let dashboard = admin_request(&app, "GET", "/admin", None, Some(&cookie)).await;
+    assert_eq!(dashboard.status, StatusCode::OK);
+}
+
+/// The correct password with a wrong username must not authenticate.
+#[tokio::test]
+async fn login_rejects_wrong_username() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    let response = login_with(&app, "not-the-admin", ADMIN_PASSWORD).await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        !all_set_cookies(&response.headers).contains("bookie_admin="),
+        "wrong username must not issue a session cookie"
+    );
+    assert_eq!(
+        session_count(&store).await,
+        0,
+        "wrong username must never create a session"
+    );
+}
+
+/// The correct username with a wrong password must not authenticate.
+#[tokio::test]
+async fn login_rejects_wrong_password() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    let response = login_with(&app, ADMIN_USERNAME, "wrong password").await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        !all_set_cookies(&response.headers).contains("bookie_admin="),
+        "wrong password must not issue a session cookie"
+    );
+    assert_eq!(
+        session_count(&store).await,
+        0,
+        "wrong password must never create a session"
+    );
+}
+
+/// A login form without a username (field absent or blank) fails closed.
+#[tokio::test]
+async fn login_rejects_missing_username() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    // Field absent from the form body: extraction rejects before the
+    // handler runs. The exact 4xx code is the framework's choice; the
+    // pinned property is that no session is created.
+    let missing = admin_request(
+        &app,
+        "POST",
+        "/admin/login",
+        Some(&format!("password={ADMIN_PASSWORD}")),
+        None,
+    )
+    .await;
+    assert!(
+        missing.status.is_client_error(),
+        "missing username field must be rejected, got {}",
+        missing.status
+    );
+    assert!(!all_set_cookies(&missing.headers).contains("bookie_admin="));
+
+    // Field present but blank: credential verification must fail.
+    let blank = login_with(&app, "", ADMIN_PASSWORD).await;
+    assert_eq!(blank.status, StatusCode::UNAUTHORIZED);
+    assert!(!all_set_cookies(&blank.headers).contains("bookie_admin="));
+
+    assert_eq!(
+        session_count(&store).await,
+        0,
+        "missing/blank username must never create a session"
+    );
+}
+
+/// Pre-username configs (password_hash set, username blank) fail closed:
+/// admin login stays disabled until the operator adds a username.
+#[tokio::test]
+async fn legacy_password_only_config_fails_closed() {
+    let mut fc = test_file_config();
+    let phc = Argon2::default()
+        .hash_password(ADMIN_PASSWORD.as_bytes())
+        .expect("argon2id hash")
+        .to_string();
+    fc.admin.password_hash = SecretString::new(phc);
+    // Deliberately NO username: the pre-lot config shape.
+    let cfg = resolve(fc).expect("legacy config still resolves");
+    assert!(
+        cfg.admin.username.trim().is_empty(),
+        "fixture must reproduce the legacy password-only shape"
+    );
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    // Even the correct password with a plausible username is rejected.
+    let response = login_with(&app, ADMIN_USERNAME, ADMIN_PASSWORD).await;
+    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        !all_set_cookies(&response.headers).contains("bookie_admin="),
+        "a config without username must not issue a session cookie"
+    );
+    assert_eq!(
+        session_count(&store).await,
+        0,
+        "a config without username must keep admin login disabled"
     );
 }

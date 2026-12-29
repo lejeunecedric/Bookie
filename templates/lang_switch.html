@@ -1,0 +1,29 @@
+{# i18n lot: language selector — infrastructure only, no translated copy.
+   The four codes mirror crate::i18n::Locale::ALL; tests/i18n_locale.rs
+   asserts the two never drift. Links carry ?lang=<code>, honored by the
+   outermost locale middleware which persists the bounded bookie_lang
+   cookie; the inline script preserves the current query string (tokenized
+   self-service links keep their ?t=) and marks the active choice from the
+   cookie. Without JS the plain ?lang= links still switch language. #}
+<nav class="lang-switch" aria-label="Language">
+  <a href="?lang=fr" data-bookie-lang="fr" hreflang="fr">FR</a>
+  <a href="?lang=en" data-bookie-lang="en" hreflang="en">EN</a>
+  <a href="?lang=de" data-bookie-lang="de" hreflang="de">DE</a>
+  <a href="?lang=es" data-bookie-lang="es" hreflang="es">ES</a>
+</nav>
+<script>
+(function () {
+  var match = document.cookie.match(/(?:^|;\s*)bookie_lang=(fr|en|de|es)(?:;|$)/);
+  var active = match ? match[1] : "en";
+  var links = document.querySelectorAll("[data-bookie-lang]");
+  for (var i = 0; i < links.length; i++) {
+    var code = links[i].getAttribute("data-bookie-lang");
+    var url = new URL(window.location.href);
+    url.searchParams.set("lang", code);
+    links[i].setAttribute("href", url.pathname + url.search);
+    if (code === active) {
+      links[i].classList.add("is-active");
+    }
+  }
+})();
+</script>

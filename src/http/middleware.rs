@@ -15,21 +15,24 @@
 //! - 429 renders the UI-SPEC Page 4 HTML page (browser route, not
 //!   problem+json) with `Retry-After` + matching meta-refresh seconds.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use askama::Template;
+use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::HeaderValue;
-use axum::http::StatusCode;
-use axum::http::header::RETRY_AFTER;
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE, COOKIE, RETRY_AFTER, SET_COOKIE};
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use sha2::Digest as _;
 
 use crate::config::ServerConfig;
+use crate::i18n::copy::fill;
+use crate::i18n::{LOCALE_COOKIE, Locale, PublicCopy};
 
 use super::AppState;
 use super::templates::{HtmlTemplate, accent_css};
@@ -116,6 +119,12 @@ pub fn client_ip(req: &Request, cfg: &ServerConfig) -> IpAddr {
 pub struct RateLimitedView {
     pub retry_after: u64,
     pub accent_css: String,
+    /// Localized copy table — the visitor locale resolved by the
+    /// outermost `locale` middleware (inserted into request extensions
+    /// before this inner limiter runs).
+    pub t: &'static PublicCopy,
+    /// `slow_down_body` filled with the retry-after seconds.
+    pub body: String,
 }
 
 /// Layer fn (applied in `build_router` as the OUTERMOST layer of the public
@@ -139,9 +148,21 @@ pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next)
     if let Some(retry_after) = limited {
         // method/path/status/hex-key only — never raw IP, never bodies.
         tracing::info!(method = %method, path = %path, status = 429, key = %key, "rate limited");
+        // The `locale` middleware is the OUTERMOST layer, so it has already
+        // resolved the visitor's locale and inserted it into the request
+        // extensions — the 429 page renders in the visitor's language too.
+        let locale = req
+            .extensions()
+            .get::<Locale>()
+            .copied()
+            .unwrap_or_default();
+        let copy = locale.public_copy();
+        let secs = retry_after.to_string();
         let view = RateLimitedView {
             retry_after,
             accent_css: accent_css(&state.cfg.server.accent_color),
+            t: copy,
+            body: fill(copy.slow_down_body, &[("n", secs.as_str())]),
         };
         let mut resp = (StatusCode::TOO_MANY_REQUESTS, HtmlTemplate(view)).into_response();
         if let Ok(v) = HeaderValue::from_str(&retry_after.to_string()) {
@@ -150,6 +171,165 @@ pub async fn rate_limit(State(state): State<AppState>, req: Request, next: Next)
         return resp;
     }
     next.run(req).await
+}
+
+// ---------------------------------------------------------------------------
+// i18n lot: visitor locale resolution (integrates src/i18n.rs into HTTP)
+// ---------------------------------------------------------------------------
+
+/// Hard cap for buffering an HTML response during the `lang` rewrite —
+/// Bookie pages are small; anything near this is pathological.
+const HTML_BUFFER_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Raw `lang` query-pair value, NO URL decoding — strict exact codes only,
+/// mirroring `Locale::parse` (`%66r` is rejected, never decoded to `fr`).
+/// The first `lang` pair wins, like the first `bookie_lang` cookie.
+fn lang_query_value(query: &str) -> Option<&str> {
+    query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == "lang").then_some(value)
+    })
+}
+
+/// Bounded persistence cookie for an explicit choice: one-year Max-Age
+/// (same lifetime as the D-04 `bookie_tz` cookie — never a session
+/// cookie), Path=/ so public and admin pages share it, SameSite=Lax.
+/// Deliberately NOT HttpOnly: the inline selector script marks the active
+/// choice from the cookie — the same precedent as `bookie_tz`.
+fn locale_cookie_value(locale: Locale) -> String {
+    format!(
+        "{LOCALE_COOKIE}={}; Max-Age=31536000; Path=/; SameSite=Lax",
+        locale.code()
+    )
+}
+
+/// Swap the base templates' hardcoded `<html lang="en"` marker for the
+/// visitor's exact code. First occurrence only; responses without the
+/// marker (htmx fragments, partials) pass through untouched, and English —
+/// the templates' default — is a byte-identical no-op.
+fn rewrite_html_lang<'a>(html: &'a str, locale: Locale) -> Cow<'a, str> {
+    const MARKER: &str = "<html lang=\"en\"";
+    if locale == Locale::En {
+        return Cow::Borrowed(html);
+    }
+    match html.find(MARKER) {
+        Some(at) => {
+            let mut out = String::with_capacity(html.len());
+            out.push_str(&html[..at]);
+            out.push_str("<html lang=\"");
+            out.push_str(locale.code());
+            out.push('"');
+            out.push_str(&html[at + MARKER.len()..]);
+            Cow::Owned(out)
+        }
+        None => Cow::Borrowed(html),
+    }
+}
+
+/// Preserve request query pairs in the static language selector's fallback
+/// links, including tokenized self-service links when JavaScript is disabled.
+/// Only the exact selector anchors are changed; the query is HTML-escaped as
+/// an attribute and never logged. Existing lang pairs are replaced.
+fn rewrite_language_links(html: &str, query: &str) -> String {
+    let prefix = query
+        .split('&')
+        .filter(|pair| !pair.is_empty() && pair.split('=').next() != Some("lang"))
+        .collect::<Vec<_>>()
+        .join("&");
+    if prefix.is_empty() {
+        return html.to_string();
+    }
+    let escaped = prefix
+        .replace('&', "&amp;")
+        .replace('<', "&#60;")
+        .replace('>', "&#62;")
+        .replace('"', "&#34;")
+        .replace('\'', "&#39;");
+    let mut result = html.to_string();
+    for code in ["fr", "en", "de", "es"] {
+        let marker = format!("href=\"?lang={code}\" data-bookie-lang=\"{code}\"");
+        let replacement =
+            format!("href=\"?{escaped}&amp;lang={code}\" data-bookie-lang=\"{code}\"");
+        result = result.replace(&marker, &replacement);
+    }
+    result
+}
+
+fn is_html_response(resp: &Response) -> bool {
+    resp.headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("text/html"))
+}
+
+/// Outermost layer in `build_router` (applied after the rate limiter, so it
+/// runs FIRST): resolve the visitor's locale before anything else — even
+/// the 429 page carries the right `lang`. Resolution: a valid
+/// `?lang=<code>` on GET/HEAD wins and is persisted as the bounded
+/// `bookie_lang` cookie; otherwise the cookie decides; absent or invalid
+/// everything falls back to English (src/i18n.rs strict parsing — forbidden
+/// codes are ignored, never persisted). The resolved locale is inserted
+/// into the request extensions so every downstream handler (public pages,
+/// htmx fragments, the inner rate limiter's 429 page) renders the same
+/// choice via `Extension<Locale>` — this middleware is the SINGLE
+/// resolution point. The `lang` attribute is rewritten on the way out for
+/// non-English visitors; the English default never touches the body, so
+/// every existing render stays byte-identical.
+pub async fn locale(mut req: Request, next: Next) -> Response {
+    let cookie_header = req
+        .headers()
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let mut locale = Locale::from_cookie(if cookie_header.is_empty() {
+        None
+    } else {
+        Some(cookie_header.as_str())
+    });
+    let mut persist = false;
+    if matches!(req.method(), &Method::GET | &Method::HEAD)
+        && let Some(query) = req.uri().query()
+        && let Some(raw) = lang_query_value(query)
+        && let Some(chosen) = Locale::parse(raw)
+    {
+        locale = chosen;
+        persist = true;
+    }
+    // Single resolution point: propagate the resolved locale to every
+    // downstream handler via request extensions (extracted as
+    // `Extension<Locale>`); the inner rate limiter reads it for the 429
+    // page. `Locale` is `Copy + Send + Sync + 'static`.
+    // Retain the query for server-rendered language links without JavaScript.
+    let original_query = req.uri().query().unwrap_or_default().to_owned();
+    req.extensions_mut().insert(locale);
+    let mut resp = next.run(req).await;
+    if persist && let Ok(value) = HeaderValue::from_str(&locale_cookie_value(locale)) {
+        resp.headers_mut().append(SET_COOKIE, value);
+    }
+    if (locale != Locale::En || !original_query.is_empty()) && is_html_response(&resp) {
+        let (mut parts, body) = resp.into_parts();
+        match axum::body::to_bytes(body, HTML_BUFFER_LIMIT).await {
+            Ok(bytes) => {
+                let html = String::from_utf8_lossy(&bytes);
+                let with_language = rewrite_html_lang(html.as_ref(), locale);
+                let rewritten = rewrite_language_links(&with_language, &original_query);
+                // The body length changed — drop any stale Content-Length.
+                parts.headers.remove(CONTENT_LENGTH);
+                resp = Response::from_parts(parts, Body::from(rewritten));
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "locale: HTML buffer failed");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    crate::http::public::SERVER_ERROR_COPY,
+                )
+                    .into_response();
+            }
+        }
+    }
+    resp
 }
 
 // ---------------------------------------------------------------------------
@@ -265,6 +445,98 @@ mod tests {
             client_ip(&req, &cfg),
             "192.0.2.50".parse::<IpAddr>().unwrap(),
             "untrusted socket → socket IP governs"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// i18n lot unit tests (choice extraction, bounded cookie, lang rewrite)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    #[test]
+    fn lang_query_value_extracts_raw_codes_first_pair_wins() {
+        assert_eq!(lang_query_value("lang=fr"), Some("fr"));
+        assert_eq!(lang_query_value("day=2026-12-08&lang=de"), Some("de"));
+        assert_eq!(lang_query_value("lang=es&lang=fr"), Some("es"));
+        assert_eq!(lang_query_value("day=2026-12-08"), None);
+        assert_eq!(lang_query_value(""), None);
+        assert_eq!(lang_query_value("lang"), None);
+    }
+
+    #[test]
+    fn forbidden_query_codes_are_never_accepted() {
+        for raw in [
+            "FR",
+            "En",
+            "DE",
+            "fr-FR",
+            "en-US",
+            "de_DE",
+            "english",
+            "français",
+            "",
+            " fr",
+            "fr ",
+            "%66r",
+            "fr%20",
+        ] {
+            let query = format!("lang={raw}");
+            let value = lang_query_value(&query).unwrap_or("");
+            assert_eq!(Locale::parse(value), None, "lang={raw:?} must be rejected");
+        }
+        // A differently-named pair is not a lang choice at all.
+        assert_eq!(lang_query_value("xlang=fr"), None);
+    }
+
+    #[test]
+    fn locale_cookie_is_bounded_and_scoped() {
+        assert_eq!(
+            locale_cookie_value(Locale::Fr),
+            "bookie_lang=fr; Max-Age=31536000; Path=/; SameSite=Lax"
+        );
+        for locale in Locale::ALL {
+            let value = locale_cookie_value(locale);
+            assert!(
+                value.starts_with(&format!("bookie_lang={};", locale.code())),
+                "{value}"
+            );
+            assert!(value.contains("Max-Age=31536000"), "bounded: {value}");
+            assert!(value.contains("Path=/"), "{value}");
+            assert!(value.contains("SameSite=Lax"), "{value}");
+        }
+    }
+
+    #[test]
+    fn language_links_keep_query_and_escape_attribute_values() {
+        let html =
+            "<a href=\"?lang=fr\" data-bookie-lang=\"fr\">FR</a><a href=\"?lang=fr\">other</a>";
+        let out = rewrite_language_links(html, "s=token&x=1&x=2&lang=en&evil=\"<tag>");
+        assert!(out.contains("href=\"?s=token&amp;x=1&amp;x=2&amp;evil=&#34;&#60;tag&#62;&amp;lang=fr\" data-bookie-lang=\"fr\""));
+        assert!(out.contains("<a href=\"?lang=fr\">other</a>"));
+        assert!(!out.contains("lang=en"));
+    }
+
+    #[test]
+    fn rewrite_swaps_the_exact_lang_marker_only() {
+        let page = "<!DOCTYPE html>\n<html lang=\"en\">\n<body></body></html>";
+        assert_eq!(
+            rewrite_html_lang(page, Locale::De).as_ref(),
+            "<!DOCTYPE html>\n<html lang=\"de\">\n<body></body></html>"
+        );
+        // English — the templates' hardcoded default — is a no-op.
+        assert_eq!(rewrite_html_lang(page, Locale::En).as_ref(), page);
+        // Fragments carry no marker: untouched.
+        let fragment = "<div id=\"slots-panel\">Morning</div>";
+        assert_eq!(rewrite_html_lang(fragment, Locale::Fr).as_ref(), fragment);
+        // First occurrence only.
+        let twice = "<html lang=\"en\"><html lang=\"en\">";
+        assert_eq!(
+            rewrite_html_lang(twice, Locale::Es).as_ref(),
+            "<html lang=\"es\"><html lang=\"en\">"
         );
     }
 }

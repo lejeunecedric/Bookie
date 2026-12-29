@@ -1,0 +1,68 @@
+{% extends "admin/base.html" %}
+{% block title %}{{ t.branding_title }}{% endblock %}
+{% block content %}
+<header class="admin-page-head">
+  <h1>{{ t.branding_heading }}</h1>
+  <p class="admin-lede">{{ t.branding_lede }}</p>
+</header>
+{% if let Some(message) = error %}
+<p class="admin-alert admin-alert-error" role="alert">{{ message }}</p>
+{% endif %}
+<section class="admin-panel" aria-labelledby="branding-logo-title">
+  <h2 id="branding-logo-title">{{ t.branding_logo_heading }}</h2>
+  {% if has_logo %}
+  <p class="admin-branding-preview">
+    <img class="admin-branding-logo" src="/branding/logo" alt="{{ t.branding_logo_alt }}">
+    {% if let Some(content_type) = logo_content_type %}
+    <span class="admin-meta">{{ content_type }}</span>
+    {% endif %}
+  </p>
+  {% else %}
+  <p class="admin-meta">{{ t.branding_no_logo }}</p>
+  {% endif %}
+  <form method="post" action="/admin/branding/logo" enctype="multipart/form-data" class="admin-form">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <div class="admin-field">
+      <label for="branding-logo-file">{{ t.branding_logo_label }}</label>
+      <input id="branding-logo-file" type="file" name="logo" accept="image/png,image/jpeg,image/webp" required>
+    </div>
+    <button class="admin-btn" type="submit">{{ t.branding_logo_submit }}</button>
+  </form>
+  {% if has_logo %}
+  <div class="admin-danger-zone">
+    <form method="post" action="/admin/branding/logo/delete">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="confirm" value="yes">
+      <p>{{ t.branding_delete_confirm }}</p>
+      <button class="admin-btn admin-btn-danger" type="submit">{{ t.branding_delete_submit }}</button>
+    </form>
+  </div>
+  {% endif %}
+</section>
+<section class="admin-panel" aria-labelledby="branding-name-title">
+  <h2 id="branding-name-title">{{ t.branding_name_heading }}</h2>
+  <p class="admin-meta">{{ t.branding_name_hint }}</p>
+  <form method="post" action="/admin/branding/name" class="admin-form">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <div class="admin-field">
+      <label for="branding-site-name">{{ t.branding_name_label }}</label>
+      <input id="branding-site-name" type="text" name="site_name" maxlength="100" value="{{ site_name }}">
+    </div>
+    <button class="admin-btn" type="submit">{{ t.branding_name_submit }}</button>
+  </form>
+</section>
+<section class="admin-panel" aria-labelledby="branding-position-title">
+  <h2 id="branding-position-title">{{ t.branding_position_heading }}</h2>
+  <form method="post" action="/admin/branding/position" class="admin-form">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <div class="admin-field">
+      <span class="admin-field-label" id="branding-position-label">{{ t.branding_position_label }}</span>
+      <div class="admin-branding-positions" role="radiogroup" aria-labelledby="branding-position-label">
+        <label class="admin-field-check"><input type="radio" name="position" value="left"{% if position == "left" %} checked{% endif %}> {{ t.branding_position_left }}</label>
+        <label class="admin-field-check"><input type="radio" name="position" value="right"{% if position == "right" %} checked{% endif %}> {{ t.branding_position_right }}</label>
+      </div>
+    </div>
+    <button class="admin-btn" type="submit">{{ t.branding_position_submit }}</button>
+  </form>
+</section>
+{% endblock %}

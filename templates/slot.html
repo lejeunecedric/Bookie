@@ -1,11 +1,40 @@
 {% extends "base.html" %}
 {% block title %}{{ event_title }} · {{ host_name }}{% endblock %}
+{# 0012 + REQ-HL-01: the booking header ALWAYS renders — it carries the
+   language menu, visible even with neither logo nor site name (the
+   logo/name themselves stay conditional inside it). brand-* carries the
+   persisted left/right position (CHECK-constrained value, auto-escaped);
+   the site name is auto-escaped by Askama. DOM order is logo/name group
+   then menu: brand-right reverses the flex row so the logo sits right
+   and the selector left (see app.css). The no-JS language links keep the
+   visitor's query pairs via lang_prefix (pre-encoded, &-terminated) and
+   unfold vertically from the native details/summary. #}
+{% block branding %}
+<header class="brand-banner brand-{{ branding.position }}">
+  <div class="brand-identity">
+    {% if branding.has_logo %}<img class="brand-logo" src="/branding/logo" alt="{{ host_name }}">{% endif %}
+    {% if let Some(site_name) = branding.site_name %}<span class="brand-site-name" title="{{ site_name }}">{{ site_name }}</span>{% endif %}
+  </div>
+  <details class="lang-switch">
+    <summary aria-label="{{ t.language_menu }}">{{ lang_code }}</summary>
+    <div class="lang-menu">
+      <a href="?{{ lang_prefix }}lang=fr" data-bookie-lang="fr" hreflang="fr">FR</a>
+      <a href="?{{ lang_prefix }}lang=en" data-bookie-lang="en" hreflang="en">EN</a>
+      <a href="?{{ lang_prefix }}lang=de" data-bookie-lang="de" hreflang="de">DE</a>
+      <a href="?{{ lang_prefix }}lang=es" data-bookie-lang="es" hreflang="es">ES</a>
+    </div>
+  </details>
+</header>
+{% endblock %}
+{# REQ-HL-01: the slot page carries its selector in the header — the
+   bottom-of-page include stays for the other pages only. #}
+{% block lang_switch %}{% endblock %}
 {% block content %}
 <div class="card stack-md">
   <header class="stack-xs">
-    <p class="page-header">Book time with {{ host_name }}</p>
+    <p class="page-header">{{ header_line }}</p>
     <h1 class="event-title">{{ event_title }}</h1>
-    <p class="meta">{{ duration_min }} min · with {{ host_name }}</p>
+    <p class="meta">{{ meta_line }}</p>
     {% if !event_description.is_empty() %}<p>{{ event_description }}</p>{% endif %}
   </header>
 
@@ -13,9 +42,9 @@
      "change" is a real anchor (no-JS: full page load resetting to host
      zone); with JS it toggles the popover of curated IANA zones. #}
   <p class="tz-line meta" id="tz-line">
-    <span id="tz-label">Showing times in {{ zone_label }} — </span><a class="tz-change" href="?tz=" hx-on:click="document.getElementById('tz-pop').hidden = !document.getElementById('tz-pop').hidden; event.preventDefault();">change</a>
+    <span id="tz-label" data-tz-prefix="{{ t.tz_prefix }}">{{ t.tz_prefix }}{{ zone_label }} — </span><a class="tz-change" href="?tz=" hx-on:click="document.getElementById('tz-pop').hidden = !document.getElementById('tz-pop').hidden; event.preventDefault();">{{ t.tz_change }}</a>
     <span class="tz-pop" id="tz-pop" hidden>
-      <select id="tz-select" aria-label="Choose your timezone" onchange="window.bookieApplyTz(this.value)">
+      <select id="tz-select" aria-label="{{ t.tz_aria }}" onchange="window.bookieApplyTz(this.value)">
         {% for z in tz_options %}
         <option value="{{ z.name }}"{% if z.selected %} selected{% endif %}>{{ z.name }}</option>
         {% endfor %}
@@ -30,15 +59,19 @@
   {% if any_slots || state.is_unreachable() %}
   {# Day chips: real anchors (no-JS full-page fallback) enhanced with htmx
      (D-03). hrefs embed &tz= when visitor != host so day switches keep
-     the zone. #}
-  <nav class="day-strip" aria-label="Choose a day">
+     the zone. The no-JS href and the pushed history URL stay query-only
+     (?day=… — full-page loads keep working and stay refreshable); the
+     htmx request itself must hit the /slots FRAGMENT endpoint by absolute
+     path — a query-only hx-get resolves against the page URL and swaps
+     the full document into #slots-panel (fix-bookie-date). #}
+  <nav id="day-strip" class="day-strip" aria-label="{{ t.day_strip_aria }}">
     {% for d in days %}
     {% if d.disabled %}
     <span class="day is-disabled" aria-disabled="true" tabindex="-1"{% if !d.state.title_hint.is_empty() %} title="{{ d.state.title_hint }}" aria-label="{{ d.label }} — {{ d.state.title_hint }}"{% endif %}>{{ d.label }}</span>
     {% elif d.selected %}
-    <a class="day is-selected" aria-pressed="true" href="{{ d.href }}" hx-get="{{ d.href }}" hx-target="#slots-panel" hx-swap="innerHTML" hx-push-url="true">{{ d.label }}</a>
+    <a class="day is-selected" aria-pressed="true" href="{{ d.href }}" hx-get="/h/{{ host_slug }}/{{ event_slug }}/slots{{ d.href }}" hx-target="#slots-panel" hx-swap="innerHTML" hx-push-url="{{ d.href }}">{{ d.label }}</a>
     {% else %}
-    <a class="day" href="{{ d.href }}" hx-get="{{ d.href }}" hx-target="#slots-panel" hx-swap="innerHTML" hx-push-url="true">{{ d.label }}</a>
+    <a class="day" href="{{ d.href }}" hx-get="/h/{{ host_slug }}/{{ event_slug }}/slots{{ d.href }}" hx-target="#slots-panel" hx-swap="innerHTML" hx-push-url="{{ d.href }}">{{ d.label }}</a>
     {% endif %}
     {% endfor %}
   </nav>
@@ -56,18 +89,31 @@
 <script>
 (function () {
   var HOST_ZONE = "{{ host_zone }}";
-  // Shared tz switch: persist the cookie (deliberately readable — the
-  // server accepts query + cookie), update the tz line, re-request the
-  // slots fragment via htmx (D-04).
+  // Absolute path of the slots FRAGMENT endpoint. Day chips and the tz
+  // switch must request this — a query-only "?day=…"/"?tz=…" URL resolves
+  // against the page URL /h/{host}/{event} (the full-page route) and htmx
+  // would swap the entire document into #slots-panel (fix-bookie-date).
+  var SLOTS_FRAG = "/h/{{ host_slug }}/{{ event_slug }}/slots";
+  // Shared tz switch: persist the cookie under the name the server reads
+  // (TZ_COOKIE = "bookie_tz" — any other name means the choice never
+  // persists and the Intl auto-detect re-fires on every load), update the
+  // tz line, re-request the slots fragment via htmx (D-04). The localized
+  // prefix is read from the auto-escaped data-tz-prefix attribute and
+  // assigned via textContent — never a raw JS string literal.
   window.bookieApplyTz = function (z) {
-    document.cookie = "***" + z + "; max-age=31536000; path=/; samesite=lax";
+    document.cookie = "bookie_tz=" + z + "; max-age=31536000; path=/; samesite=lax";
     var lbl = document.getElementById("tz-label");
-    if (lbl) lbl.textContent = "Showing times in " + (z || HOST_ZONE) + " — ";
+    if (lbl) lbl.textContent = lbl.dataset.tzPrefix + (z || HOST_ZONE) + " — ";
     var sel = document.getElementById("tz-select");
     if (sel && z) { if (sel.querySelector('option[value="' + z + '"]') === null) { var o = document.createElement("option"); o.textContent = z; sel.appendChild(o); } sel.value = z; }
     var pop = document.getElementById("tz-pop");
     if (pop) pop.hidden = true;
-    htmx.ajax("GET", z ? "?tz=" + encodeURIComponent(z) : "?tz=", { target: "#slots-panel", swap: "innerHTML" });
+    // Keep the selected day across a zone switch: carry the current ?day=
+    // (pushed into the URL by the day chips) into the fragment request, so
+    // the panel does not silently jump back to the default day.
+    var day = new URLSearchParams(location.search).get("day");
+    var q = "?tz=" + (z ? encodeURIComponent(z) : "") + (day ? "&day=" + encodeURIComponent(day) : "");
+    htmx.ajax("GET", SLOTS_FRAG + q, { target: "#slots-panel", swap: "innerHTML" });
   };
   // D-04 one-shot Intl auto-detect: fires once on load when the detected
   // zone differs from the host zone and the visitor has no bookie_tz yet.

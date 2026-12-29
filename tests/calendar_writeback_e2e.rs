@@ -68,14 +68,24 @@ struct Harness {
 /// Write-back ENABLED fixture: one connection (loopback opt-in, distinctive
 /// password) + one calendars row with write_back = 1 (D-28:
 /// write_back_count == 1), pointing at the wiremock collection.
+///
+/// The password blob is minted with `crypto::encrypt_stored` under the
+/// synthetic key provisioned to the process via `BOOKIE_CALDAV_KEY_FILE` —
+/// the same key the saga/reconcile read path (`decrypt_stored`) decrypts
+/// with. Never plaintext: the read path fails closed on legacy plaintext
+/// rows, and there is no fallback here either.
 async fn enable_write_back(pool: &SqlitePool, base_url: &str) {
+    let password_blob = bookie::crypto::encrypt_stored(FIXTURE_PASSWORD.as_bytes()).expect(
+        "fixture password must encrypt under the synthetic key provisioned via \
+         BOOKIE_CALDAV_KEY_FILE (32 raw bytes or 64 hex chars) — fail closed, no plaintext fallback",
+    );
     sqlx::query(
         "INSERT INTO calendar_connections (base_url, username, password_bytes, enabled, allow_private) \
          VALUES (?, ?, ?, 1, 1)",
     )
     .bind(base_url)
     .bind(FIXTURE_USER)
-    .bind(FIXTURE_PASSWORD.as_bytes().to_vec())
+    .bind(password_blob)
     .execute(pool)
     .await
     .expect("seed calendar connection");

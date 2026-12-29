@@ -9,6 +9,7 @@ use serde::Deserialize;
 use crate::db::models;
 use crate::http::AppState;
 use crate::http::templates::{HtmlTemplate, accent_css};
+use crate::i18n::AdminCopy;
 
 use super::auth::{AdminSession, authenticate, constant_time_eq};
 use crate::config::parse_day_name;
@@ -21,6 +22,8 @@ struct AvailabilityView {
     nav_active: &'static str,
     error: Option<String>,
     rules: Vec<WeeklyRuleView>,
+    /// Shell copy table for the request locale (i18n lot).
+    t: &'static AdminCopy,
 }
 
 struct WeeklyRuleView {
@@ -61,7 +64,7 @@ pub fn router(state: AppState) -> Router<AppState> {
 }
 
 async fn list(State(state): State<AppState>, session: AdminSession) -> Response {
-    render(&state, &session.csrf_token, None, StatusCode::OK).await
+    render(&state, &session, None, StatusCode::OK).await
 }
 
 async fn save_weekly(
@@ -72,11 +75,12 @@ async fn save_weekly(
     if !authorized(&session, &form.csrf) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let t = session.locale.admin_copy();
     let Some(day) = parse_day_name(&form.day) else {
         return render(
             &state,
-            &session.csrf_token,
-            Some("Invalid weekday.".into()),
+            &session,
+            Some(t.availability_error_weekday.into()),
             StatusCode::UNPROCESSABLE_ENTITY,
         )
         .await;
@@ -84,8 +88,8 @@ async fn save_weekly(
     let (Some(start), Some(end)) = (parse_hhmm(&form.start), parse_hhmm(&form.end)) else {
         return render(
             &state,
-            &session.csrf_token,
-            Some("Invalid time range.".into()),
+            &session,
+            Some(t.availability_error_time_range.into()),
             StatusCode::UNPROCESSABLE_ENTITY,
         )
         .await;
@@ -93,8 +97,8 @@ async fn save_weekly(
     if start >= end {
         return render(
             &state,
-            &session.csrf_token,
-            Some("Start must be before end.".into()),
+            &session,
+            Some(t.availability_error_start_before_end.into()),
             StatusCode::UNPROCESSABLE_ENTITY,
         )
         .await;
@@ -102,8 +106,8 @@ async fn save_weekly(
     let Some(event_id) = validated_scope(&state, &form.scope, form.event_type_id).await else {
         return render(
             &state,
-            &session.csrf_token,
-            Some("Invalid availability scope.".into()),
+            &session,
+            Some(t.availability_error_scope.into()),
             StatusCode::UNPROCESSABLE_ENTITY,
         )
         .await;
@@ -143,13 +147,14 @@ async fn save_override(
     if !authorized(&session, &form.csrf) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let t = session.locale.admin_copy();
     if chrono::NaiveDate::parse_from_str(&form.date, "%Y-%m-%d").is_err()
         || !matches!(form.kind.as_str(), "blocked" | "custom")
     {
         return render(
             &state,
-            &session.csrf_token,
-            Some("Invalid date override.".into()),
+            &session,
+            Some(t.availability_error_date_override.into()),
             StatusCode::UNPROCESSABLE_ENTITY,
         )
         .await;
@@ -161,8 +166,8 @@ async fn save_override(
         ) else {
             return render(
                 &state,
-                &session.csrf_token,
-                Some("Custom hours require valid start and end.".into()),
+                &session,
+                Some(t.availability_error_custom_hours.into()),
                 StatusCode::UNPROCESSABLE_ENTITY,
             )
             .await;
@@ -170,8 +175,8 @@ async fn save_override(
         if start >= end {
             return render(
                 &state,
-                &session.csrf_token,
-                Some("Start must be before end.".into()),
+                &session,
+                Some(t.availability_error_start_before_end.into()),
                 StatusCode::UNPROCESSABLE_ENTITY,
             )
             .await;
@@ -180,8 +185,8 @@ async fn save_override(
     let Some(event_id) = validated_scope(&state, &form.scope, form.event_type_id).await else {
         return render(
             &state,
-            &session.csrf_token,
-            Some("Invalid availability scope.".into()),
+            &session,
+            Some(t.availability_error_scope.into()),
             StatusCode::UNPROCESSABLE_ENTITY,
         )
         .await;
@@ -241,7 +246,7 @@ fn db_error(error: sqlx::Error) -> Response {
 
 async fn render(
     state: &AppState,
-    csrf_token: &str,
+    session: &AdminSession,
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
@@ -270,10 +275,11 @@ async fn render(
         status,
         HtmlTemplate(AvailabilityView {
             accent_css: accent_css(&state.cfg.server.accent_color),
-            csrf_token: csrf_token.to_string(),
+            csrf_token: session.csrf_token.clone(),
             nav_active: "availability",
             error,
             rules,
+            t: session.locale.admin_copy(),
         }),
     )
         .into_response()

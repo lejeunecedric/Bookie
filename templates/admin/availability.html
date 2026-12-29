@@ -1,19 +1,19 @@
 {% extends "admin/base.html" %}
-{% block title %}Availability · Bookie admin{% endblock %}
+{% block title %}{{ t.availability_title }}{% endblock %}
 {% block content %}
 <header class="admin-page-head">
-  <h1>Availability</h1>
-  <p class="admin-lede">Weekly hours and date overrides decide which slots the booking page can offer.</p>
+  <h1>{{ t.availability_heading }}</h1>
+  <p class="admin-lede">{{ t.availability_lede }}</p>
 </header>
 {% if let Some(message) = error %}
 <p class="admin-alert admin-alert-error" role="alert">{{ message }}</p>
 {% endif %}
 
 <section class="admin-panel" aria-labelledby="av-weekly-title">
-  <h2 id="av-weekly-title">Weekly hours</h2>
-  <h3>Existing rules</h3>
+  <h2 id="av-weekly-title">{{ t.availability_weekly_heading }}</h2>
+  <h3>{{ t.availability_existing_heading }}</h3>
   {% if rules.is_empty() %}
-  <p class="admin-empty">No weekly rules yet. Add one below.</p>
+  <p class="admin-empty">{{ t.availability_empty }}</p>
   {% else %}
   <ul class="admin-rule-list">
     {% for rule in rules %}
@@ -23,83 +23,83 @@
         <input type="hidden" name="scope" value="{{ rule.scope }}">
         {% if let Some(event_id) = rule.event_type_id %}<input type="hidden" name="event_type_id" value="{{ event_id }}">{% endif %}
         <div class="admin-field">
-          <label for="rule-{{ loop.index }}-day">Day</label>
+          <label for="rule-{{ loop.index }}-day">{{ t.availability_day_label }}</label>
           <input id="rule-{{ loop.index }}-day" type="text" name="day" value="{{ rule.day }}" required>
         </div>
         <div class="admin-field">
-          <label for="rule-{{ loop.index }}-start">Start</label>
+          <label for="rule-{{ loop.index }}-start">{{ t.availability_start_label }}</label>
           <input id="rule-{{ loop.index }}-start" type="time" name="start" value="{{ rule.start }}" required>
         </div>
         <div class="admin-field">
-          <label for="rule-{{ loop.index }}-end">End</label>
+          <label for="rule-{{ loop.index }}-end">{{ t.availability_end_label }}</label>
           <input id="rule-{{ loop.index }}-end" type="time" name="end" value="{{ rule.end }}" required>
         </div>
-        <button class="admin-btn admin-btn-quiet" type="submit">Update {{ rule.scope }} {{ rule.day }}</button>
+        <button class="admin-btn admin-btn-quiet" type="submit">{{ t.availability_update }} {{ rule.scope }} {{ rule.day }}</button>
       </form>
     </li>
     {% endfor %}
   </ul>
   {% endif %}
-  <h3>Add or update a day</h3>
+  <h3>{{ t.availability_add_heading }}</h3>
   <form method="post" action="/admin/availability/weekly" class="admin-form">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <div class="admin-grid">
       <div class="admin-field">
-        <label for="av-scope">Scope</label>
-        <select id="av-scope" name="scope"><option value="global">Global</option><option value="event">Event</option></select>
+        <label for="av-scope">{{ t.availability_scope_label }}</label>
+        <select id="av-scope" name="scope"><option value="global">{{ t.availability_scope_global }}</option><option value="event">{{ t.availability_scope_event }}</option></select>
       </div>
       <div class="admin-field">
-        <label for="av-event-id">Event type ID</label>
+        <label for="av-event-id">{{ t.availability_event_id_label }}</label>
         <input id="av-event-id" type="number" name="event_type_id">
       </div>
       <div class="admin-field">
-        <label for="av-day">Day</label>
+        <label for="av-day">{{ t.availability_day_label }}</label>
         <input id="av-day" type="text" name="day" required>
       </div>
       <div class="admin-field">
-        <label for="av-start">Start</label>
+        <label for="av-start">{{ t.availability_start_label }}</label>
         <input id="av-start" type="time" name="start" required>
       </div>
       <div class="admin-field">
-        <label for="av-end">End</label>
+        <label for="av-end">{{ t.availability_end_label }}</label>
         <input id="av-end" type="time" name="end" required>
       </div>
     </div>
-    <button class="admin-btn" type="submit">Save weekly hours</button>
+    <button class="admin-btn" type="submit">{{ t.availability_weekly_submit }}</button>
   </form>
 </section>
 
 <section class="admin-panel" aria-labelledby="av-override-title">
-  <h2 id="av-override-title">Date override</h2>
+  <h2 id="av-override-title">{{ t.availability_override_heading }}</h2>
   <form method="post" action="/admin/availability/overrides" class="admin-form">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <div class="admin-grid">
       <div class="admin-field">
-        <label for="ov-scope">Scope</label>
-        <select id="ov-scope" name="scope"><option value="global">Global</option><option value="event">Event</option></select>
+        <label for="ov-scope">{{ t.availability_scope_label }}</label>
+        <select id="ov-scope" name="scope"><option value="global">{{ t.availability_scope_global }}</option><option value="event">{{ t.availability_scope_event }}</option></select>
       </div>
       <div class="admin-field">
-        <label for="ov-event-id">Event type ID</label>
+        <label for="ov-event-id">{{ t.availability_event_id_label }}</label>
         <input id="ov-event-id" type="number" name="event_type_id">
       </div>
       <div class="admin-field">
-        <label for="ov-date">Date</label>
+        <label for="ov-date">{{ t.availability_date_label }}</label>
         <input id="ov-date" type="date" name="date" required>
       </div>
       <div class="admin-field">
-        <label for="ov-kind">Kind</label>
-        <select id="ov-kind" name="kind"><option value="blocked">Blocked</option><option value="custom">Custom</option></select>
+        <label for="ov-kind">{{ t.availability_kind_label }}</label>
+        <select id="ov-kind" name="kind"><option value="blocked">{{ t.availability_kind_blocked }}</option><option value="custom">{{ t.availability_kind_custom }}</option></select>
       </div>
       <div class="admin-field">
-        <label for="ov-start">Start</label>
+        <label for="ov-start">{{ t.availability_start_label }}</label>
         <input id="ov-start" type="time" name="start">
       </div>
       <div class="admin-field">
-        <label for="ov-end">End</label>
+        <label for="ov-end">{{ t.availability_end_label }}</label>
         <input id="ov-end" type="time" name="end">
       </div>
     </div>
-    <button class="admin-btn" type="submit">Save date override</button>
+    <button class="admin-btn" type="submit">{{ t.availability_override_submit }}</button>
   </form>
 </section>
 {% endblock %}

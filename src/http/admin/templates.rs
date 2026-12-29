@@ -13,9 +13,10 @@ use axum::{Form, Router};
 use serde::Deserialize;
 
 use crate::db::models;
-use crate::email::render::{RenderKind, validate_override};
+use crate::email::render::{RenderKind, default_override_body, validate_override};
 use crate::http::AppState;
 use crate::http::templates::{HtmlTemplate, accent_css};
+use crate::i18n::AdminCopy;
 
 use super::auth::{AdminSession, authenticate, constant_time_eq};
 
@@ -28,14 +29,18 @@ struct TemplatesView {
     templates: Vec<TemplateRowView>,
     warnings: Vec<String>,
     error: Option<String>,
+    /// Shell copy table for the request locale (i18n lot).
+    t: &'static AdminCopy,
 }
 
 struct TemplateRowView {
     kind: String,
     label: String,
     body: String,
+    default_body: String,
     custom: bool,
     invalid: bool,
+    prefilled: bool,
 }
 
 #[derive(Deserialize)]
@@ -56,11 +61,12 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/admin/templates", get(list))
         .route("/admin/templates/{kind}/edit", post(edit))
         .route("/admin/templates/{kind}/delete", post(delete))
+        .route("/admin/templates/{kind}/use-default", get(use_default))
         .route_layer(axum::middleware::from_fn_with_state(state, authenticate))
 }
 
 async fn list(State(state): State<AppState>, session: AdminSession) -> Response {
-    render(&state, &session.csrf_token, None, StatusCode::OK).await
+    render(&state, &session, None, StatusCode::OK, None).await
 }
 
 fn authorized(session: &AdminSession, csrf: &str) -> bool {
@@ -80,6 +86,21 @@ fn kind_label(kind: RenderKind) -> &'static str {
     }
 }
 
+/// Quick lot 261225-7k2: pre-fill one kind's editor with the embedded
+/// default so it can be reviewed and reused. GET only — nothing is
+/// persisted; the existing save POST (CSRF-checked) remains the only write
+/// path, so a stored customization is never overwritten implicitly.
+async fn use_default(
+    State(state): State<AppState>,
+    session: AdminSession,
+    Path(raw_kind): Path<String>,
+) -> Response {
+    let Some(kind) = RenderKind::from_kind_str(&raw_kind) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    render(&state, &session, None, StatusCode::OK, Some(kind)).await
+}
+
 async fn edit(
     State(state): State<AppState>,
     session: AdminSession,
@@ -95,12 +116,13 @@ async fn edit(
     if form.body.trim().is_empty() || validate_override(&form.body).is_err() {
         return render(
             &state,
-            &session.csrf_token,
+            &session,
             Some(
                 "This template has invalid placeholders. Check the allowed fields and try again."
                     .into(),
             ),
             StatusCode::UNPROCESSABLE_ENTITY,
+            None,
         )
         .await;
     }
@@ -151,9 +173,10 @@ async fn delete(
 
 async fn render(
     state: &AppState,
-    csrf_token: &str,
+    session: &AdminSession,
     error: Option<String>,
     status: StatusCode,
+    prefill: Option<RenderKind>,
 ) -> Response {
     let stored =
         match sqlx::query_as::<_, (String, String)>("SELECT kind, body FROM email_templates")
@@ -193,12 +216,24 @@ async fn render(
                 },
                 None => (String::new(), false, false),
             };
+            // Quick lot 261225-7k2: an explicit use-default request swaps
+            // the editor content for the embedded default. The stored row
+            // (custom flag, delete zone) is left untouched — nothing is
+            // written until the admin submits the save form.
+            let prefilled = prefill == Some(kind);
+            let body = if prefilled {
+                default_override_body(kind).to_string()
+            } else {
+                body
+            };
             TemplateRowView {
                 kind: kind.as_str().to_string(),
                 label: kind_label(kind).to_string(),
                 body,
+                default_body: default_override_body(kind).to_string(),
                 custom,
                 invalid,
+                prefilled,
             }
         })
         .collect();
@@ -206,11 +241,12 @@ async fn render(
         status,
         HtmlTemplate(TemplatesView {
             accent_css: accent_css(&state.cfg.server.accent_color),
-            csrf_token: csrf_token.to_string(),
+            csrf_token: session.csrf_token.clone(),
             nav_active: "templates",
             templates,
             warnings,
             error,
+            t: session.locale.admin_copy(),
         }),
     )
         .into_response()

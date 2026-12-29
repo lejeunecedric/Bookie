@@ -52,7 +52,17 @@ async fn seed_upserts_idempotent() {
         .fetch_one(store.pool())
         .await
         .unwrap();
-    assert_eq!(bytes, b"rotated-fixture");
+    // SEC-04 / V2-07: at rest the blob is encrypted, never plaintext —
+    // different from the clear secret, in the current MAGIC-prefixed
+    // format, and decrypting under the provisioned key returns it.
+    assert_ne!(bytes, b"rotated-fixture");
+    assert!(
+        bookie::crypto::is_encrypted_blob(&bytes),
+        "stored blob must carry the current encrypted format (MAGIC prefix)"
+    );
+    let decrypted = bookie::crypto::decrypt_stored(&bytes)
+        .expect("provisioned key must decrypt the seeded blob");
+    assert_eq!(decrypted, b"rotated-fixture");
 }
 
 #[tokio::test]
@@ -67,8 +77,17 @@ async fn password_bytes_roundtrip_is_opaque() {
         .fetch_one(store.pool())
         .await
         .unwrap();
-    // Stored bytes equal the SecretString's bytes (opaque BLOB, PD-4 interim).
-    assert_eq!(bytes, secret.as_bytes());
+    // SEC-04 / V2-07: stored bytes are an encrypted blob — different from
+    // the plaintext, in the current MAGIC-prefixed format, and decrypting
+    // under the provisioned key returns the original secret.
+    assert_ne!(bytes, secret.as_bytes());
+    assert!(
+        bookie::crypto::is_encrypted_blob(&bytes),
+        "stored blob must carry the current encrypted format (MAGIC prefix)"
+    );
+    let decrypted = bookie::crypto::decrypt_stored(&bytes)
+        .expect("provisioned key must decrypt the seeded blob");
+    assert_eq!(decrypted, secret.as_bytes());
     // The plaintext never rides Debug of the section that carries it.
     let dbg = format!("{:?}", cal);
     assert!(!dbg.contains(secret), "Debug leaked the caldav password");
@@ -244,14 +263,15 @@ async fn debug_output_never_contains_password() {
 }
 
 #[tokio::test]
-async fn migration_version_count_is_eleven() {
-    // 06-01 adds 0010 (admin sessions); 06-02 adds 0011 (email overrides).
+async fn migration_version_count_is_twelve() {
+    // 06-01 adds 0010 (admin sessions); 06-02 adds 0011 (email overrides);
+    // quick task 261225-brand-logo adds 0012 (host branding).
     let store = Store::connect_memory().await.unwrap();
     let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM _sqlx_migrations")
         .fetch_one(store.pool())
         .await
         .unwrap();
-    assert_eq!(count, 11, "expected exactly 11 embedded migrations");
+    assert_eq!(count, 12, "expected exactly 12 embedded migrations");
 }
 
 /// 02-03 (D-12): discovered calendars are seeded with `check_busy = 1`

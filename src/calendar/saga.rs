@@ -124,7 +124,19 @@ pub async fn execute_calendar_row(
     let Some((username, password_bytes, allow_private)) = creds else {
         return SagaOutcome::Retry(CLASS_NO_CONNECTION.to_string());
     };
-    let password_bytes = password_bytes.unwrap_or_default();
+    // SEC-04: decrypt the stored blob before use. Fail closed — a missing
+    // key, legacy plaintext, or tampered blob retries (never a plaintext
+    // fallback).
+    let password_bytes = match password_bytes {
+        Some(blob) => match crate::crypto::decrypt_stored(&blob) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(row_id = row.id, error = %e, "calendar write-back: credential decryption failed (fail closed)");
+                return SagaOutcome::Retry(CLASS_STORE.to_string());
+            }
+        },
+        None => Vec::new(),
+    };
 
     // (3) The booking — unscoped load (the drain holds only booking_id).
     // Cancel may commit after the outbox claim. Creates/updates must not

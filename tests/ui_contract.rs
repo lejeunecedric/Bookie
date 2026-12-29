@@ -142,13 +142,16 @@ async fn slot_page_day_strip_contract() {
 
     // Day chips are real anchors with the htmx enhancement (D-03).
     assert!(body.contains("href=\"?day="), "no-JS fallback hrefs");
-    assert!(body.contains("hx-get=\"?day="), "htmx day switching");
+    assert!(
+        body.contains("hx-get=\"/h/host/30min/slots?day="),
+        "htmx day switching"
+    );
     assert!(
         body.contains("hx-target=\"#slots-panel\""),
         "day chips target #slots-panel"
     );
     assert!(
-        body.contains("hx-push-url=\"true\""),
+        body.contains("hx-push-url=\"?day="),
         "day switches push history"
     );
 
@@ -299,6 +302,189 @@ async fn slots_fragment_returns_for_day_and_tz() {
     assert!(
         body.contains(">13:30<"),
         "visitor-zone slot labels in fragment"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// REGRESSION (OOB swaps on day switch): the /slots fragment must carry, beside
+// the slots panel, an out-of-band day strip re-render (new is-selected chip)
+// and an out-of-band #booking-panel cleared of any booking form. Before the
+// fix the fragment had no OOB payloads, so the strip kept the stale selection
+// and a previously opened booking form survived a day change.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn slots_fragment_oob_updates_day_strip_and_clears_booking_panel() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store, cfg);
+
+    let (status, body) = get(&app, "/h/host/30min/slots?day=2026-12-08").await;
+    assert_eq!(status, StatusCode::OK, "slots fragment for ?day=");
+
+    // OOB day strip: a <nav> whose opening tag carries both hx-swap-oob and
+    // class="day-strip" (attribute order irrelevant).
+    let mut oob_nav_inner: Option<&str> = None;
+    for seg in body.split("<nav").skip(1) {
+        let open_end = seg.find('>').expect("nav opening tag closes");
+        let open_tag = &seg[..open_end];
+        if open_tag.contains("hx-swap-oob") && open_tag.contains("class=\"day-strip\"") {
+            let inner = &seg[open_end + 1..];
+            let close = inner.find("</nav>").expect("OOB day-strip nav closes");
+            oob_nav_inner = Some(&inner[..close]);
+            break;
+        }
+    }
+    let nav_inner = oob_nav_inner.unwrap_or_else(|| {
+        panic!("fragment must carry an OOB <nav hx-swap-oob class=\"day-strip\">; body:\n{body}")
+    });
+
+    // The OOB strip marks is-selected on the anchor whose href targets the
+    // requested day.
+    let selected = nav_inner
+        .split('<')
+        .skip(1)
+        .filter(|seg| seg.starts_with("a ") || seg.starts_with("a\n") || seg.starts_with("a\t"))
+        .filter_map(|seg| {
+            let tag = seg.split('>').next()?;
+            let href = tag.split("href=\"").nth(1)?.split('"').next()?;
+            Some((tag, href))
+        })
+        .find(|(tag, href)| href.contains("day=2026-12-08") && tag.contains("is-selected"));
+    assert!(
+        selected.is_some(),
+        "OOB day strip must mark is-selected on the day=2026-12-08 anchor; nav:\n{nav_inner}"
+    );
+
+    // OOB booking panel: an element with id="booking-panel" + hx-swap-oob,
+    // cleared of any booking form. Search on the id attribute (NOT on '<'
+    // segments — a split('<') truncates each segment at the next tag start,
+    // which hides the closing </div> of an empty OOB element).
+    let mut panel_inner: Option<&str> = None;
+    let mut search: &str = body.as_str();
+    while let Some(pos) = search.find("id=\"booking-panel\"") {
+        let seg = &search[pos..];
+        let open_end = seg.find('>').expect("booking-panel opening tag closes");
+        let open_tag = &seg[..open_end];
+        if open_tag.contains("hx-swap-oob") {
+            let after = &seg[open_end + 1..];
+            let close_idx = after.find("</div>").expect("OOB #booking-panel closes");
+            panel_inner = Some(&after[..close_idx]);
+            break;
+        }
+        search = &search[pos + 1..];
+    }
+    let panel = panel_inner.unwrap_or_else(|| {
+        panic!("fragment must carry an OOB element id=\"booking-panel\" hx-swap-oob; body:\n{body}")
+    });
+    assert!(
+        !panel.contains("<form"),
+        "OOB #booking-panel must be cleared of any booking form; inner:\n{panel}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// REGRESSION (fix-bookie-date): day-chip and tz-switch htmx requests must hit
+// the /slots FRAGMENT endpoint, never the full-page route. Before the fix the
+// chips carried hx-get="{{ d.href }}" — a query-only relative URL that
+// resolves against the page URL /h/{host}/{event} (the slot_page route, which
+// returns the complete HTML document), so htmx swapped an entire page into
+// #slots-panel. The tz switch had the same defect via htmx.ajax("GET",
+// "?tz=…") and additionally wrote its cookie under a placeholder name
+// instead of TZ_COOKIE ("bookie_tz"), so the choice never persisted.
+// These tests extract the URLs from the rendered page and fetch them
+// exactly like htmx would (HX-Request: true).
+// ---------------------------------------------------------------------------
+
+/// Resolve a browser-relative reference against the page path (RFC 3986:
+/// query-only and absolute-path references — the only shapes emitted).
+fn resolve_against(page_path: &str, reference: &str) -> String {
+    match reference.strip_prefix('?') {
+        Some(q) => format!("{page_path}?{q}"),
+        None => reference.to_string(),
+    }
+}
+
+/// Extract the first `hx-get="…"` value inside the day-strip nav, unescaping
+/// the HTML attribute encoding (&amp; → &) the way a browser's
+/// getAttribute would.
+fn day_strip_hx_get(body: &str) -> String {
+    // The strip is <nav id="day-strip" class="day-strip" …> (the id was added
+    // for the fragment's OOB swap; REQ-B2).
+    let nav = body
+        .split("id=\"day-strip\"")
+        .nth(1)
+        .expect("day strip nav present");
+    let nav = nav.split("</nav>").next().expect("day strip closes");
+    let rest = nav.split("hx-get=\"").nth(1).expect("day chip hx-get");
+    rest.split('"')
+        .next()
+        .expect("hx-get closing quote")
+        .replace("&amp;", "&")
+}
+
+#[tokio::test]
+async fn day_chip_hx_get_returns_slots_fragment_not_full_page() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store, cfg);
+
+    let (status, body) = get(&app, "/h/host/30min").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The URL htmx will issue on a day-chip click, resolved like a browser.
+    let hx_get = day_strip_hx_get(&body);
+    let uri = resolve_against("/h/host/30min", &hx_get);
+
+    let (status, _hdrs, frag) = get_with_headers(&app, &uri, &[("hx-request", "true")]).await;
+    assert_eq!(status, StatusCode::OK, "day-switch request succeeds");
+
+    // The response must be the slots fragment ONLY. Any full-page marker
+    // means a complete document was swapped into #slots-panel (the bug).
+    for marker in [
+        "<!DOCTYPE",
+        "<html",
+        "<title>",
+        "id=\"tz-line\"",
+        // "class=\"day-strip\"" is no longer forbidden here: the fragment now
+        // legitimately carries an OOB day-strip <nav> (hx-swap-oob) so the
+        // strip re-renders with the newly selected chip.
+        "bookieApplyTz",
+    ] {
+        assert!(
+            !frag.contains(marker),
+            "day-switch response must be a fragment, found full-page marker {marker:?} \
+             (chip hx-get={hx_get:?} resolved to {uri:?})"
+        );
+    }
+    assert!(
+        frag.contains("class=\"slot\"") || frag.contains("class=\"notice\""),
+        "fragment carries slots or a state banner; body:\n{frag}"
+    );
+}
+
+#[tokio::test]
+async fn tz_switch_targets_slots_fragment_and_persists_bookie_tz_cookie() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store, cfg);
+
+    let (status, body) = get(&app, "/h/host/30min").await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The tz switch must re-request the /slots fragment via an absolute
+    // path — a query-only "?tz=…" URL resolves to the full-page route and
+    // htmx would swap the whole document into #slots-panel.
+    assert!(
+        body.contains("var SLOTS_FRAG = \"/h/host/30min/slots\";"),
+        "tz switch fetches the /slots fragment endpoint"
+    );
+    // The cookie write must use the name the server reads (TZ_COOKIE =
+    // "bookie_tz"); any other name means the choice never persists and the
+    // Intl auto-detect re-fires on every load.
+    assert!(
+        body.contains("document.cookie = \"bookie_tz="),
+        "tz switch writes the bookie_tz cookie"
     );
 }
 

@@ -3,6 +3,7 @@
 //! (TM-P1-04). Logging carries method/path/status only — never bodies or PII.
 
 use askama::Template;
+use axum::Extension;
 use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::{
@@ -17,7 +18,7 @@ use std::collections::HashMap;
 use validator::{Validate, ValidateEmail};
 
 use crate::availability::engine::{
-    DayOutcome, OpenSlot, RuleReason, SlotSpec, day_outcome, group_by_day_part,
+    DayOutcome, DayPart, OpenSlot, RuleReason, SlotSpec, day_outcome, group_by_day_part,
 };
 use crate::availability::tz::{day_boundaries_in_zone, local_to_utc, visitor_zone_or_default};
 use crate::booking::error::BookingError;
@@ -27,13 +28,19 @@ use crate::calendar::{CalendarHealth, Interval};
 use crate::config::valid_slug;
 use crate::db::Result as DbResult;
 use crate::db::models::{self, BookingRow, DATETIME_FMT, EventTypeRow};
+use crate::i18n::copy::{fill, format_day_label, format_day_label_year};
+use crate::i18n::{Locale, PublicCopy};
 use crate::ics::build_ics;
 use sqlx::Connection;
 
 use super::AppState;
 use super::templates::{HtmlTemplate, accent_css};
 
-// UI-SPEC copy strings (verbatim, Copywriting Contract).
+// UI-SPEC copy strings (verbatim, Copywriting Contract). These English
+// constants remain the canonical reference for context-free fallbacks
+// (BookingError::into_response, template-render failure) and are pinned
+// byte-identical to the English `PublicCopy` table by unit tests; all
+// request-scoped rendering uses the visitor's `PublicCopy` instead.
 pub const SLOT_TAKEN_COPY: &str =
     "That slot was just booked by someone else. Pick another time — the list is up to date.";
 pub const GENERIC_SUBMIT_COPY: &str = "Something went wrong and your booking wasn't saved. \
@@ -42,7 +49,8 @@ pub const SERVER_ERROR_COPY: &str = "The server hit an unexpected error. Try aga
 
 /// Reschedule success banner (PD-28 inline confirmation, 04-02 Task 2):
 /// rendered above the fresh self-service links on the moved booking's
-/// inline confirmation.
+/// inline confirmation. English canonical form — request-scoped renders
+/// use `PublicCopy::rescheduled_banner`.
 pub const RESCHEDULED_BANNER: &str = "Your meeting has been rescheduled.";
 
 /// Visitor-timezone cookie name (D-04). Deliberately NOT HttpOnly — see
@@ -118,6 +126,17 @@ pub struct SlotsPanelView {
     pub state: PageState,
     /// The selected day's render state (empty-state block copy).
     pub day_state: DayStateView,
+    /// Visitor-locale copy table (resolved by the `locale` middleware).
+    pub t: &'static PublicCopy,
+    /// `fully_booked_body` filled with the selected day's label.
+    pub fully_booked_body: String,
+    /// Day strip rendered out-of-band by the fragment: the OOB nav
+    /// replaces the page's #day-strip with the newly selected day.
+    pub days: Vec<DayView>,
+    /// True only for standalone fragment renders; the SSR include of
+    /// slot.html resolves this field from the parent (SlotPageView,
+    /// where it is always false).
+    pub is_fragment: bool,
 }
 
 /// Booking form fragment view (slot select + error re-renders).
@@ -134,6 +153,8 @@ pub struct BookingPanelView {
     /// default would 404 the form silently.
     pub form_action: String,
     pub form: Option<FormState>,
+    /// Visitor-locale copy table (resolved by the `locale` middleware).
+    pub t: &'static PublicCopy,
 }
 
 /// Curated common IANA zones for the native select popover (UI-SPEC D-04
@@ -211,6 +232,20 @@ fn tz_options(visitor: Tz, host: Tz) -> Vec<TzOption> {
         .collect()
 }
 
+/// Branding banner state for the public slot page (0012): the header
+/// ALWAYS renders (REQ-HL-01) — it carries the language menu, which stays
+/// visible with neither logo nor site name; the logo/name themselves
+/// remain conditional inside it. `position` is the persisted left/right
+/// choice (CHECK-constrained in the branding table, auto-escaped at
+/// render); the site name is trimmed/length-checked at the admin boundary
+/// and HTML-escaped by Askama at render.
+#[derive(Debug, Clone)]
+pub struct BrandingBanner {
+    pub position: String,
+    pub has_logo: bool,
+    pub site_name: Option<String>,
+}
+
 #[derive(Template)]
 #[template(path = "slot.html")]
 pub struct SlotPageView {
@@ -228,6 +263,11 @@ pub struct SlotPageView {
     pub tz_options: Vec<TzOption>,
     /// The 14-day day strip (visitor-zone calendar days, D-08).
     pub days: Vec<DayView>,
+    /// Always false on full-page renders — slot.html includes
+    /// slots_panel.html, which resolves this field from the parent;
+    /// only the standalone fragment sets it true (OOB day-strip +
+    /// booking-panel clear).
+    pub is_fragment: bool,
     /// Slots of the selected day, grouped Morning/Afternoon/Evening.
     /// `None` = selected day has zero slots (the BOOK-06 empty states
     /// render instead — see `day_state`).
@@ -252,6 +292,30 @@ pub struct SlotPageView {
     pub form_action: String,
     /// D-06 inline accent :root block (computed in Rust at render time).
     pub accent_css: String,
+    /// 0012 + REQ-HL-01: the booking header always renders — it carries the
+    /// language menu (visible even with neither logo nor site name). A
+    /// branding lookup failure falls back to the default left position
+    /// without logo/name (warn-and-continue).
+    pub branding: BrandingBanner,
+    /// REQ-HL-03: query pairs the no-JS language links must keep — the
+    /// visitor's `?day=` and (mirroring the day chips) `&tz=` when the
+    /// visitor zone differs from the host zone; the reschedule picker
+    /// replaces this with its `?t=` token. Pre-encoded and &-terminated (""
+    /// when there is nothing to preserve) so the template emits
+    /// `href="?…&lang=xx"` without conditionals.
+    pub lang_prefix: String,
+    /// The visitor's locale code, uppercased — the header menu's summary
+    /// label (FR/EN/DE/ES).
+    pub lang_code: String,
+    /// Visitor-locale copy table (resolved by the `locale` middleware;
+    /// host-entered content above is never translated).
+    pub t: &'static PublicCopy,
+    /// `book_time_with` filled with the host display name.
+    pub header_line: String,
+    /// `meta_line` filled with the duration and host display name.
+    pub meta_line: String,
+    /// `fully_booked_body` filled with the selected day's label.
+    pub fully_booked_body: String,
 }
 
 /// One day chip in the strip: plain anchor until 01-03's htmx enhancement.
@@ -275,7 +339,12 @@ pub struct DayPanelView {
 
 #[derive(Debug, Clone)]
 pub struct SlotGroupView {
+    /// Localized display heading (copy table `part_*`).
     pub name: String,
+    /// Locale-independent lowercase key for the heading id /
+    /// aria-labelledby (`grp-morning` …) — the DOM id stays byte-stable
+    /// across locales.
+    pub key: &'static str,
     pub slots: Vec<SlotView>,
 }
 
@@ -335,24 +404,42 @@ impl DayStateView {
     }
 }
 
-/// Day-strip reason hints (UI-SPEC day-strip semantics): fixed copy,
-/// never free text (TM-P2-19).
-const UNREACHABLE_HINT: &str = "Calendar temporarily unavailable";
-const FULLY_BOOKED_HINT: &str = "Fully booked";
-
 /// UI-SPEC §3 reason copy — the closed engine enum mapped to fixed
-/// template strings (TM-P2-19).
-fn reason_copy(reason: RuleReason) -> &'static str {
+/// template strings (TM-P2-19), in the visitor's locale. Free text from
+/// config or provider never reaches a banner.
+fn reason_copy(locale: Locale, reason: RuleReason) -> &'static str {
+    let copy = locale.public_copy();
     match reason {
-        RuleReason::BlockedDay => "Day blocked",
-        RuleReason::OutsideHours => "Outside your available hours",
-        RuleReason::MinNotice => "Booked out of advance window",
-        RuleReason::BookingWindow => "Outside the booking window",
+        RuleReason::BlockedDay => copy.reason_day_blocked,
+        RuleReason::OutsideHours => copy.reason_outside_hours,
+        RuleReason::MinNotice => copy.reason_min_notice,
+        RuleReason::BookingWindow => copy.reason_booking_window,
+    }
+}
+
+/// Localized DayPart group heading from the visitor's copy table
+/// (`part_morning` / `part_afternoon` / `part_evening`).
+fn day_part_label(copy: &PublicCopy, part: DayPart) -> &'static str {
+    match part {
+        DayPart::Morning => copy.part_morning,
+        DayPart::Afternoon => copy.part_afternoon,
+        DayPart::Evening => copy.part_evening,
+    }
+}
+
+/// Locale-independent group key — the heading id / aria-labelledby suffix
+/// (`grp-morning` …) never changes with the visitor's locale.
+fn day_part_key(part: DayPart) -> &'static str {
+    match part {
+        DayPart::Morning => "morning",
+        DayPart::Afternoon => "afternoon",
+        DayPart::Evening => "evening",
     }
 }
 
 /// Project one day's engine verdict (PD-20) into its render state.
-fn day_state_view(outcome: &DayOutcome) -> DayStateView {
+fn day_state_view(outcome: &DayOutcome, locale: Locale) -> DayStateView {
+    let copy = locale.public_copy();
     match outcome {
         DayOutcome::Slots(_) => DayStateView {
             outcome_kind: OutcomeKind::Slots,
@@ -362,14 +449,14 @@ fn day_state_view(outcome: &DayOutcome) -> DayStateView {
         DayOutcome::FullyBooked { .. } => DayStateView {
             outcome_kind: OutcomeKind::FullyBooked,
             reason_copy: None,
-            title_hint: FULLY_BOOKED_HINT.to_string(),
+            title_hint: copy.hint_fully_booked.to_string(),
         },
         DayOutcome::RulesExcluded { reason } => {
-            let copy = reason_copy(*reason);
+            let reason = reason_copy(locale, *reason);
             DayStateView {
                 outcome_kind: OutcomeKind::RulesExcluded,
-                reason_copy: Some(copy),
-                title_hint: copy.to_string(),
+                reason_copy: Some(reason),
+                title_hint: reason.to_string(),
             }
         }
     }
@@ -395,28 +482,47 @@ pub struct ConfirmationView {
     /// (PD-28 inline confirmation); `None` on the plain confirmation page
     /// keeps every existing render byte-identical.
     pub banner: Option<String>,
+    /// Visitor-locale copy table (resolved by the `locale` middleware).
+    pub t: &'static PublicCopy,
+    /// `confirm_email_note` filled with the attendee email.
+    pub confirm_email_note: String,
+    /// `back_to_host_page` filled with the host display name.
+    pub back_to_host_page: String,
 }
 
 #[derive(Template)]
 #[template(path = "error_404.html")]
 pub struct NotFoundView {
     pub accent_css: String,
+    /// Visitor-locale copy table (resolved by the `locale` middleware).
+    pub t: &'static PublicCopy,
 }
 
 #[derive(Template)]
 #[template(path = "token_rejected.html")]
 pub struct TokenRejectedView {
     pub accent_css: String,
+    /// URL of the real booking page (`/h/{host}/{event}`).
+    pub back_url: String,
     pub cause: String,
+    /// Localized issuing-action label (`action_reschedule_or_cancel` /
+    /// `action_other` from the copy table).
     pub issuing_action: String,
+    /// Visitor-locale copy table (resolved by the `locale` middleware).
+    pub t: &'static PublicCopy,
 }
 
 #[derive(Template)]
 #[template(path = "cancelled.html")]
 pub struct CancelledView {
     pub accent_css: String,
+    /// Attendee identifier echoed by cancelled.html.
     pub attendee_email: String,
     pub back_url: String,
+    /// Visitor-locale copy table (resolved by the `locale` middleware).
+    pub t: &'static PublicCopy,
+    /// `cancelled_body` filled with the booking's attendee identifier.
+    pub cancelled_body: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -444,14 +550,17 @@ fn push_tz_cookie(resp: &mut Response, visitor: Tz) {
 /// Visitor zone resolution (D-04): `?tz=` query wins over the `bookie_tz`
 /// cookie; both are validated against chrono-tz, unknown values fall back to
 /// the host zone (TM-P1-04: the value never reaches SQL or any path surface).
+/// The visitor locale arrives via the outermost `locale` middleware
+/// (request extensions) — `?lang=`/cookie resolution happens there only.
 pub async fn slot_page(
     State(state): State<AppState>,
+    Extension(locale): Extension<Locale>,
     Path((host_slug, event_slug)): Path<(String, String)>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
     let tz_query = params.get("tz").map(String::as_str);
     let visitor = visitor_zone_or_default(
@@ -462,7 +571,7 @@ pub async fn slot_page(
     let selected = params
         .get("day")
         .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
-    match render_slot(&state, &et, None, visitor, selected).await {
+    match render_slot(&state, &et, None, visitor, selected, locale).await {
         Ok(view) => {
             let mut resp = HtmlTemplate(view).into_response();
             if tz_query.is_some() {
@@ -472,7 +581,7 @@ pub async fn slot_page(
         }
         Err(e) => {
             tracing::error!(error = %e, "slot page query failed");
-            server_error_response()
+            server_error_response(locale)
         }
     }
 }
@@ -481,14 +590,17 @@ pub async fn slot_page(
 /// (`hx-get hx-target="#slots-panel"`). HX-Request is optional, not
 /// required: the same fragment serves any fragment caller. Lives inside
 /// the same public Router group so 01-04's limiter covers it (TM-P1-02).
+/// The browser carries the `bookie_lang` cookie on htmx requests, so the
+/// fragment renders in the same locale as the page that triggered it.
 pub async fn slots_fragment(
     State(state): State<AppState>,
+    Extension(locale): Extension<Locale>,
     Path((host_slug, event_slug)): Path<(String, String)>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
     let tz_query = params.get("tz").map(String::as_str);
     let visitor = visitor_zone_or_default(
@@ -498,7 +610,7 @@ pub async fn slots_fragment(
     let selected = params
         .get("day")
         .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
-    match render_slot(&state, &et, None, visitor, selected).await {
+    match render_slot(&state, &et, None, visitor, selected, locale).await {
         Ok(view) => {
             let frag = SlotsPanelView {
                 host_slug: view.host_slug,
@@ -508,6 +620,10 @@ pub async fn slots_fragment(
                 any_slots: view.any_slots,
                 state: view.state,
                 day_state: view.day_state.clone(),
+                t: view.t,
+                fully_booked_body: view.fully_booked_body,
+                days: view.days,
+                is_fragment: true,
             };
             let mut resp = HtmlTemplate(frag).into_response();
             if tz_query.is_some() {
@@ -517,7 +633,7 @@ pub async fn slots_fragment(
         }
         Err(e) => {
             tracing::error!(error = %e, "slots fragment query failed");
-            server_error_response()
+            server_error_response(locale)
         }
     }
 }
@@ -527,12 +643,13 @@ pub async fn slots_fragment(
 /// host wall-clock (submit contract); the echo renders in visitor zone.
 pub async fn form_fragment(
     State(state): State<AppState>,
+    Extension(locale): Extension<Locale>,
     Path((host_slug, event_slug)): Path<(String, String)>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
     let visitor = visitor_zone_or_default(
         params
@@ -543,12 +660,12 @@ pub async fn form_fragment(
     );
     // Strict parse only — an off-contract slot value is a 404, never SQL.
     let Some(raw) = params.get("slot") else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
     let Ok(local_start) = NaiveDateTime::parse_from_str(raw, DATETIME_FMT) else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
-    let echo = selection_echo(&et, local_start, state.cfg.host.timezone, visitor);
+    let echo = selection_echo(&et, local_start, state.cfg.host.timezone, visitor, locale);
     // 04-02 reschedule context: a slot click on the reschedule picker
     // carries the picker URL (incl. ?t=) in Referer — verify it with the
     // read-side peek and, when valid, point the revealed form at the
@@ -606,14 +723,22 @@ pub async fn form_fragment(
             attendees_err: None,
             form_error: None,
         }),
+        t: locale.public_copy(),
     };
     HtmlTemplate(view).into_response()
 }
 
-/// "Mon 7 Dec, 09:00–09:30 (Europe/Paris)" — Copy-table selection echo.
-/// The submitted slot value is HOST wall-clock (submit contract); the echo
-/// displays it in the visitor zone (D-08) and labels that zone.
-fn selection_echo(et: &EventTypeRow, local_start: NaiveDateTime, host: Tz, visitor: Tz) -> String {
+/// "Mon 7 Dec, 09:00–09:30 (Europe/Paris)" — Copy-table selection echo,
+/// in the visitor's locale. The submitted slot value is HOST wall-clock
+/// (submit contract); the echo displays it in the visitor zone (D-08) and
+/// labels that zone.
+fn selection_echo(
+    et: &EventTypeRow,
+    local_start: NaiveDateTime,
+    host: Tz,
+    visitor: Tz,
+    locale: Locale,
+) -> String {
     let mins = Duration::minutes(et.duration_min);
     // Gap fallback (shouldn't happen — the grid excludes gap slots): show
     // the raw wall clock rather than nothing.
@@ -629,7 +754,7 @@ fn selection_echo(et: &EventTypeRow, local_start: NaiveDateTime, host: Tz, visit
     };
     format!(
         "{}, {}–{} ({})",
-        s.format("%a %-d %b"),
+        format_day_label(locale, s.date_naive()),
         s.format("%H:%M"),
         e.format("%H:%M"),
         visitor.name()
@@ -661,22 +786,22 @@ fn parse_attendees(raw: &str) -> Result<Vec<String>, ()> {
     Ok(out)
 }
 
-/// Per-field Copy-table error messages from validator (name, email).
-fn field_errors(form: &BookForm) -> (Option<String>, Option<String>) {
+/// Per-field Copy-table error messages, in the visitor's locale. The
+/// validator's own (English) messages stay internal — the surfaced copy
+/// comes from the locale's `PublicCopy` table keyed by field name.
+fn field_errors(form: &BookForm, copy: &'static PublicCopy) -> (Option<String>, Option<String>) {
     let Err(errs) = form.validate() else {
         return (None, None);
     };
-    let msg = |field: &str| match errs.errors().get(field) {
-        Some(validator::ValidationErrorsKind::Field(kinds)) => kinds
-            .first()
-            .and_then(|e| e.message.clone())
-            .map(|m| m.to_string()),
-        _ => None,
-    };
-    (msg("name"), msg("email"))
+    let failed = |field: &str| errs.errors().contains_key(field);
+    (
+        failed("name").then(|| copy.err_name_required.to_string()),
+        failed("email").then(|| copy.err_email_invalid.to_string()),
+    )
 }
 
 /// Render the booking panel partial with the submitted values echoed back.
+#[allow(clippy::too_many_arguments)]
 fn panel_html(
     state: &AppState,
     event_slug: &str,
@@ -685,6 +810,7 @@ fn panel_html(
     form_error: Option<String>,
     echo: Option<String>,
     form_action: String,
+    copy: &'static PublicCopy,
 ) -> String {
     let view = BookingPanelView {
         host_slug: state.cfg.host.slug.clone(),
@@ -702,6 +828,7 @@ fn panel_html(
             attendees_err: errors.2,
             form_error,
         }),
+        t: copy,
     };
     view.render().unwrap_or_default()
 }
@@ -715,13 +842,15 @@ fn panel_html(
 /// taken slot via out-of-band swap (UI-SPEC race contract, TM-P1-01).
 pub async fn book(
     State(state): State<AppState>,
+    Extension(locale): Extension<Locale>,
     Path((host_slug, event_slug)): Path<(String, String)>,
     headers: HeaderMap,
     Form(form): Form<BookForm>,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
+    let copy = locale.public_copy();
     let is_hx = is_htmx(&headers);
     // 04-02 form_action: the FULL /book endpoint path — the value
     // booking_panel.html hardcoded before parameterization.
@@ -732,13 +861,13 @@ pub async fn book(
         visitor_zone_or_default(cookie_value(&headers, TZ_COOKIE), state.cfg.host.timezone);
     let echo = NaiveDateTime::parse_from_str(&form.slot, DATETIME_FMT)
         .ok()
-        .map(|ls| selection_echo(&et, ls, state.cfg.host.timezone, visitor));
+        .map(|ls| selection_echo(&et, ls, state.cfg.host.timezone, visitor, locale));
 
     // Server-side validation (no JS validation in Phase 1).
-    let (name_err, email_err) = field_errors(&form);
+    let (name_err, email_err) = field_errors(&form, copy);
     let attendees_err = match parse_attendees(&form.attendees) {
         Ok(_) => None,
-        Err(()) => Some("That doesn't look like an email address.".to_string()),
+        Err(()) => Some(copy.err_email_invalid.to_string()),
     };
     if name_err.is_some() || email_err.is_some() || attendees_err.is_some() {
         if is_hx {
@@ -750,6 +879,7 @@ pub async fn book(
                 None,
                 echo,
                 book_action.clone(),
+                copy,
             );
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -761,9 +891,9 @@ pub async fn book(
         let msg = name_err
             .or(email_err)
             .or(attendees_err)
-            .unwrap_or_else(|| GENERIC_SUBMIT_COPY.to_string());
+            .unwrap_or_else(|| copy.err_generic_submit.to_string());
         return with_status(
-            render_slot(&state, &et, Some(msg), visitor, None).await,
+            render_slot(&state, &et, Some(msg), visitor, None, locale).await,
             StatusCode::UNPROCESSABLE_ENTITY,
         );
     }
@@ -774,9 +904,10 @@ pub async fn book(
                 &event_slug,
                 &form,
                 (None, None, None),
-                Some(GENERIC_SUBMIT_COPY.to_string()),
+                Some(copy.err_generic_submit.to_string()),
                 None,
                 book_action.clone(),
+                copy,
             );
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -789,9 +920,10 @@ pub async fn book(
             render_slot(
                 &state,
                 &et,
-                Some(GENERIC_SUBMIT_COPY.to_string()),
+                Some(copy.err_generic_submit.to_string()),
                 visitor,
                 None,
+                locale,
             )
             .await,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -850,12 +982,20 @@ pub async fn book(
                     &event_slug,
                     &form,
                     (None, None, None),
-                    Some(SLOT_TAKEN_COPY.to_string()),
+                    Some(copy.err_slot_taken.to_string()),
                     echo,
                     book_action.clone(),
+                    copy,
                 );
-                let oob = match render_slot(&state, &et, None, visitor, Some(local_start.date()))
-                    .await
+                let oob = match render_slot(
+                    &state,
+                    &et,
+                    None,
+                    visitor,
+                    Some(local_start.date()),
+                    locale,
+                )
+                .await
                 {
                     Ok(view) => {
                         let frag = SlotsPanelView {
@@ -866,6 +1006,10 @@ pub async fn book(
                             any_slots: view.any_slots,
                             state: view.state,
                             day_state: view.day_state.clone(),
+                            t: view.t,
+                            fully_booked_body: view.fully_booked_body,
+                            days: view.days,
+                            is_fragment: true,
                         };
                         match frag.render() {
                             Ok(html) => format!(
@@ -893,15 +1037,16 @@ pub async fn book(
                 render_slot(
                     &state,
                     &et,
-                    Some(SLOT_TAKEN_COPY.to_string()),
+                    Some(copy.err_slot_taken.to_string()),
                     visitor,
                     None,
+                    locale,
                 )
                 .await,
                 StatusCode::CONFLICT,
             )
         }
-        Err(BookingError::UnknownEvent) => not_found_view(&state),
+        Err(BookingError::UnknownEvent) => not_found_view(&state, locale),
         Err(BookingError::InvalidSlot | BookingError::OutsideWindow) => {
             if is_hx {
                 let html = panel_html(
@@ -909,9 +1054,10 @@ pub async fn book(
                     &event_slug,
                     &form,
                     (None, None, None),
-                    Some(GENERIC_SUBMIT_COPY.to_string()),
+                    Some(copy.err_generic_submit.to_string()),
                     echo,
                     book_action.clone(),
+                    copy,
                 );
                 return (
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -924,9 +1070,10 @@ pub async fn book(
                 render_slot(
                     &state,
                     &et,
-                    Some(GENERIC_SUBMIT_COPY.to_string()),
+                    Some(copy.err_generic_submit.to_string()),
                     visitor,
                     None,
+                    locale,
                 )
                 .await,
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -940,9 +1087,10 @@ pub async fn book(
                     &event_slug,
                     &form,
                     (None, None, None),
-                    Some(GENERIC_SUBMIT_COPY.to_string()),
+                    Some(copy.err_generic_submit.to_string()),
                     echo,
                     book_action.clone(),
+                    copy,
                 );
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -955,9 +1103,10 @@ pub async fn book(
                 render_slot(
                     &state,
                     &et,
-                    Some(GENERIC_SUBMIT_COPY.to_string()),
+                    Some(copy.err_generic_submit.to_string()),
                     visitor,
                     None,
+                    locale,
                 )
                 .await,
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -970,6 +1119,7 @@ pub async fn book(
 /// SEC-01: requires ?s=<32-hex-chars> matching the booking's stored hash.
 pub async fn confirmation(
     State(state): State<AppState>,
+    Extension(locale): Extension<Locale>,
     Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
     headers: HeaderMap,
     Query(query): Query<std::collections::HashMap<String, String>>,
@@ -984,10 +1134,11 @@ pub async fn confirmation(
         &booking_id,
         visitor,
         secret,
+        locale,
     )
     .await
     else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
     HtmlTemplate(view).into_response()
 }
@@ -996,21 +1147,22 @@ pub async fn confirmation(
 /// SEC-01: requires ?s=<32-hex-chars> matching the booking's stored hash.
 pub async fn calendar_ics(
     State(state): State<AppState>,
+    Extension(locale): Extension<Locale>,
     Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
-        return not_found_response();
+        return not_found_view(&state, locale);
     };
     let Some(booking_id) = booking_id.parse::<i64>().ok() else {
-        return not_found_response();
+        return not_found_view(&state, locale);
     };
     // SEC-01: secret must be present and 32 hex chars; compute hash and look up.
     let Some(secret) = query.get("s").map(|s| s.as_str()) else {
-        return not_found_response();
+        return not_found_view(&state, locale);
     };
     if secret.len() != 32 || !secret.chars().all(|c| c.is_ascii_hexdigit()) {
-        return not_found_response();
+        return not_found_view(&state, locale);
     }
     let secret_hash = models::sha256_hex(secret);
     let booking =
@@ -1021,7 +1173,7 @@ pub async fn calendar_ics(
             Ok(None) => return not_found_response(),
             Err(e) => {
                 tracing::error!(error = %e, "booking lookup failed");
-                return server_error_response();
+                return server_error_response(locale);
             }
         };
     let ics = build_ics(&booking, &et.title, &state.cfg.host.display_name);
@@ -1054,17 +1206,18 @@ pub async fn calendar_ics(
 /// query string.
 pub async fn cancel_booking(
     State(state): State<AppState>,
+    Extension(locale): Extension<Locale>,
     Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
-        return not_found_response();
+        return not_found_view(&state, locale);
     };
     let Ok(booking_id) = booking_id.parse::<i64>() else {
-        return not_found_response();
+        return not_found_view(&state, locale);
     };
     let Some(token) = query.get("t").map(|s| s.as_str()) else {
-        return not_found_response();
+        return not_found_view(&state, locale);
     };
     let now = (state.clock)();
     // CR-03 (04-REVIEW): acquire + BEGIN IMMEDIATE FIRST, token gate inside
@@ -1076,14 +1229,14 @@ pub async fn cancel_booking(
         Ok(conn) => conn,
         Err(e) => {
             tracing::error!(error = %e, "cancel_booking: pool acquire failed");
-            return server_error_response();
+            return server_error_response(locale);
         }
     };
     let mut tx = match conn.begin_with("BEGIN IMMEDIATE").await {
         Ok(tx) => tx,
         Err(e) => {
             tracing::error!(error = %e, "cancel_booking: BEGIN IMMEDIATE failed");
-            return server_error_response();
+            return server_error_response(locale);
         }
     };
     match tokens::verify_and_consume_in_tx(&mut tx, token, booking_id, "cancel", now).await {
@@ -1108,27 +1261,34 @@ pub async fn cancel_booking(
             .await;
             if let Err(e) = flip {
                 tracing::error!(error = %e, "cancel_booking failed");
-                return server_error_response();
+                return server_error_response(locale);
             }
             // Render cancelled-state page.
             HtmlTemplate(CancelledView {
                 accent_css: accent_css(&state.cfg.server.accent_color),
                 attendee_email: et.title.clone(), // TODO: fetch booking to get email
                 back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
+                t: locale.public_copy(),
+                cancelled_body: fill(locale.public_copy().cancelled_body, &[("email", &et.title)]),
             })
             .into_response()
         }
         Ok(Err(TokenRejectionOrNotFound::Rejection(rejection))) => {
-            // Friendly rejection page (D-19: distinct states).
+            // Friendly rejection page (D-19: distinct states), in the
+            // visitor's locale — the issuing-action label comes from the
+            // copy table (action_reschedule_or_cancel / action_other).
+            let copy = locale.public_copy();
             let (cause, issuing_action) = match rejection {
-                TokenRejection::Expired => ("expired", "reschedule or cancel"),
-                TokenRejection::Used => ("used", "reschedule or cancel"),
-                TokenRejection::WrongAction => ("wrong_action", "the other action"),
+                TokenRejection::Expired => ("expired", copy.action_reschedule_or_cancel),
+                TokenRejection::Used => ("used", copy.action_reschedule_or_cancel),
+                TokenRejection::WrongAction => ("wrong_action", copy.action_other),
             };
             HtmlTemplate(TokenRejectedView {
                 accent_css: accent_css(&state.cfg.server.accent_color),
+                back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
                 cause: cause.to_string(),
                 issuing_action: issuing_action.to_string(),
+                t: copy,
             })
             .into_response()
         }
@@ -1138,7 +1298,7 @@ pub async fn cancel_booking(
         }
         Err(e) => {
             tracing::error!(error = %e, "token verification failed");
-            server_error_response()
+            server_error_response(locale)
         }
     }
 }
@@ -1193,18 +1353,27 @@ fn parse_reschedule_referer(referer: &str) -> Option<(i64, String)> {
 /// (no existence oracle). Shared by GET (peek) and POST (consume) — both go
 /// through the SAME classify rules in tokens.rs, so the two sides can never
 /// diverge.
-fn reschedule_rejected_response(state: &AppState, rejection: TokenRejectionOrNotFound) -> Response {
+fn reschedule_rejected_response(
+    state: &AppState,
+    rejection: TokenRejectionOrNotFound,
+    locale: Locale,
+    event_slug: &str,
+) -> Response {
     match rejection {
         TokenRejectionOrNotFound::Rejection(rejection) => {
+            // Same localized labels as the cancel-side rejection page.
+            let copy = locale.public_copy();
             let (cause, issuing_action) = match rejection {
-                TokenRejection::Expired => ("expired", "reschedule or cancel"),
-                TokenRejection::Used => ("used", "reschedule or cancel"),
-                TokenRejection::WrongAction => ("wrong_action", "the other action"),
+                TokenRejection::Expired => ("expired", copy.action_reschedule_or_cancel),
+                TokenRejection::Used => ("used", copy.action_reschedule_or_cancel),
+                TokenRejection::WrongAction => ("wrong_action", copy.action_other),
             };
             HtmlTemplate(TokenRejectedView {
                 accent_css: accent_css(&state.cfg.server.accent_color),
+                back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
                 cause: cause.to_string(),
                 issuing_action: issuing_action.to_string(),
+                t: copy,
             })
             .into_response()
         }
@@ -1227,14 +1396,24 @@ async fn reschedule_picker(
     action: String,
     error: Option<String>,
     visitor: Tz,
+    locale: Locale,
 ) -> DbResult<SlotPageView> {
     let day = NaiveDate::parse_from_str(
         booking.local_start.get(..10).unwrap_or_default(),
         "%Y-%m-%d",
     )
     .ok();
-    let mut view = render_slot(state, et, error, visitor, day).await?;
+    let mut view = render_slot(state, et, error, visitor, day, locale).await?;
     view.form_action = action;
+    // REQ-HL-03: the picker URL is token-gated (…/reschedule?t=…) — the
+    // no-JS language links must carry ?t= or the switch 404s. The picker
+    // URL carries no ?day=/?tz= (the booking's day and the cookie zone
+    // decide), so the preserved query is the token alone, extracted from
+    // the form action both callers build as "…/reschedule?t={token}"
+    // (32 lowercase hex — URL-safe).
+    if let Some((_, token)) = view.form_action.rsplit_once("?t=") {
+        view.lang_prefix = format!("t={token}&");
+    }
     let Ok(local_start) = NaiveDateTime::parse_from_str(&booking.local_start, DATETIME_FMT) else {
         // Defensive: booking rows are written in DATETIME_FMT by book()/the
         // move — an unparseable value means corruption, not user input.
@@ -1250,6 +1429,7 @@ async fn reschedule_picker(
             local_start,
             state.cfg.host.timezone,
             visitor,
+            locale,
         )),
         name: booking.attendee_name.clone(),
         email: booking.attendee_email.clone(),
@@ -1271,37 +1451,40 @@ async fn reschedule_picker(
 /// form (the cancel-side state wins, 04-02 Task 2). TM-P3-06: never log ?t=.
 pub async fn reschedule_page(
     State(state): State<AppState>,
+    Extension(locale): Extension<Locale>,
     Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
     let Ok(bid) = booking_id.parse::<i64>() else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
     let Some(token) = query.get("t").map(String::as_str) else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
     let now = (state.clock)();
     // Read-side peek — the SAME classify rules as the POST-side arbiter, so
     // the picker can never show a state the POST would not honour.
     match tokens::verify_token(state.store.pool(), token, bid, "reschedule", now).await {
         Ok(Ok(())) => {}
-        Ok(Err(rejection)) => return reschedule_rejected_response(&state, rejection),
+        Ok(Err(rejection)) => {
+            return reschedule_rejected_response(&state, rejection, locale, &event_slug);
+        }
         Err(e) => {
             tracing::error!(error = %e, "reschedule token peek failed");
-            return server_error_response();
+            return server_error_response(locale);
         }
     }
     // The booking row (event-scoped): missing → 404 (no existence oracle).
     let booking = match models::booking_by_id(state.store.pool(), bid, et.id).await {
         Ok(Some(b)) => b,
-        Ok(None) => return not_found_view(&state),
+        Ok(None) => return not_found_view(&state, locale),
         Err(e) => {
             tracing::error!(error = %e, "reschedule booking lookup failed");
-            return server_error_response();
+            return server_error_response(locale);
         }
     };
     let visitor =
@@ -1313,6 +1496,11 @@ pub async fn reschedule_page(
             accent_css: accent_css(&state.cfg.server.accent_color),
             attendee_email: booking.attendee_email.clone(),
             back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
+            t: locale.public_copy(),
+            cancelled_body: fill(
+                locale.public_copy().cancelled_body,
+                &[("email", &booking.attendee_email)],
+            ),
         })
         .into_response();
     }
@@ -1320,11 +1508,11 @@ pub async fn reschedule_page(
         "/h/{}/{}/book/{}/reschedule?t={}",
         state.cfg.host.slug, event_slug, bid, token
     );
-    match reschedule_picker(&state, &et, &booking, action, None, visitor).await {
+    match reschedule_picker(&state, &et, &booking, action, None, visitor, locale).await {
         Ok(view) => HtmlTemplate(view).into_response(),
         Err(e) => {
             tracing::error!(error = %e, "reschedule picker render failed");
-            server_error_response()
+            server_error_response(locale)
         }
     }
 }
@@ -1343,19 +1531,20 @@ pub async fn reschedule_page(
 /// TM-P3-06: never log ?t=.
 pub async fn reschedule_submit(
     State(state): State<AppState>,
+    Extension(locale): Extension<Locale>,
     Path((host_slug, event_slug, booking_id)): Path<(String, String, String)>,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
     Form(form): Form<BookForm>,
 ) -> Response {
     let Some(et) = resolve_event(&state, &host_slug, &event_slug).await else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
     let Ok(bid) = booking_id.parse::<i64>() else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
     let Some(token) = query.get("t").map(String::as_str) else {
-        return not_found_view(&state);
+        return not_found_view(&state, locale);
     };
     let now = (state.clock)();
     let visitor =
@@ -1364,14 +1553,15 @@ pub async fn reschedule_submit(
         "/h/{}/{}/book/{}/reschedule?t={}",
         state.cfg.host.slug, event_slug, bid, token
     );
+    let copy = locale.public_copy();
 
     // The booking row — drives the picker re-renders + the cancelled page.
     let booking = match models::booking_by_id(state.store.pool(), bid, et.id).await {
         Ok(Some(b)) => b,
-        Ok(None) => return not_found_view(&state),
+        Ok(None) => return not_found_view(&state, locale),
         Err(e) => {
             tracing::error!(error = %e, "reschedule booking lookup failed");
-            return server_error_response();
+            return server_error_response(locale);
         }
     };
 
@@ -1383,8 +1573,9 @@ pub async fn reschedule_submit(
                 &et,
                 &booking,
                 action.clone(),
-                Some(GENERIC_SUBMIT_COPY.to_string()),
+                Some(copy.err_generic_submit.to_string()),
                 visitor,
+                locale,
             )
             .await,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1412,7 +1603,7 @@ pub async fn reschedule_submit(
             HtmlTemplate(ConfirmationView {
                 host_name: state.cfg.host.display_name.clone(),
                 event_title: et.title.clone(),
-                when: format_when(&res.row, visitor),
+                when: format_when(&res.row, visitor, locale),
                 you: format!("{} <{}>", res.row.attendee_name, res.row.attendee_email),
                 video: res.row.video_url.clone(),
                 notes: {
@@ -1438,15 +1629,28 @@ pub async fn reschedule_submit(
                     "/h/{}/{}/book/{}/cancel?t={}",
                     state.cfg.host.slug, event_slug, res.row.id, res.cancel_token
                 ),
-                banner: Some(RESCHEDULED_BANNER.to_string()),
+                banner: Some(copy.rescheduled_banner.to_string()),
+                t: copy,
+                confirm_email_note: fill(
+                    copy.confirm_email_note,
+                    &[("email", &res.row.attendee_email)],
+                ),
+                back_to_host_page: fill(
+                    copy.back_to_host_page,
+                    &[("host", &state.cfg.host.display_name)],
+                ),
             })
             .into_response()
         }
-        Err(RescheduleError::Token(rejection)) => reschedule_rejected_response(&state, rejection),
+        Err(RescheduleError::Token(rejection)) => {
+            reschedule_rejected_response(&state, rejection, locale, &event_slug)
+        }
         Err(RescheduleError::Cancelled) => HtmlTemplate(CancelledView {
             accent_css: accent_css(&state.cfg.server.accent_color),
             attendee_email: booking.attendee_email.clone(),
             back_url: format!("/h/{}/{}", state.cfg.host.slug, event_slug),
+            t: copy,
+            cancelled_body: fill(copy.cancelled_body, &[("email", &booking.attendee_email)]),
         })
         .into_response(),
         Err(RescheduleError::Booking(BookingError::SlotTaken)) => {
@@ -1458,8 +1662,9 @@ pub async fn reschedule_submit(
                     &et,
                     &booking,
                     action,
-                    Some(SLOT_TAKEN_COPY.to_string()),
+                    Some(copy.err_slot_taken.to_string()),
                     visitor,
+                    locale,
                 )
                 .await,
                 StatusCode::CONFLICT,
@@ -1472,8 +1677,9 @@ pub async fn reschedule_submit(
                     &et,
                     &booking,
                     action,
-                    Some(GENERIC_SUBMIT_COPY.to_string()),
+                    Some(copy.err_generic_submit.to_string()),
                     visitor,
+                    locale,
                 )
                 .await,
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -1481,39 +1687,50 @@ pub async fn reschedule_submit(
         }
         Err(RescheduleError::Booking(BookingError::Db(e))) => {
             tracing::error!(error = %e, "reschedule move failed");
-            server_error_response()
+            server_error_response(locale)
         }
-        Err(RescheduleError::Booking(BookingError::UnknownEvent)) => not_found_view(&state),
+        Err(RescheduleError::Booking(BookingError::UnknownEvent)) => not_found_view(&state, locale),
     }
 }
 
 /// Fallback for every unmatched path (and every rejected slug).
-pub async fn not_found(State(state): State<AppState>) -> Response {
-    not_found_view(&state)
+pub async fn not_found(
+    State(state): State<AppState>,
+    Extension(locale): Extension<Locale>,
+) -> Response {
+    not_found_view(&state, locale)
 }
 
-/// 404 page carrying the host's accent tokens (D-06).
-pub fn not_found_view(state: &AppState) -> Response {
+/// 404 page carrying the host's accent tokens (D-06), in the visitor's
+/// locale (resolved by the outermost `locale` middleware).
+pub fn not_found_view(state: &AppState, locale: Locale) -> Response {
     let mut resp = HtmlTemplate(NotFoundView {
         accent_css: accent_css(&state.cfg.server.accent_color),
+        t: locale.public_copy(),
     })
     .into_response();
     *resp.status_mut() = StatusCode::NOT_FOUND;
     resp
 }
 
-/// 404 page without app state (UI-SPEC Page 3 copy; default accent).
+/// 404 page without app state or request context (domain-error fallback,
+/// `BookingError::into_response`): default-locale copy, default accent.
 pub fn not_found_response() -> Response {
     let mut resp = HtmlTemplate(NotFoundView {
         accent_css: accent_css("#2563eb"),
+        t: Locale::default().public_copy(),
     })
     .into_response();
     *resp.status_mut() = StatusCode::NOT_FOUND;
     resp
 }
 
-fn server_error_response() -> Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, SERVER_ERROR_COPY).into_response()
+fn server_error_response(locale: Locale) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        locale.public_copy().err_server,
+    )
+        .into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -1551,7 +1768,9 @@ async fn render_slot(
     error: Option<String>,
     visitor: Tz,
     selected: Option<NaiveDate>,
+    locale: Locale,
 ) -> DbResult<SlotPageView> {
+    let copy = locale.public_copy();
     let now = (state.clock)();
     let host_zone = state.cfg.host.timezone;
     let pool = state.store.pool();
@@ -1651,7 +1870,7 @@ async fn render_slot(
                 .map(|_| DayStateView {
                     outcome_kind: OutcomeKind::Unavailable,
                     reason_copy: None,
-                    title_hint: UNREACHABLE_HINT.to_string(),
+                    title_hint: copy.hint_unreachable.to_string(),
                 })
                 .collect(),
         )
@@ -1660,7 +1879,7 @@ async fn render_slot(
             .map(|i| {
                 let day = today + Duration::days(i);
                 let outcome = day_outcome(&spec, &rules, &overrides, &busy, day, &host_zone, now);
-                let state = day_state_view(&outcome);
+                let state = day_state_view(&outcome, locale);
                 let slots = match outcome {
                     DayOutcome::Slots(v) => v,
                     DayOutcome::FullyBooked { .. } | DayOutcome::RulesExcluded { .. } => Vec::new(),
@@ -1686,13 +1905,30 @@ async fn render_slot(
     } else {
         String::new()
     };
+    // REQ-HL-03: the no-JS language links keep the visitor's day and zone —
+    // the same pairs the day chips embed (?day= plus &tz= when the visitor
+    // zone differs from the host zone, %-encoded exactly like tz_suffix).
+    // &-terminated so the template emits href="?…&lang=xx" with no
+    // conditional; the reschedule picker replaces this with its ?t= token.
+    let mut lang_pairs: Vec<String> = Vec::new();
+    if let Some(d) = selected {
+        lang_pairs.push(format!("day={}", d.format("%Y-%m-%d")));
+    }
+    if visitor != host_zone {
+        lang_pairs.push(format!("tz={}", visitor.name().replace('/', "%2F")));
+    }
+    let lang_prefix = if lang_pairs.is_empty() {
+        String::new()
+    } else {
+        format!("{}&", lang_pairs.join("&"))
+    };
     let days: Vec<DayView> = per_day
         .iter()
         .enumerate()
         .map(|(i, slots)| {
             let day = today + Duration::days(i as i64);
             DayView {
-                label: day.format("%a %-d %b").to_string(),
+                label: format_day_label(locale, day),
                 href: format!("?day={}{}", day.format("%Y-%m-%d"), tz_suffix),
                 disabled: slots.is_empty(),
                 selected: i == sel_idx,
@@ -1708,7 +1944,8 @@ async fn render_slot(
         groups: group_by_day_part(sel_slots)
             .into_iter()
             .map(|(part, ss)| SlotGroupView {
-                name: part.label().to_string(),
+                name: day_part_label(copy, part).to_string(),
+                key: day_part_key(part),
                 slots: ss
                     .iter()
                     .map(|s| SlotView {
@@ -1726,6 +1963,30 @@ async fn render_slot(
             .collect(),
     });
 
+    // 0012 + REQ-HL-01: the booking header ALWAYS renders — it carries the
+    // language menu, which stays visible with neither logo nor site name
+    // (the logo/name themselves remain conditional inside it). A branding
+    // lookup failure must never break the booking page (warn-and-continue,
+    // like the boot seeders): fall back to the default left position.
+    let branding = match models::branding(pool).await {
+        Ok(row) => BrandingBanner {
+            position: row.logo_position,
+            has_logo: row.logo_blob.is_some(),
+            site_name: row.site_name,
+        },
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "branding lookup failed — rendering the header without logo/name"
+            );
+            BrandingBanner {
+                position: "left".to_string(),
+                has_logo: false,
+                site_name: None,
+            }
+        }
+    };
+
     Ok(SlotPageView {
         host_slug: state.cfg.host.slug.clone(),
         event_slug: et.slug.clone(),
@@ -1737,8 +1998,9 @@ async fn render_slot(
         host_zone: host_zone.name().to_string(),
         tz_options: tz_options(visitor, host_zone),
         days,
+        is_fragment: false,
         panel,
-        empty_day_label,
+        empty_day_label: empty_day_label.clone(),
         any_slots,
         state: if calendar_unreachable {
             PageState::Unreachable
@@ -1752,6 +2014,22 @@ async fn render_slot(
         // byte-identical to the value booking_panel.html hardcoded before.
         form_action: format!("/h/{}/{}/book", state.cfg.host.slug, et.slug),
         accent_css: accent_css(&state.cfg.server.accent_color),
+        branding,
+        lang_prefix,
+        lang_code: locale.code().to_uppercase(),
+        t: copy,
+        header_line: fill(
+            copy.book_time_with,
+            &[("host", &state.cfg.host.display_name)],
+        ),
+        meta_line: fill(
+            copy.meta_line,
+            &[
+                ("duration", &et.duration_min.to_string()),
+                ("host", &state.cfg.host.display_name),
+            ],
+        ),
+        fully_booked_body: fill(copy.fully_booked_body, &[("day", &empty_day_label)]),
     })
 }
 
@@ -1765,7 +2043,9 @@ async fn confirmation_view(
     booking_id: &str,
     visitor: Tz,
     secret: Option<&str>,
+    locale: Locale,
 ) -> Option<ConfirmationView> {
+    let copy = locale.public_copy();
     let et = resolve_event(state, host_slug, event_slug).await?;
     let booking_id = booking_id.parse::<i64>().ok()?;
     // SEC-01: secret must be present and 32 hex chars; compute hash and look up.
@@ -1778,7 +2058,7 @@ async fn confirmation_view(
         models::booking_by_id_and_secret(state.store.pool(), booking_id, et.id, &secret_hash)
             .await
             .ok()??;
-    let when = format_when(&booking, visitor);
+    let when = format_when(&booking, visitor, locale);
     // PD-27: lazy token issuance on every successful confirmation render.
     // Tombstones old unused tokens, inserts fresh reschedule+cancel pair.
     let (reschedule_token, cancel_token) =
@@ -1817,14 +2097,27 @@ async fn confirmation_view(
         reschedule_url,
         cancel_url,
         banner: None,
+        t: copy,
+        confirm_email_note: fill(
+            copy.confirm_email_note,
+            &[("email", &booking.attendee_email)],
+        ),
+        back_to_host_page: fill(
+            copy.back_to_host_page,
+            &[("host", &state.cfg.host.display_name)],
+        ),
     })
 }
 
 /// "Mon 7 Dec 2026, 09:00–09:30 (Europe/Paris)" — rendered in the
-/// visitor's zone (D-08); when the visitor zone differs from the host
-/// zone, the host wall-clock start is appended as `· 09:00 host time`
-/// (UI-SPEC Page 2 dual-zone rule).
-fn format_when(booking: &BookingRow, visitor: Tz) -> String {
+/// visitor's zone (D-08) with the locale's weekday/month names
+/// (`format_day_label_year` replaces chrono's English-only
+/// `%a %-d %b %Y`; the English output is byte-identical). When the
+/// visitor zone differs from the host zone, the host wall-clock start is
+/// appended as `· 09:00 host time` (UI-SPEC Page 2 dual-zone rule), the
+/// suffix coming from the copy table's `host_time_suffix`.
+fn format_when(booking: &BookingRow, visitor: Tz, locale: Locale) -> String {
+    let copy = locale.public_copy();
     let parse = |s: &str| NaiveDateTime::parse_from_str(s, DATETIME_FMT);
     let Ok(host) = booking.zone_id.parse::<Tz>() else {
         return format!("{} ({})", booking.local_start, booking.zone_id);
@@ -1837,13 +2130,17 @@ fn format_when(booking: &BookingRow, visitor: Tz) -> String {
                 (Some(vs), Some(ve)) => {
                     let mut out = format!(
                         "{}, {}–{} ({})",
-                        vs.format("%a %-d %b %Y"),
+                        format_day_label_year(locale, vs.date_naive()),
                         vs.format("%H:%M"),
                         ve.format("%H:%M"),
                         visitor.name()
                     );
                     if visitor != host {
-                        out.push_str(&format!(" · {} host time", s.format("%H:%M")));
+                        out.push_str(&format!(
+                            " · {} {}",
+                            s.format("%H:%M"),
+                            copy.host_time_suffix
+                        ));
                     }
                     out
                 }

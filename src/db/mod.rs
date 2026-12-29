@@ -24,6 +24,8 @@ pub enum DbError {
         #[source]
         source: std::io::Error,
     },
+    #[error("caldav credential crypto error: {0}")]
+    Crypto(#[from] crate::crypto::CryptoError),
 }
 
 pub type Result<T> = std::result::Result<T, DbError>;

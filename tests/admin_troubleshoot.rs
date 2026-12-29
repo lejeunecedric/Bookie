@@ -86,6 +86,7 @@ async fn cookie_for(app: &axum::Router) -> String {
 fn caldav_cfg() -> RuntimeConfig {
     let mut file = test_file_config();
     let admin = admin_cfg(ADMIN_PASSWORD);
+    file.admin.username = admin.admin.username;
     file.admin.password_hash = admin.admin.password_hash;
     file.caldav.push(CaldavSection {
         url: "https://calendar.invalid".to_string(),
@@ -97,10 +98,46 @@ fn caldav_cfg() -> RuntimeConfig {
     bookie::config::resolve(file).expect("CalDAV test config resolves")
 }
 
+/// Synthetic test-only key. Fixture blobs are minted with crypto.rs's own
+/// `encrypt`, so they carry the current MAGIC prefix and AEAD format and
+/// decrypt only under this key. Nothing is provisioned through the
+/// process-global environment (`BOOKIE_CALDAV_KEY_FILE` / systemd
+/// credential): parallel tests stay isolated and fail-closed-without-key
+/// behavior is preserved everywhere.
+fn synthetic_caldav_key() -> bookie::crypto::CaldavKey {
+    bookie::crypto::CaldavKey::from_bytes(*b"0123456789abcdef0123456789abcdef")
+}
+
 async fn seed_calendar(store: &bookie::db::Store, connection: &CaldavSection) {
-    bookie::db::models::seed_caldav_connections(store.pool(), std::slice::from_ref(connection))
-        .await
-        .expect("seed CalDAV connection");
+    // The production seeder (`seed_caldav_connections`) encrypts via
+    // `encrypt_stored`, which reads the key from the process-global
+    // environment — mutating that environment from a test is unsafe under
+    // parallel tests (edition 2024 `set_var` is `unsafe`) and would break
+    // fail-closed-without-key cases. The fixture row is therefore inserted
+    // directly, with the password blob minted by crypto.rs's `encrypt`
+    // under the synthetic key above: the same at-rest format the production
+    // seeder writes. The troubleshooter under test never reads
+    // `password_bytes` (persisted busy state only), and seeder behavior
+    // itself stays covered by tests/caldav_seeding.rs.
+    let password_blob = bookie::crypto::encrypt(
+        &synthetic_caldav_key(),
+        connection.password.expose().as_bytes(),
+    );
+    assert!(
+        bookie::crypto::is_encrypted_blob(&password_blob),
+        "fixture blob must carry the current encrypted format"
+    );
+    sqlx::query(
+        "INSERT INTO calendar_connections (base_url, username, password_bytes, enabled, allow_private) \
+         VALUES (?, ?, ?, 1, ?)",
+    )
+    .bind(&connection.url)
+    .bind(&connection.username)
+    .bind(&password_blob)
+    .bind(connection.allow_private as i64)
+    .execute(store.pool())
+    .await
+    .expect("seed CalDAV connection");
     let (connection_id,): (i64,) = sqlx::query_as("SELECT id FROM calendar_connections")
         .fetch_one(store.pool())
         .await

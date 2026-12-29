@@ -423,14 +423,19 @@ use bookie::secrets::SecretString;
 /// Password whose argon2id PHC `admin_cfg` bakes into the test config.
 pub const ADMIN_PASSWORD: &str = "correct horse battery staple";
 
-/// Test config whose `[admin].password_hash` is a real argon2id PHC of
-/// `password` (same construction as the 06-01 acceptance tests).
+/// Username `admin_cfg` bakes into the test config (username+password lot:
+/// admin login is disabled — fail closed — while the username is blank).
+pub const ADMIN_USERNAME: &str = "host";
+
+/// Test config whose `[admin].username` + `password_hash` are a real
+/// credential pair (same construction as the 06-01 acceptance tests).
 pub fn admin_cfg(password: &str) -> RuntimeConfig {
     let mut fc = test_file_config();
     let phc = Argon2::default()
         .hash_password(password.as_bytes())
         .expect("argon2id hash")
         .to_string();
+    fc.admin.username = ADMIN_USERNAME.into();
     fc.admin.password_hash = SecretString::new(phc);
     resolve(fc).expect("admin test config resolves")
 }
@@ -493,7 +498,7 @@ pub async fn admin_login(app: &Router, password: &str) -> AdminResponse {
         app,
         "POST",
         "/admin/login",
-        Some(&format!("password={password}")),
+        Some(&format!("username={ADMIN_USERNAME}&password={password}")),
         None,
     )
     .await

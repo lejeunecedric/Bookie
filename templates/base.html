@@ -13,8 +13,16 @@
 </head>
 <body>
 <main class="container">
+{# 0012: optional host banner. Empty by default — only templates that
+   override this block (the public slot page) render a banner, and only
+   when a validated logo and/or a site name is stored. #}
+{% block branding %}{% endblock %}
 {% block content %}{% endblock %}
 </main>
-<footer>Booked with Bookie · self-hosted</footer>
+<footer>{{ t.footer }}</footer>
+{# i18n lot: FR/EN/DE/ES selector — bottom-of-page include kept for every
+   page except the public slot page, which carries its own header menu
+   (REQ-HL-01) and overrides this block with an empty one. #}
+{% block lang_switch %}{% include "lang_switch.html" %}{% endblock %}
 </body>
 </html>

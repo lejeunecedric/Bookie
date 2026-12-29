@@ -1,22 +1,22 @@
 {% extends "admin/base.html" %}
-{% block title %}Calendar connections · Bookie admin{% endblock %}
+{% block title %}{{ t.calendars_title }}{% endblock %}
 {% block content %}
 <header class="admin-page-head">
-  <h1>Calendar connections</h1>
-  <p class="admin-lede">CalDAV accounts Bookie reads busy time from and writes bookings to. Credentials are write-only and never rendered back.</p>
+  <h1>{{ t.calendars_heading }}</h1>
+  <p class="admin-lede">{{ t.calendars_lede }}</p>
 </header>
 {% if let Some(message) = error %}
 <p class="admin-alert admin-alert-error" role="alert">{{ message }}</p>
 {% endif %}
 
 <section class="admin-panel" aria-labelledby="cal-list-title">
-  <h2 id="cal-list-title">Connected calendars</h2>
+  <h2 id="cal-list-title">{{ t.calendars_list_heading }}</h2>
   {% if connections.is_empty() %}
-  <p class="admin-empty">No calendars connected</p>
+  <p class="admin-empty">{{ t.calendars_empty }}</p>
   {% else %}
   <div class="admin-table-wrap">
     <table class="admin-table">
-      <thead><tr><th>URL</th><th>Username</th><th>Enabled</th><th>Private hosts</th></tr></thead>
+      <thead><tr><th>{{ t.calendars_th_url }}</th><th>{{ t.calendars_th_username }}</th><th>{{ t.calendars_th_enabled }}</th><th>{{ t.calendars_th_private }}</th></tr></thead>
       <tbody>
         {% for connection in connections %}
         <tr>
@@ -33,63 +33,63 @@
 </section>
 
 <section class="admin-panel" aria-labelledby="cal-add-title">
-  <h2 id="cal-add-title">Add calendar</h2>
+  <h2 id="cal-add-title">{{ t.calendars_add_heading }}</h2>
   <form method="post" action="/admin/calendars" class="admin-form">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <div class="admin-grid">
       <div class="admin-field">
-        <label for="cal-new-url">CalDAV URL</label>
+        <label for="cal-new-url">{{ t.calendars_url_label }}</label>
         <input id="cal-new-url" type="url" name="base_url" required>
       </div>
       <div class="admin-field">
-        <label for="cal-new-username">Username</label>
+        <label for="cal-new-username">{{ t.calendars_username_label }}</label>
         <input id="cal-new-username" type="text" name="username" required>
       </div>
       <div class="admin-field">
-        <label for="cal-new-password">Password</label>
+        <label for="cal-new-password">{{ t.calendars_password_label }}</label>
         <input id="cal-new-password" type="password" name="password" required>
       </div>
     </div>
     <div class="admin-field admin-field-check">
       <input id="cal-new-private" type="checkbox" name="allow_private" value="1">
-      <label for="cal-new-private">Allow private hosts</label>
+      <label for="cal-new-private">{{ t.calendars_allow_private_label }}</label>
     </div>
-    <button class="admin-btn" type="submit">Add calendar</button>
+    <button class="admin-btn" type="submit">{{ t.calendars_add_submit }}</button>
   </form>
 </section>
 
 {% for connection in connections %}
 <section class="admin-panel" aria-labelledby="cal-edit-{{ connection.id }}-title">
-  <h2 id="cal-edit-{{ connection.id }}-title">Edit {{ connection.username }}</h2>
+  <h2 id="cal-edit-{{ connection.id }}-title">{{ t.calendars_edit_prefix }} {{ connection.username }}</h2>
   <form method="post" action="/admin/calendars/{{ connection.id }}/edit" class="admin-form">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <div class="admin-grid">
       <div class="admin-field">
-        <label for="cal-{{ connection.id }}-url">CalDAV URL</label>
+        <label for="cal-{{ connection.id }}-url">{{ t.calendars_url_label }}</label>
         <input id="cal-{{ connection.id }}-url" type="url" name="base_url" value="{{ connection.base_url }}" required>
       </div>
       <div class="admin-field">
-        <label for="cal-{{ connection.id }}-username">Username</label>
+        <label for="cal-{{ connection.id }}-username">{{ t.calendars_username_label }}</label>
         <input id="cal-{{ connection.id }}-username" type="text" name="username" value="{{ connection.username }}" required>
       </div>
       <div class="admin-field">
-        <label for="cal-{{ connection.id }}-password">Password</label>
+        <label for="cal-{{ connection.id }}-password">{{ t.calendars_password_label }}</label>
         <input id="cal-{{ connection.id }}-password" type="password" name="password">
-        <p class="admin-hint">Leave blank to keep the current password.</p>
+        <p class="admin-hint">{{ t.calendars_password_hint }}</p>
       </div>
     </div>
     <div class="admin-field admin-field-check">
       <input id="cal-{{ connection.id }}-private" type="checkbox" name="allow_private" value="1"{% if connection.allow_private == 1 %} checked{% endif %}>
-      <label for="cal-{{ connection.id }}-private">Allow private hosts</label>
+      <label for="cal-{{ connection.id }}-private">{{ t.calendars_allow_private_label }}</label>
     </div>
-    <button class="admin-btn" type="submit">Save calendar</button>
+    <button class="admin-btn" type="submit">{{ t.calendars_save_submit }}</button>
   </form>
   <div class="admin-danger-zone">
     <form method="post" action="/admin/calendars/{{ connection.id }}/delete">
       <input type="hidden" name="csrf" value="{{ csrf_token }}">
       <input type="hidden" name="confirm" value="yes">
-      <p>Delete this calendar? Past bookings will keep their original calendar reference.</p>
-      <button class="admin-btn admin-btn-danger" type="submit">Yes, delete</button>
+      <p>{{ t.calendars_delete_confirm }}</p>
+      <button class="admin-btn admin-btn-danger" type="submit">{{ t.calendars_delete_submit }}</button>
     </form>
   </div>
 </section>

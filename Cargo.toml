@@ -14,7 +14,7 @@ name = "bookie"
 path = "src/main.rs"
 
 [dependencies]
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "chrono", "migrate", "macros"] }
 # NOTE (01-01 executor, verified against the sqlx 0.9.1 manifest): `macros` is
 # REQUIRED in 0.9 because the `migrate!` macro_rules lives in a
@@ -78,6 +78,19 @@ rustls = { version = "0.23", features = ["aws-lc-rs"] }
 # while the project pins 0.26 for the reqwest platform-verifier reason above;
 # semver-incompatible, so both versions coexist in the lock (additive only).
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder"] }
+# Branding upload validation (migration 0012): real decoding of the uploaded
+# logo — PNG/JPEG/WebP only — with the dimensions rejected on the header
+# BEFORE pixel decoding and the decode itself capped in memory. Default
+# features are off so only the three pure-Rust decoders are pulled in (png,
+# zune-jpeg, image-webp: no C toolchain, musl-static safe). NOTE: image
+# 0.25.10 requires Rust 1.88+; the lock file is refreshed on the build host.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# SEC-04 / V2-07: authenticated encryption at rest for stored CalDAV
+# credentials. RustCrypto's audited XChaCha20-Poly1305 AEAD — never
+# hand-rolled crypto. Pure Rust (musl-static safe, no C toolchain).
+chacha20poly1305 = "0.10"
+# Key material hygiene: the CalDAV key is zeroized on drop.
+zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

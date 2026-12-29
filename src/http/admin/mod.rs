@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod availability;
 pub mod bookings;
+pub mod branding;
 pub mod calendars;
 pub mod event_types;
 pub mod templates;
@@ -23,6 +24,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(auth::router(state.clone()))
         .merge(availability::router(state.clone()))
         .merge(bookings::router(state.clone()))
+        .merge(branding::router(state.clone()))
         .merge(calendars::router(state.clone()))
         .merge(event_types::router(state.clone()))
         .merge(templates::router(state.clone()))

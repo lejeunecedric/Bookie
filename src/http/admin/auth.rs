@@ -2,6 +2,7 @@
 //! authenticated dashboard landing page.
 
 use askama::Template;
+use axum::Extension;
 use axum::Form;
 use axum::Router;
 
@@ -18,6 +19,7 @@ use serde::Deserialize;
 use crate::config::RuntimeConfig;
 use crate::db::SessionStore;
 use crate::db::models::{self, SessionRow};
+use crate::i18n::{AdminCopy, Locale};
 
 use super::super::AppState;
 use super::super::middleware::rate_check;
@@ -46,6 +48,40 @@ pub fn verify_admin_password(encoded: &str, password: &str) -> bool {
         .is_ok()
 }
 
+/// Verify BOTH the admin username and password against the configured
+/// credentials. Fail-closed and oracle-resistant:
+///
+/// - A blank configured username DISABLES admin login entirely (old configs
+///   that only set `password_hash` must not stay accessible — the operator
+///   must intentionally configure a username).
+/// - The username comparison runs on SHA-256 digests (fixed 64-char hex) via
+///   `constant_time_eq`, so the raw byte-compare length leak cannot reveal
+///   the configured username's length through timing.
+/// - The Argon2id password verify ALWAYS runs, even when the username is
+///   wrong or the config is disabled — skipping it would create a measurable
+///   timing difference between "wrong username" and "wrong password".
+#[must_use]
+pub fn verify_admin_credentials(
+    encoded_hash: &str,
+    expected_username: &str,
+    submitted_username: &str,
+    submitted_password: &str,
+) -> bool {
+    if expected_username.trim().is_empty() {
+        // Fail closed: no username configured → admin login disabled.
+        // Still run a dummy Argon2 verify so the response time does not
+        // reveal that the username gate (not the password) rejected.
+        let _ = verify_admin_password(encoded_hash, submitted_password);
+        return false;
+    }
+    let username_ok = constant_time_eq(
+        models::sha256_hex(expected_username).as_bytes(),
+        models::sha256_hex(submitted_username).as_bytes(),
+    );
+    let password_ok = verify_admin_password(encoded_hash, submitted_password);
+    username_ok && password_ok
+}
+
 pub const SESSION_COOKIE: &str = "bookie_admin";
 pub const CSRF_COOKIE: &str = "bookie_csrf";
 pub const SESSION_TTL_HOURS: i64 = 8;
@@ -58,6 +94,8 @@ struct LoginView {
     // Empty on the login page: the shell hides nav + logout without a session.
     csrf_token: String,
     nav_active: &'static str,
+    /// Shell + login copy table for the request locale (i18n lot).
+    t: &'static AdminCopy,
 }
 
 #[derive(Template)]
@@ -66,10 +104,13 @@ struct DashboardView {
     accent_css: String,
     csrf_token: String,
     nav_active: &'static str,
+    /// Shell copy table for the request locale (i18n lot).
+    t: &'static AdminCopy,
 }
 
 #[derive(Deserialize)]
 struct LoginForm {
+    username: String,
     password: String,
 }
 
@@ -105,12 +146,16 @@ pub fn router(state: AppState) -> Router<AppState> {
         )
 }
 
-async fn login_page(State(state): State<AppState>) -> Response {
+async fn login_page(
+    State(state): State<AppState>,
+    Extension(locale): Extension<Locale>,
+) -> Response {
     HtmlTemplate(LoginView {
         accent_css: accent_css(&state.cfg.server.accent_color),
         error: false,
         csrf_token: String::new(),
         nav_active: "login",
+        t: locale.admin_copy(),
     })
     .into_response()
 }
@@ -167,9 +212,15 @@ where
 async fn login(
     State(state): State<AppState>,
     key: LoginClientKey,
+    Extension(locale): Extension<Locale>,
     Form(form): Form<LoginForm>,
 ) -> Response {
-    if !verify_admin_password(state.cfg.admin.password_hash.expose(), &form.password) {
+    if !verify_admin_credentials(
+        state.cfg.admin.password_hash.expose(),
+        &state.cfg.admin.username,
+        &form.username,
+        &form.password,
+    ) {
         return (
             StatusCode::UNAUTHORIZED,
             HtmlTemplate(LoginView {
@@ -177,6 +228,7 @@ async fn login(
                 error: true,
                 csrf_token: String::new(),
                 nav_active: "login",
+                t: locale.admin_copy(),
             }),
         )
             .into_response();
@@ -227,6 +279,7 @@ async fn dashboard(State(state): State<AppState>, session: AdminSession) -> Resp
         accent_css: accent_css(&state.cfg.server.accent_color),
         csrf_token: session.csrf_token,
         nav_active: "dashboard",
+        t: session.locale.admin_copy(),
     })
     .into_response()
 }
@@ -268,6 +321,10 @@ pub struct AdminSession {
     pub token: String,
     pub csrf_token: String,
     pub row: SessionRow,
+    /// Request locale resolved by the outermost `locale` middleware and
+    /// copied here so every authenticated admin view renders its shell copy
+    /// from `locale.admin_copy()` without re-parsing cookies (i18n lot).
+    pub locale: Locale,
 }
 
 impl<S> FromRequestParts<S> for AdminSession
@@ -308,10 +365,19 @@ pub async fn authenticate(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    // The outermost `locale` middleware has already resolved the request
+    // locale into the extensions; copy it into the session context so every
+    // admin view shares the one resolution point (i18n lot).
+    let locale = request
+        .extensions()
+        .get::<Locale>()
+        .copied()
+        .unwrap_or_default();
     request.extensions_mut().insert(AdminSession {
         token,
         csrf_token,
         row,
+        locale,
     });
     next.run(request).await
 }

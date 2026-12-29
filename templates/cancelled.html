@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Booking cancelled · Bookie{% endblock %}
+{% block title %}{{ t.cancelled_title }} · Bookie{% endblock %}
 {% block content %}
 <div class="card">
-  <h1>This booking is cancelled</h1>
-  <p>The booking for {{ attendee_email }} has been cancelled. The slot is now available for others to book.</p>
-  <p><a href="{{ back_url }}">← Back to the booking page</a></p>
+  <h1>{{ t.cancelled_heading }}</h1>
+  <p>{{ cancelled_body }}</p>
+  <p><a href="{{ back_url }}">{{ t.back_to_booking }}</a></p>
 </div>
 {% endblock %}

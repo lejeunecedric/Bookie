@@ -19,17 +19,19 @@ const ADMIN_PAGES: &[(&str, &str)] = &[
     ("/admin/availability", "/admin/availability"),
     ("/admin/calendars", "/admin/calendars"),
     ("/admin/templates", "/admin/templates"),
+    ("/admin/branding", "/admin/branding"),
     ("/admin/bookings", "/admin/bookings"),
     ("/admin/troubleshoot", "/admin/troubleshoot"),
 ];
 
-/// All seven destinations the shell navigation must link.
+/// All eight destinations the shell navigation must link.
 const NAV_HREFS: &[&str] = &[
     "/admin",
     "/admin/event_types",
     "/admin/availability",
     "/admin/calendars",
     "/admin/templates",
+    "/admin/branding",
     "/admin/bookings",
     "/admin/troubleshoot",
 ];

@@ -1,17 +1,17 @@
 {% extends "admin/base.html" %}
-{% block title %}Bookings · Bookie admin{% endblock %}
+{% block title %}{{ t.bookings_title }}{% endblock %}
 {% block content %}
 <header class="admin-page-head">
-  <h1>Bookings</h1>
-  <p class="admin-lede">Every booking with its status and calendar sync state, newest first.</p>
+  <h1>{{ t.bookings_heading }}</h1>
+  <p class="admin-lede">{{ t.bookings_lede }}</p>
 </header>
 {% if bookings.is_empty() %}
-<p class="admin-empty">No bookings yet.</p>
+<p class="admin-empty">{{ t.bookings_empty }}</p>
 {% else %}
 <div class="admin-table-wrap">
   <table class="admin-table">
     <thead>
-      <tr><th>Booking</th><th>Attendee</th><th>Start</th><th>Status</th><th>Calendar sync</th><th>Actions</th></tr>
+      <tr><th>{{ t.bookings_th_booking }}</th><th>{{ t.bookings_th_attendee }}</th><th>{{ t.bookings_th_start }}</th><th>{{ t.bookings_th_status }}</th><th>{{ t.bookings_th_sync }}</th><th>{{ t.bookings_th_actions }}</th></tr>
     </thead>
     <tbody>
       {% for booking in bookings %}
@@ -23,10 +23,10 @@
         <td><span class="admin-sync sync-{{ booking.sync.state }}">{{ booking.sync.message }}</span></td>
         <td class="admin-cell-actions">
           {% if booking.status == "pending" %}
-          <a class="admin-link-danger" href="/admin/bookings/{{ booking.id }}/cancel">Cancel booking</a>
+          <a class="admin-link-danger" href="/admin/bookings/{{ booking.id }}/cancel">{{ t.bookings_cancel_link }}</a>
           {% endif %}
           {% if booking.status == "confirmed" %}
-          <a class="admin-link-danger" href="/admin/bookings/{{ booking.id }}/cancel">Cancel booking</a>
+          <a class="admin-link-danger" href="/admin/bookings/{{ booking.id }}/cancel">{{ t.bookings_cancel_link }}</a>
           {% endif %}
         </td>
       </tr>

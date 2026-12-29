@@ -3,32 +3,35 @@
    inline by slot.html. Content only — the #booking-panel wrapper lives in
    the page. Submitting state toggles the button via htmx request events
    (hx-on::before:request / hx-on::after:request), per the UI-SPEC flag:
-   the form's own htmx processing must stay enabled. #}
+   the form's own htmx processing must stay enabled. The button labels
+   ride in auto-escaped data-* attributes and the handlers assign them
+   via textContent — never a raw JS string literal, so any locale copy
+   (quotes included) survives the round trip. #}
 {% if let Some(f) = form %}
 <form class="booking-form stack-sm" method="post" action="{{ form_action }}"
   hx-post="{{ form_action }}" hx-target="#booking-panel" hx-swap="innerHTML"
-  hx-on::before:request="var b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent='Booking…';b.style.cursor='progress';}"
-  hx-on::after:request="var b=this.querySelector('button[type=submit]');if(b){b.disabled=false;b.textContent='Confirm booking';b.style.cursor='pointer';}">
-  <h2 class="group" tabindex="-1">Your details</h2>
+  hx-on::before:request="var b=this.querySelector('button[type=submit]');if(b){b.disabled=true;b.textContent=b.dataset.labelProgress;b.style.cursor='progress';}"
+  hx-on::after:request="var b=this.querySelector('button[type=submit]');if(b){b.disabled=false;b.textContent=b.dataset.labelConfirm;b.style.cursor='pointer';}">
+  <h2 class="group" tabindex="-1">{{ t.details_heading }}</h2>
   {% if let Some(fe) = f.form_error %}
   <p class="error" role="alert">⚠ {{ fe }}</p>
   {% endif %}
   {% if let Some(echo) = f.echo %}
-  <p class="echo">Booked: {{ echo }}</p>
+  <p class="echo">{{ t.booked_echo_prefix }}{{ echo }}</p>
   {% endif %}
   <input type="hidden" name="slot" value="{{ f.slot }}">
-  <label for="bk-name" class="field">Name</label>
+  <label for="bk-name" class="field">{{ t.name_label }}</label>
   <input id="bk-name" name="name" type="text" value="{{ f.name }}" required{% if f.name_err.is_some() %} class="is-invalid" aria-describedby="bk-name-err"{% endif %}>
   {% if let Some(e) = f.name_err %}<p class="error" id="bk-name-err">⚠ {{ e }}</p>{% endif %}
-  <label for="bk-email" class="field">Email</label>
+  <label for="bk-email" class="field">{{ t.email_label }}</label>
   <input id="bk-email" name="email" type="email" value="{{ f.email }}" required{% if f.email_err.is_some() %} class="is-invalid" aria-describedby="bk-email-err"{% endif %}>
   {% if let Some(e) = f.email_err %}<p class="error" id="bk-email-err">⚠ {{ e }}</p>{% endif %}
-  <label for="bk-notes" class="field">Notes (optional)</label>
+  <label for="bk-notes" class="field">{{ t.notes_label }}</label>
   <textarea id="bk-notes" name="notes" rows="3">{{ f.notes }}</textarea>
-  <label for="bk-attendees" class="field">Additional attendees (optional)</label>
+  <label for="bk-attendees" class="field">{{ t.attendees_label }}</label>
   <input id="bk-attendees" name="attendees" type="text" value="{{ f.attendees }}"{% if f.attendees_err.is_some() %} class="is-invalid" aria-describedby="bk-attendees-err"{% endif %}>
-  <p class="helper">Comma-separated email addresses</p>
+  <p class="helper">{{ t.attendees_helper }}</p>
   {% if let Some(e) = f.attendees_err %}<p class="error" id="bk-attendees-err">⚠ {{ e }}</p>{% endif %}
-  <button class="btn" type="submit">Confirm booking</button>
+  <button class="btn" type="submit" data-label-confirm="{{ t.confirm_button }}" data-label-progress="{{ t.booking_progress }}">{{ t.confirm_button }}</button>
 </form>
 {% endif %}

@@ -1,28 +1,28 @@
 {% extends "base.html" %}
-{% block title %}You're booked! · {{ host_name }}{% endblock %}
+{% block title %}{{ t.booked_heading }} · {{ host_name }}{% endblock %}
 {% block content %}
 <div class="card">
   <h1 class="booked-heading">
     <svg class="check" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-    You're booked!
+    {{ t.booked_heading }}
   </h1>
   <h2>{{ event_title }}</h2>
   <dl class="detail">
-    <dt>When</dt><dd>{{ when }}</dd>
-    <dt>Host</dt><dd>{{ host_name }}</dd>
-    <dt>You</dt><dd>{{ you }}</dd>
-    <dt>Video</dt><dd>{% if let Some(url) = video %}<a href="{{ url }}">{{ url }}</a>{% else %}—{% endif %}</dd>
-    <dt>Notes</dt><dd>{% if let Some(n) = notes %}{{ n }}{% else %}—{% endif %}</dd>
+    <dt>{{ t.when_label }}</dt><dd>{{ when }}</dd>
+    <dt>{{ t.host_label }}</dt><dd>{{ host_name }}</dd>
+    <dt>{{ t.you_label }}</dt><dd>{{ you }}</dd>
+    <dt>{{ t.video_label }}</dt><dd>{% if let Some(url) = video %}<a href="{{ url }}">{{ url }}</a>{% else %}—{% endif %}</dd>
+    <dt>{{ t.conf_notes_label }}</dt><dd>{% if let Some(n) = notes %}{{ n }}{% else %}—{% endif %}</dd>
   </dl>
-  <p><a class="btn" href="{{ ics_url }}">Add to calendar (.ics)</a></p>
+  <p><a class="btn" href="{{ ics_url }}">{{ t.add_to_calendar }}</a></p>
   {% if let Some(banner) = banner %}
   <p class="notice" role="status">{{ banner }}</p>
   {% endif %}
-  <p class="muted">A confirmation email will arrive at {{ email }} once the host enables email.</p>
+  <p class="muted">{{ confirm_email_note }}</p>
   <p>
-    <a href="{{ reschedule_url }}">Reschedule</a> ·
-    <a href="{{ cancel_url }}">Cancel</a>
+    <a href="{{ reschedule_url }}">{{ t.reschedule_link }}</a> ·
+    <a href="{{ cancel_url }}">{{ t.cancel_link }}</a>
   </p>
-  <p><a href="{{ back_url }}">← Back to {{ host_name }}'s page</a></p>
+  <p><a href="{{ back_url }}">{{ back_to_host_page }}</a></p>
 </div>
 {% endblock %}

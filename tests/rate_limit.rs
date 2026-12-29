@@ -97,8 +97,12 @@ async fn burst_of_six_gets_gets_429_with_retry_after() {
         body.contains("Slow down a little"),
         "429 renders UI-SPEC Page 4; body:\n{body}"
     );
+    // The body now renders through Askama's auto-escaping ({{ body }} in
+    // rate_limited.html), which escapes the copy's apostrophe — accept
+    // the raw OR the escaped form (same convention as i18n_public.rs).
     assert!(
-        body.contains("You've made too many requests from this address."),
+        body.contains("You've made too many requests from this address.")
+            || body.contains("You&#39;ve made too many requests from this address."),
         "Page 4 body copy; body:\n{body}"
     );
     assert!(

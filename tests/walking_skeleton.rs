@@ -490,7 +490,7 @@ async fn confirmation_video_attendees_ics_and_foreign_404() {
     assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
     assert!(body.contains("Page not found"), "404 heading");
     assert!(
-        body.contains("We couldn't find that booking page."),
+        body.contains("We couldn&#39;t find that booking page."),
         "404 body copy"
     );
 }

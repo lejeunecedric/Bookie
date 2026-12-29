@@ -1,35 +1,35 @@
 {% extends "admin/base.html" %}
-{% block title %}Host dashboard · Bookie{% endblock %}
+{% block title %}{{ t.dashboard_title }}{% endblock %}
 {% block content %}
 <header class="admin-page-head">
-  <h1>Host dashboard</h1>
-  <p class="admin-lede">Everything that shapes what visitors can book, in one workspace.</p>
+  <h1>{{ t.dashboard_heading }}</h1>
+  <p class="admin-lede">{{ t.dashboard_lede }}</p>
 </header>
-<nav class="admin-contents" aria-label="Workspace sections">
+<nav class="admin-contents" aria-label="{{ t.dashboard_nav_aria }}">
   <ul>
     <li>
-      <a href="/admin/event_types">Event types</a>
-      <p>What visitors can book: duration, slot increment, buffers, notice and video link.</p>
+      <a href="/admin/event_types">{{ t.dashboard_event_types_link }}</a>
+      <p>{{ t.dashboard_event_types_desc }}</p>
     </li>
     <li>
-      <a href="/admin/availability">Availability</a>
-      <p>Weekly hours and one-off date overrides that gate every offered slot.</p>
+      <a href="/admin/availability">{{ t.dashboard_availability_link }}</a>
+      <p>{{ t.dashboard_availability_desc }}</p>
     </li>
     <li>
-      <a href="/admin/calendars">Calendars</a>
-      <p>The CalDAV connections Bookie reads busy time from and writes bookings to.</p>
+      <a href="/admin/calendars">{{ t.dashboard_calendars_link }}</a>
+      <p>{{ t.dashboard_calendars_desc }}</p>
     </li>
     <li>
-      <a href="/admin/templates">Email templates</a>
-      <p>Confirmation, reminder and cancellation emails sent to visitors.</p>
+      <a href="/admin/templates">{{ t.dashboard_templates_link }}</a>
+      <p>{{ t.dashboard_templates_desc }}</p>
     </li>
     <li>
-      <a href="/admin/bookings">Bookings</a>
-      <p>Every booking with its status and calendar sync state.</p>
+      <a href="/admin/bookings">{{ t.dashboard_bookings_link }}</a>
+      <p>{{ t.dashboard_bookings_desc }}</p>
     </li>
     <li>
-      <a href="/admin/troubleshoot">Availability troubleshooter</a>
-      <p>Read-only check that explains why a slot is offered or withheld.</p>
+      <a href="/admin/troubleshoot">{{ t.dashboard_troubleshoot_link }}</a>
+      <p>{{ t.dashboard_troubleshoot_desc }}</p>
     </li>
   </ul>
 </nav>

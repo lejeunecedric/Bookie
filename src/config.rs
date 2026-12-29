@@ -87,6 +87,10 @@ impl Default for ServerSection {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct AdminSection {
+    /// Admin username. REQUIRED for admin login to be enabled — when blank
+    /// (or absent, as in pre-username configs), admin login is DISABLED
+    /// (fail closed). Never reuses email/SMTP/CalDAV credentials.
+    pub username: String,
     /// Argon2id PHC string produced by `bookie hash-password` — never plaintext.
     pub password_hash: SecretString,
 }
@@ -389,6 +393,8 @@ pub struct ServerConfig {
 
 #[derive(Debug, Clone)]
 pub struct AdminConfig {
+    /// Admin username — blank means admin login is disabled (fail closed).
+    pub username: String,
     pub password_hash: SecretString,
 }
 
@@ -675,6 +681,7 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
             rate_limit_window_secs: fc.server.rate_limit_window_secs,
         },
         admin: AdminConfig {
+            username: fc.admin.username,
             password_hash: fc.admin.password_hash,
         },
         host: HostConfig {
@@ -1005,6 +1012,26 @@ mod tests {
             "Debug leaked the hash: {dbg}"
         );
         assert!(dbg.contains("***"), "Debug must render ***: {dbg}");
+    }
+
+    #[test]
+    fn admin_username_parses_and_absent_stays_blank_fail_closed() {
+        // Username+password lot: an absent username stays blank, which
+        // disables admin login (fail closed) — old password-only configs
+        // must not stay accessible. ENV_LOCK: env-mutating tests run
+        // concurrently and env is process-global.
+        let _lock = ENV_LOCK.lock().unwrap();
+        let rt = resolve(FileConfig::default()).expect("empty config resolves");
+        assert!(
+            rt.admin.username.is_empty(),
+            "absent [admin].username must stay blank (fail closed)"
+        );
+
+        let dir = tmp_dir("adminuser");
+        let path = write_file(&dir, "config.toml", "[admin]\nusername = \"root\"\n");
+        let rt = resolve(load_config(&path).unwrap()).expect("admin username resolves");
+        assert_eq!(rt.admin.username, "root");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

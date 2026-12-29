@@ -6,6 +6,13 @@ Bookie is built as a sequence of vertical MVP slices, each one an end-to-end dee
 
 The build order follows the research's dependency rationale: the time model is locked before slot logic; the pure availability engine sits behind a `CalendarProvider` trait so the CalDAV client builds against a fake; the partial unique index and outbox tables are created in the Phase 1 schema even though the saga lands in Phases 4–5; write-back lands after the outbox because the compensation path *is* the outbox.
 
+## Prochaine release — préparation
+
+**Requirements:** REQ-HL-01, REQ-HL-02, REQ-HL-03, REQ-HL-04
+
+- Sélecteur de langue vertical dans la barre publique, à l'opposé du logo : voir [le plan quick](quick/header-language-selector/PLAN.md).
+- Statut : implémentation en revue sur un worktree isolé ; aucune release ni mise en production créée pour ce lot.
+
 ## Phases
 
 **Phase Numbering:**

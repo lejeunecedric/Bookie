@@ -541,6 +541,29 @@ pub fn validate_override(raw: &str) -> Result<(), InvalidTemplate> {
     Ok(())
 }
 
+/// Quick lot 261225-7k2: the embedded default for each kind, expressed in
+/// the dashboard override vocabulary (`{{token}}` only — no askama blocks),
+/// so the admin page can show it and an operator can save it verbatim as an
+/// override. These mirror `templates/email/*.html`; marker parity and
+/// `validate_override` acceptance are guarded by
+/// `tests/admin_templates_defaults.rs`. Known faithful simplifications
+/// (the override vocabulary has no conditionals): the actionable kinds
+/// always carry reschedule/cancel URLs when a context exists (token
+/// issuance failure aborts the send), and reminder kinds always carry a
+/// countdown, so those askama `{% if %}` blocks are unconditional here.
+/// The reschedule `old_when` row is omitted because `build_context` always
+/// leaves it None today — an unconditional row would render empty.
+/// Render priority is UNCHANGED: file override > SQLite override >
+/// embedded askama template; this function only feeds the admin page.
+pub fn default_override_body(kind: RenderKind) -> &'static str {
+    match kind {
+        RenderKind::Confirmation => include_str!("defaults/confirmation.html"),
+        RenderKind::Reminder24h | RenderKind::Reminder1h => include_str!("defaults/reminder.html"),
+        RenderKind::Cancellation => include_str!("defaults/cancellation.html"),
+        RenderKind::Reschedule => include_str!("defaults/reschedule.html"),
+    }
+}
+
 /// The PD-35 token set, hand-rolled: every `{{token}}` below is replaced
 /// with the HTML-escaped value of the same-named `EmailContext` field.
 /// Option fields that are None substitute to the empty string; unknown
