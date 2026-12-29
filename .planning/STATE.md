@@ -81,7 +81,7 @@ Recent decisions affecting current work:
 
 ### Pending Todos
 
-- **Issue #2 / Phase 7.1 (INSERTED) — TOP PRIORITY, bloque toute release** : fiabiliser les blocages et la persistance des disponibilités (bug sur le lot REQ-A1..A3 mergé via PR#1). 3 décisions ouvertes (D1 propriété admin vs config, D2 héritage vs indisponibilité, D3 priorités d'exceptions) à trancher avec l'utilisateur avant plan-phase ; correctif local partiel mentionné dans l'issue à récupérer (non présent sur GitHub). Artifacts : `.planning/phases/7.1-availability-blocks-hardening/CONTEXT.md`, REQ AVAIL-06..10, issue https://github.com/lejeunecedric/Bookie/issues/2.
+- **Issue #2 / Phase 7.1 (INSERTED) — TOP PRIORITY, bloque toute release** : D1 (l'admin prime sur la config) et D2 (héritage conservé) **tranchées le 2026-12-29** ; D3 analysée — proposition : `blocked` prime sur `custom`, puis l'exception d'événement prime sur la globale — **en attente de validation utilisateur**. Reste : valider D3, récupérer le correctif local partiel (non présent sur GitHub), puis plan-phase (stratégie de seeding D1, legacy AVAIL-10, semaine AVAIL-09). Artifacts : `.planning/phases/7.1-availability-blocks-hardening/CONTEXT.md` (analyse D3 détaillée avec références code), REQ AVAIL-06..10, issue https://github.com/lejeunecedric/Bookie/issues/2.
 - REQ-A1..A3 admin availability redesign: mergé dans main via PR#1 (merge 5853b53, 2026-12-29) et validé sur l'environnement de staging de l'utilisateur ; **release bloquée par l'issue #2** (phase 7.1). Plan rebasé depuis `feature/messages-langues` (branche toujours non fusionnée : 2 commits docs, base 1b41664).
 - Verify musl cross-build on a host with musl-tools installed (scripts/build-static.sh).
 - Verify docker build/run on a docker-enabled host (Dockerfile).
@@ -114,4 +114,4 @@ Items acknowledged and carried forward from previous milestone close:
 Last session: 2026-12-29
 Stopped at: PR#1 merged into main (5853b53) after user staging validation; issue #2 integrated into GSD planning (Phase 7.1 INSERTED, REQ AVAIL-06..10, discussion CONTEXT) on branch `vibe/gsd-issue-2-planning-46de14`; release blocked by issue #2.
 Resume file: `.planning/phases/7.1-availability-blocks-hardening/CONTEXT.md`
-Next: user choice — (1) trancher les 3 décisions ouvertes de l'issue #2 (D1 propriété admin vs config, D2 héritage vs indisponibilité, D3 priorités d'exceptions) puis plan-phase 7.1 — bloque la release ; (2) phases 8–12 déjà planifiées dans ROADMAP.md ; (3) décision de tag de release + versionning (accord explicite requis) ; (4) musl/docker sur hôte équipé.
+Next: user choice — (1) valider la proposition D3 (priorité des exceptions) puis plan-phase 7.1 — D1/D2 tranchées, bloque la release ; (2) phases 8–12 déjà planifiées dans ROADMAP.md ; (3) décision de tag de release + versionning (accord explicite requis) ; (4) musl/docker sur hôte équipé.

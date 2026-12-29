@@ -1,7 +1,7 @@
 # Phase 7.1 (INSERTED) — Availability Blocks Hardening : CONTEXT
 
 **Source :** GitHub issue #2 — https://github.com/lejeunecedric/Bookie/issues/2 (label `bug`, ouverte le 2026-12-29)
-**Statut :** en discussion — 3 décisions ouvertes à trancher avec l'utilisateur avant plan-phase.
+**Statut :** D1 et D2 **tranchées** (2026-12-29) ; D3 analysée, proposition en attente de validation utilisateur ; plan-phase à venir.
 **Blocage :** cette phase **bloque toute release** tant que les cas ne sont pas traités et vérifiés (exigence explicite de l'issue).
 
 ## Contexte
@@ -19,11 +19,19 @@ Revue de code du lot REQ-A1..A3 (gestion des jours disponibles et des plages de 
 
 Correspondance avec les exigences : cas 1+6 → **AVAIL-06**, cas 2 → **AVAIL-07**, cas 3 → **AVAIL-08**, cas 4 → **AVAIL-09**, cas 5 → **AVAIL-10**.
 
-## Décisions à prendre (ouvertes — à trancher avec l'utilisateur)
+## Décisions
 
-- **D1 — Propriété des données :** définir la priorité entre les modifications faites dans l'administration et les changements ultérieurs du fichier de configuration ; préciser la propriété des données et la migration des lignes existantes dont l'origine n'est pas connue.
-- **D2 — Héritage vs indisponibilité :** distinguer explicitement « hériter des horaires globaux » et « aucun créneau disponible ». Pour les événements existants sans règle propre, conserver l'héritage est une **proposition à valider**, pas une décision déjà prise.
-- **D3 — Règles de priorité :** définir les règles de priorité pour toutes les combinaisons d'exceptions globales et par événement, y compris les blocages et horaires personnalisés.
+- **D1 — Propriété des données : TRANCHÉE (2026-12-29, utilisateur).** L'administration prime sur le fichier de configuration : les règles et blocages modifiés dans l'admin ne doivent pas être écrasés par les seeders au redémarrage. Constats code à traiter en plan-phase : `seed_availability` (models.rs:615) supprime puis ré-insère toutes les règles hebdo globales depuis la config à chaque boot ; `seed_event_types` (models.rs:525) écrase les lignes d'événements définis dans la config (champs, `active = 1` forcé) et leurs règles hebdo ; `seed_date_overrides` (models.rs:633) supprime puis ré-insère toutes les exceptions globales (y compris les blocs admin avec `block_id`). Stratégie d'implémentation (seed au premier boot uniquement / marqueur d'origine config vs admin / config en bootstrap read-only) et migration des lignes d'origine inconnue : à choisir en plan-phase.
+- **D2 — Héritage vs indisponibilité : TRANCHÉE (2026-12-29, utilisateur).** L'héritage est conservé : un événement sans aucune règle hebdo propre hérite des horaires globaux (comportement actuel : public.rs:1775-1778 et service.rs:127-129 — règles de l'événement si elles existent, sinon règles globales ; pas de fusion jour par jour). Conséquence à traiter en plan-phase : « semaine vide » ne peut pas exprimer une indisponibilité explicite ; pistes à examiner : désactivation du type d'événement (colonne `active` — attention, `seed_event_types` force `active = 1` au boot pour les événements définis dans la config, interaction avec D1) ou blocage de toutes les dates.
+- **D3 — Règles de priorité : ANALYSE FAITE, proposition en attente de validation utilisateur (2026-12-29).** Voir section « Analyse D3 » ci-dessous.
+
+## Analyse D3 (2026-12-29, code relu)
+
+- **Point de fusion unique** : `models::date_overrides_for_event` (models.rs:386) — utilisé à la fois par l'affichage (public.rs:1780) et la soumission de réservation (service.rs:132). Règle actuelle : la ligne d'événement écrase toujours la ligne globale pour une même date (fusion par ordre d'insertion) ; doublons de même scope : première ligne gagnante (arbitraire).
+- **Engine** : `windows_for_day` (engine.rs:47) applique l'override fusionné — `Blocked` ferme le jour, `Custom` remplace les horaires.
+- **Comportement actuel constaté dans le code** : global `blocked` + événement `custom` → le custom de l'événement gagne → **créneaux ouverts malgré le blocage global** (cas 2 de l'issue, confirmé dans le code) ; global `custom` + événement `blocked` → jour fermé ; custom/custom → l'événement gagne ; blocked/blocked → jour fermé.
+- **Proposition de règle déterministe** : **(1) `blocked` prime sur `custom` ; (2) à kind égal, l'exception d'événement prime sur la globale.** Résultats : tout blocage (global ou événement) ferme le jour pour tous ; custom/custom → horaires de l'événement ; blocked/blocked → jour fermé. Doublons intra-scope : `blocked` prime sur `custom` de façon déterministe ; custom/custom de même scope (legacy uniquement, l'UI n'en crée plus depuis REQ-A2) : règle à fixer en plan-phase (p. ex. ligne la plus récente).
+- **Surface d'implémentation** : la fonction de fusion unique + le troubleshooter admin (troubleshoot.rs lit les overrides séparément — à aligner, à vérifier en plan-phase) ; tests des 4 combinaisons à l'affichage ET à la soumission.
 
 ## Critères d'acceptation (repris de l'issue #2)
 
@@ -47,6 +55,6 @@ Correspondance avec les exigences : cas 1+6 → **AVAIL-06**, cas 2 → **AVAIL-
 
 ## Prochaine étape
 
-1. Discuter les décisions **D1, D2, D3** avec l'utilisateur (discuss-phase) et récupérer le correctif local partiel mentionné dans l'issue.
-2. Rédiger le plan de la phase 7.1 (plan-phase) avec tests TDD par cas, puis exécution et vérification sur le commit exact destiné au déploiement.
+1. **Valider la proposition D3** (règle de priorité ci-dessus) avec l'utilisateur ; récupérer le correctif local partiel mentionné dans l'issue (non présent sur GitHub).
+2. Rédiger le plan de la phase 7.1 (plan-phase) : stratégie de seeding D1, traitement des exceptions legacy (AVAIL-10), sauvegarde de semaine (AVAIL-09), tests TDD par cas, puis exécution et vérification sur le commit exact destiné au déploiement.
 3. Fermer l'issue #2 via la PR de la phase avec `Closes #2`.
