@@ -1,9 +1,10 @@
 use askama::Template;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
+use rand::Rng;
 use serde::Deserialize;
 
 use crate::db::models;
@@ -12,7 +13,6 @@ use crate::http::templates::{HtmlTemplate, accent_css};
 use crate::i18n::AdminCopy;
 
 use super::auth::{AdminSession, authenticate, constant_time_eq};
-use crate::config::parse_day_name;
 
 #[derive(Template)]
 #[template(path = "admin/availability.html")]
@@ -21,45 +21,102 @@ struct AvailabilityView {
     csrf_token: String,
     nav_active: &'static str,
     error: Option<String>,
-    rules: Vec<WeeklyRuleView>,
+    weeks: Vec<WeekScopeView>,
+    blocks: Vec<BlockView>,
     /// Shell copy table for the request locale (i18n lot).
     t: &'static AdminCopy,
 }
 
-struct WeeklyRuleView {
-    scope: String,
+/// One pre-checked weekly form per scope (REQ-A1). The admin workspace is
+/// no-JS (tests/admin_shell.rs contract), so a single form with a scope
+/// selector would show a stale checked state as soon as the scope changes;
+/// each scope therefore renders its own form.
+struct WeekScopeView {
+    heading: String,
+    dom_id: String,
+    scope: &'static str,
     event_type_id: Option<i64>,
-    day: String,
+    days: Vec<DayCheckView>,
+    start: String,
+    end: String,
+}
+
+struct DayCheckView {
+    index: usize,
+    name: &'static str,
+    checked: bool,
+    hours: Option<String>,
+}
+
+struct BlockView {
+    block_id: String,
+    scope_label: String,
     start: String,
     end: String,
 }
 
 #[derive(Deserialize)]
-struct WeeklyForm {
+struct WeeklySaveForm {
     csrf: String,
     scope: String,
     event_type_id: Option<i64>,
-    day: String,
-    start: String,
-    end: String,
-}
-
-#[derive(Deserialize)]
-struct OverrideForm {
-    csrf: String,
-    scope: String,
-    event_type_id: Option<i64>,
-    date: String,
-    kind: String,
+    // Distinct field names rather than a repeated `days[]` key: axum::Form
+    // (serde_urlencoded) does not deserialize Vec from repeated keys and the
+    // project does not carry axum-extra — no new dependency for this lot.
+    day_0: Option<String>,
+    day_1: Option<String>,
+    day_2: Option<String>,
+    day_3: Option<String>,
+    day_4: Option<String>,
+    day_5: Option<String>,
+    day_6: Option<String>,
     start: Option<String>,
     end: Option<String>,
+}
+
+impl WeeklySaveForm {
+    fn checked_days(&self) -> Vec<i64> {
+        [
+            &self.day_0,
+            &self.day_1,
+            &self.day_2,
+            &self.day_3,
+            &self.day_4,
+            &self.day_5,
+            &self.day_6,
+        ]
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| field.is_some())
+        .map(|(index, _)| index as i64)
+        .collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct BlockForm {
+    csrf: String,
+    scope: String,
+    event_type_id: Option<i64>,
+    start_date: String,
+    end_date: String,
+}
+
+#[derive(Deserialize)]
+struct BlockDeleteForm {
+    csrf: String,
+    confirm: Option<String>,
 }
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/admin/availability", get(list))
-        .route("/admin/availability/weekly", post(save_weekly))
-        .route("/admin/availability/overrides", post(save_override))
+        .route("/admin/availability/weekly/save", post(save_weekly))
+        .route("/admin/availability/blocks", post(save_block))
+        .route(
+            "/admin/availability/blocks/{block_id}/delete",
+            post(delete_block),
+        )
         .route_layer(axum::middleware::from_fn_with_state(state, authenticate))
 }
 
@@ -70,38 +127,44 @@ async fn list(State(state): State<AppState>, session: AdminSession) -> Response 
 async fn save_weekly(
     State(state): State<AppState>,
     session: AdminSession,
-    Form(form): Form<WeeklyForm>,
+    Form(form): Form<WeeklySaveForm>,
 ) -> Response {
     if !authorized(&session, &form.csrf) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let t = session.locale.admin_copy();
-    let Some(day) = parse_day_name(&form.day) else {
-        return render(
-            &state,
-            &session,
-            Some(t.availability_error_weekday.into()),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        )
-        .await;
-    };
-    let (Some(start), Some(end)) = (parse_hhmm(&form.start), parse_hhmm(&form.end)) else {
-        return render(
-            &state,
-            &session,
-            Some(t.availability_error_time_range.into()),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        )
-        .await;
-    };
-    if start >= end {
-        return render(
-            &state,
-            &session,
-            Some(t.availability_error_start_before_end.into()),
-            StatusCode::UNPROCESSABLE_ENTITY,
-        )
-        .await;
+    let days = form.checked_days();
+    // REQ-A1: the POST replaces the scope's week — checked days are created
+    // or updated with the common hours, unchecked days are deleted. Hours
+    // are only required when at least one day is checked; an empty
+    // selection clears the week.
+    let mut hours: Option<(String, String)> = None;
+    if !days.is_empty() {
+        let (Some(start_min), Some(end_min)) = (
+            form.start.as_deref().and_then(parse_hhmm),
+            form.end.as_deref().and_then(parse_hhmm),
+        ) else {
+            return render(
+                &state,
+                &session,
+                Some(t.availability_error_time_range.into()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await;
+        };
+        if start_min >= end_min {
+            return render(
+                &state,
+                &session,
+                Some(t.availability_error_start_before_end.into()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await;
+        }
+        hours = Some((
+            form.start.clone().unwrap_or_default(),
+            form.end.clone().unwrap_or_default(),
+        ));
     }
     let Some(event_id) = validated_scope(&state, &form.scope, form.event_type_id).await else {
         return render(
@@ -116,22 +179,31 @@ async fn save_weekly(
         Ok(tx) => tx,
         Err(error) => return db_error(error),
     };
-    if sqlx::query(
-        "DELETE FROM availability_rules \
-         WHERE event_type_id IS ? AND day_of_week = ?",
-    )
-    .bind(event_id)
-    .bind(day as i64)
-    .execute(&mut *tx)
-    .await
-    .is_err()
+    if sqlx::query("DELETE FROM availability_rules WHERE event_type_id IS ?")
+        .bind(event_id)
+        .execute(&mut *tx)
+        .await
+        .is_err()
     {
         return db_error(sqlx::Error::Protocol("availability update failed".into()));
     }
-    if sqlx::query("INSERT INTO availability_rules (event_type_id, day_of_week, start_hhmm, end_hhmm) VALUES (?, ?, ?, ?)")
-        .bind(event_id).bind(day as i64).bind(&form.start).bind(&form.end)
-        .execute(&mut *tx).await.is_err() {
-        return db_error(sqlx::Error::Protocol("availability insert failed".into()));
+    if let Some((start, end)) = hours {
+        for day in days {
+            if sqlx::query(
+                "INSERT INTO availability_rules (event_type_id, day_of_week, start_hhmm, end_hhmm) \
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(event_id)
+            .bind(day)
+            .bind(&start)
+            .bind(&end)
+            .execute(&mut *tx)
+            .await
+            .is_err()
+            {
+                return db_error(sqlx::Error::Protocol("availability insert failed".into()));
+            }
+        }
     }
     if tx.commit().await.is_err() {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -139,18 +211,19 @@ async fn save_weekly(
     Redirect::to("/admin/availability").into_response()
 }
 
-async fn save_override(
+async fn save_block(
     State(state): State<AppState>,
     session: AdminSession,
-    Form(form): Form<OverrideForm>,
+    Form(form): Form<BlockForm>,
 ) -> Response {
     if !authorized(&session, &form.csrf) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let t = session.locale.admin_copy();
-    if chrono::NaiveDate::parse_from_str(&form.date, "%Y-%m-%d").is_err()
-        || !matches!(form.kind.as_str(), "blocked" | "custom")
-    {
+    let (Ok(start), Ok(end)) = (
+        chrono::NaiveDate::parse_from_str(&form.start_date, "%Y-%m-%d"),
+        chrono::NaiveDate::parse_from_str(&form.end_date, "%Y-%m-%d"),
+    ) else {
         return render(
             &state,
             &session,
@@ -158,29 +231,15 @@ async fn save_override(
             StatusCode::UNPROCESSABLE_ENTITY,
         )
         .await;
-    }
-    if form.kind == "custom" {
-        let (Some(start), Some(end)) = (
-            form.start.as_deref().and_then(parse_hhmm),
-            form.end.as_deref().and_then(parse_hhmm),
-        ) else {
-            return render(
-                &state,
-                &session,
-                Some(t.availability_error_custom_hours.into()),
-                StatusCode::UNPROCESSABLE_ENTITY,
-            )
-            .await;
-        };
-        if start >= end {
-            return render(
-                &state,
-                &session,
-                Some(t.availability_error_start_before_end.into()),
-                StatusCode::UNPROCESSABLE_ENTITY,
-            )
-            .await;
-        }
+    };
+    if end < start {
+        return render(
+            &state,
+            &session,
+            Some(t.availability_error_block_range.into()),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
     }
     let Some(event_id) = validated_scope(&state, &form.scope, form.event_type_id).await else {
         return render(
@@ -191,13 +250,72 @@ async fn save_override(
         )
         .await;
     };
-    let result = sqlx::query("INSERT INTO date_overrides (event_type_id, date, kind, start_hhmm, end_hhmm) VALUES (?, ?, ?, ?, ?)")
-        .bind(event_id).bind(&form.date).bind(&form.kind).bind(form.start).bind(form.end)
-        .execute(state.store.pool()).await;
-    match result {
-        Ok(_) => Redirect::to("/admin/availability").into_response(),
+    // REQ-A3: one blocked row per covered day, all sharing a fresh block_id
+    // so the whole range deletes as one unit and overlapping blocks survive.
+    let block_id = new_block_id();
+    let mut tx = match state.store.pool().begin().await {
+        Ok(tx) => tx,
+        Err(error) => return db_error(error),
+    };
+    let mut day = start;
+    while day <= end {
+        if sqlx::query(
+            "INSERT INTO date_overrides (event_type_id, date, kind, block_id) \
+             VALUES (?, ?, 'blocked', ?)",
+        )
+        .bind(event_id)
+        .bind(day.format("%Y-%m-%d").to_string())
+        .bind(&block_id)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+        {
+            return db_error(sqlx::Error::Protocol("date block insert failed".into()));
+        }
+        let Some(next) = day.succ_opt() else {
+            break;
+        };
+        day = next;
+    }
+    if tx.commit().await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    Redirect::to("/admin/availability").into_response()
+}
+
+async fn delete_block(
+    State(state): State<AppState>,
+    session: AdminSession,
+    Path(block_id): Path<String>,
+    Form(form): Form<BlockDeleteForm>,
+) -> Response {
+    if !authorized(&session, &form.csrf)
+        || !form
+            .confirm
+            .as_deref()
+            .is_some_and(|confirm| confirm.eq_ignore_ascii_case("yes"))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let deleted = sqlx::query("DELETE FROM date_overrides WHERE block_id = ?")
+        .bind(&block_id)
+        .execute(state.store.pool())
+        .await;
+    match deleted {
+        Ok(result) if result.rows_affected() > 0 => {
+            Redirect::to("/admin/availability").into_response()
+        }
+        Ok(_) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => db_error(error),
     }
+}
+
+/// 128-bit random block identifier (32 lowercase hex chars), same
+/// construction as the booking tokens (src/booking/tokens.rs).
+fn new_block_id() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
 }
 
 fn authorized(session: &AdminSession, csrf: &str) -> bool {
@@ -250,27 +368,96 @@ async fn render(
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
+    let pool = state.store.pool();
+    let t = session.locale.admin_copy();
     let rules = sqlx::query_as::<_, models::WeeklyRuleRow>(
         "SELECT id, event_type_id, day_of_week, start_hhmm, end_hhmm \
          FROM availability_rules ORDER BY event_type_id, day_of_week, start_hhmm",
     )
-    .fetch_all(state.store.pool())
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let event_types =
+        sqlx::query_as::<_, (i64, String)>("SELECT id, title FROM event_types ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+
+    let mut scopes: Vec<(Option<i64>, String, String)> = vec![(
+        None,
+        "global".to_string(),
+        t.availability_scope_global.to_string(),
+    )];
+    scopes.extend(
+        event_types
+            .iter()
+            .map(|(id, title)| (Some(*id), format!("event-{id}"), title.clone())),
+    );
+    let weeks = scopes
+        .into_iter()
+        .map(|(event_id, dom_id, heading)| {
+            let scope_rules: Vec<&models::WeeklyRuleRow> = rules
+                .iter()
+                .filter(|row| row.event_type_id == event_id)
+                .collect();
+            let days = (0..7)
+                .map(|index| {
+                    let rule = scope_rules
+                        .iter()
+                        .find(|row| row.day_of_week == index as i64);
+                    DayCheckView {
+                        index: index as usize,
+                        name: weekday_name(index as i64),
+                        checked: rule.is_some(),
+                        hours: rule.map(|row| format!("{}–{}", row.start_hhmm, row.end_hhmm)),
+                    }
+                })
+                .collect();
+            let (start, end) = scope_rules
+                .first()
+                .map(|row| (row.start_hhmm.clone(), row.end_hhmm.clone()))
+                .unwrap_or_default();
+            WeekScopeView {
+                heading,
+                dom_id,
+                scope: if event_id.is_some() {
+                    "event"
+                } else {
+                    "global"
+                },
+                event_type_id: event_id,
+                days,
+                start,
+                end,
+            }
+        })
+        .collect();
+
+    let blocks = sqlx::query_as::<_, (String, Option<i64>, String, String, Option<String>)>(
+        "SELECT d.block_id, d.event_type_id, MIN(d.date), MAX(d.date), e.title \
+         FROM date_overrides d LEFT JOIN event_types e ON e.id = d.event_type_id \
+         WHERE d.block_id IS NOT NULL \
+         GROUP BY d.block_id ORDER BY MIN(d.date)",
+    )
+    .fetch_all(pool)
     .await
     .unwrap_or_default()
     .into_iter()
-    .map(|row| WeeklyRuleView {
-        scope: if row.event_type_id.is_some() {
-            "event"
-        } else {
-            "global"
+    .map(|(block_id, event_type_id, start, end, title)| {
+        let scope_label = match (event_type_id, title) {
+            (None, _) => t.availability_scope_global.to_string(),
+            (Some(_), Some(title)) => title,
+            (Some(id), None) => format!("{} #{id}", t.availability_scope_event),
+        };
+        BlockView {
+            block_id,
+            scope_label,
+            start,
+            end,
         }
-        .to_string(),
-        event_type_id: row.event_type_id,
-        day: weekday_name(row.day_of_week).to_string(),
-        start: row.start_hhmm,
-        end: row.end_hhmm,
     })
     .collect();
+
     (
         status,
         HtmlTemplate(AvailabilityView {
@@ -278,8 +465,9 @@ async fn render(
             csrf_token: session.csrf_token.clone(),
             nav_active: "availability",
             error,
-            rules,
-            t: session.locale.admin_copy(),
+            weeks,
+            blocks,
+            t,
         }),
     )
         .into_response()
