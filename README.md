@@ -15,7 +15,7 @@ Bookie runs as one Rust executable with embedded SQLite and web assets. There is
 | | |
 |---|---|
 | **Self-hosted** | One Rust binary with embedded SQLite. No database server, no frontend build, no cloud account. |
-| **CalDAV-native** | Works with your existing calendar (Nextcloud, Radicale, Fastmail, iCloud, Infomaniak…). Google Calendar via a documented bridge. |
+| **CalDAV-native** | Works with your existing calendar (Nextcloud, Radicale, Fastmail, iCloud, Infomaniak…). |
 | **Honest availability** | Slots come from your real calendar and your rules. If safe availability cannot be established, Bookie hides slots rather than guessing. |
 | **Private by design** | Credentials encrypted at rest, secrets never logged, tokenized self-service links, no third-party APIs. |
 
