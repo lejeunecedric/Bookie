@@ -2,10 +2,10 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-status: executing
-stopped_at: Phase 7 complete — /healthz (9 tests) + webpki-roots TLS wiring + systemd/deploy docs verified, full gate 442/0/0; musl cross-build + docker build NOT verified (no musl-gcc/docker in environment)
-last_updated: "2026-12-19T00:00:00.000Z"
-last_activity: 2026-12-19 -- Quick fix: Secure cookie scheme-dependent (HTTP admin login), gate 443/0/0
+status: complete
+stopped_at: "Suivi GSD assaini (docs .planning uniquement) sur main@cb49dbe — 4 SUMMARY de lots ajoutés, REQUIREMENTS post-v1.0 documenté, revue milestone v1.0 consignée ; musl/docker toujours non vérifiés (limites d'environnement)"
+last_updated: "2026-12-29T18:54:56Z"
+last_activity: 2026-12-29 -- Nettoyage du suivi GSD (lot 261229-gsd-tracking-cleanup, docs uniquement) : STATE/REQUIREMENTS alignés sur main@cb49dbe, revue v1.0 dans .planning/v1.0-MILESTONE-REVIEW.md. Aucun code modifié, tests non ré-exécutés, aucun commit/push.
 progress:
   total_phases: 8
   completed_phases: 8
@@ -21,14 +21,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** A visitor can book a real slot that respects the host's actual calendar (via CalDAV) and the event appears on the host's calendar — deployed by copying one binary to any machine.
-**Current focus:** Phase 7 complete — all phases done
+**Current focus:** Milestone v1.0 complete (with documented reservations) — post-v1.0 quick lots shipped through v0.2.1 + cb49dbe; next dev target: REQ-A1..A3 admin availability redesign (plan to rebase on main).
 
 ## Current Position
 
-Phase: 7 — Complete
-Plan: 07-01 — Complete
-Status: All phases complete
-Last activity: 2026-12-19 -- Phase 7 complete (Packaging & Deploy Proof)
+Phase: 7 — Complete (milestone v1.0)
+Post-v1.0: quick lots shipped on main through `cb49dbe` (2026-12-29) — i18n FR/EN/DE/ES + branding + username auth (1b41664, v0.2.0), calendar.ics/CalDAV secret fixes (fd5eae6/91724e2, v0.2.1), footer + centered language selector (582c8a4/1574d43), confirmation email note removal (cb49dbe).
+Status: Milestone v1.0 complete with reservations — see `.planning/v1.0-MILESTONE-REVIEW.md` (2026-12-29).
+Last activity: 2026-12-29 -- GSD tracking cleanup (docs only), see `.planning/quick/261229-gsd-tracking-cleanup/SUMMARY.md`.
 
 Progress: [██████████] 100%
 
@@ -76,18 +76,25 @@ Recent decisions affecting current work:
 - [Phase 7]: DB-writable check is read-only via BEGIN IMMEDIATE/ROLLBACK (D-71) — proves writability without mutating rows.
 - [Phase 7]: webpki-roots wired via use_preconfigured_tls (D-67) — HTTPS works in FROM scratch with zero system certs.
 - [Quick 20261219]: Secure cookie flag follows `server.base_url` scheme — hardcoded `Secure` silently broke admin login on the default plain-HTTP bind (browsers drop Secure cookies over http://).
+- [Cleanup 2026-12-29]: Lots 261225-7k2 (admin template defaults), booking-refresh-and-404-link (REQ-B1/B2) and header-language-selector (REQ-HL-01..04) are delivered on main (1b41664 + follow-ups); their SUMMARYs were written a posteriori from code inspection and git history — tests NOT re-run during the cleanup.
+- [Cleanup 2026-12-29]: Versioning inconsistency flagged — milestone named « v1.0 » while release tags run v0.1.0 → v0.2.1; user decision required before any v1.0 tag (see `.planning/v1.0-MILESTONE-REVIEW.md`).
 
 ### Pending Todos
 
-- Verify musl cross-build on a host with musl-tools installed (scripts/build-static.sh)
-- Verify docker build/run on a docker-enabled host (Dockerfile)
-- Optional: live Radicale proof for CalDAV interop (carried from Phase 2/5)
+- REQ-A1..A3 admin availability redesign (day checkboxes + « non disponible » date-range blocks, migration 0013 `block_id`): plan exists on branch `feature/messages-langues` (2 docs commits, base 1b41664 — BEHIND main, rebase needed); tasks T1–T4 not started.
+- Verify musl cross-build on a host with musl-tools installed (scripts/build-static.sh).
+- Verify docker build/run on a docker-enabled host (Dockerfile).
+- Optional: live Radicale/provider interop proof (manual checklist docs/MANUAL-TEST-CHECKLIST.md).
+- caldav-secret-protection lot: security review and CI/CD integration still open per `.planning/quick/caldav-secret-protection/VERIFICATION.md`.
+- Remaining localization: email templates + some validations/diagnostics (limits documented in `quick/header-language-selector/VERIFICATION.md`).
+- Versioning decision: milestone « v1.0 » vs release tags v0.2.x (see review doc).
 
 ### Blockers/Concerns
 
 - Phase 7: musl cross-build NOT verified — `x86_64-linux-musl-gcc` and `aarch64-linux-musl-gcc` not found; no root to install musl-tools. Build script provided.
 - Phase 7: docker build/run NOT verified — docker binary absent from environment. Dockerfile statically reviewed only.
 - Phase 2/5: live-provider manual testing (iCloud/Fastmail/Google bridge) cannot be fully automated — needs a documented manual checklist as exit criterion.
+- Branch `feature/messages-langues` is unmerged and based on 1b41664 (behind main); unpublished local work may exist on z2mini (worktree `Bookie-langues`) — NOT visible from a fresh GitHub clone; do not assume it is on GitHub.
 
 ## Deferred Items
 
@@ -98,10 +105,12 @@ Items acknowledged and carried forward from previous milestone close:
 | Verification | musl static binary build | Pending — needs musl-gcc host | 2026-12-19 |
 | Verification | docker build/run | Pending — needs docker host | 2026-12-19 |
 | Verification | live Radicale/provider interop | Pending — manual checklist | 2026-12-16 |
+| Security | caldav-secret-protection lot review + CI/CD | Open per its VERIFICATION.md | 2026-12-29 |
+| Versioning | milestone « v1.0 » vs tags v0.2.x alignment | User decision required | 2026-12-29 |
 
 ## Session Continuity
 
-Last session: 2026-12-19
-Stopped at: Phase 7 complete — /healthz (9 tests) + webpki-roots TLS + systemd/deploy docs verified, full gate 442/0/0; musl + docker unverified (environment limits)
-Resume file: .planning/phases/07-packaging-deploy-proof/07-VERIFICATION.md
-Next: v1.0 milestone review — all 8 phases complete. Remaining: musl/docker verification on appropriate hosts, optional live provider testing.
+Last session: 2026-12-29
+Stopped at: GSD tracking cleanup complete (docs only, uncommitted) — main@cb49dbe fully documented; milestone v1.0 review recorded.
+Resume file: `.planning/quick/261229-gsd-tracking-cleanup/SUMMARY.md`
+Next: user choice — (1) REQ-A1..A3 admin availability chunk (rebase plan on main first), (2) musl/docker verification on an equipped host, (3) formal milestone close-out (archive + tag) only after the versioning decision and on explicit request.
