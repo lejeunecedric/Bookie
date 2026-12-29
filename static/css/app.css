@@ -214,19 +214,25 @@ dl.detail dd { margin: 0; font-size: var(--fs-body); }
 
 /* Branding banner (0012 + REQ-HL-01): always rendered on the public slot
    page — it carries the language menu even with neither logo nor site
-   name. DOM order is logo/name group then menu. brand-left keeps the row
-   direction (logo left, selector pushed right by margin-left:auto);
-   brand-right reverses it (logo right, selector left via margin-right:
-   auto). The auto margins anchor the selector to the opposite edge
-   whether or not a logo/name is present. */
-.brand-banner { display: flex; align-items: center; gap: var(--sp-sm); margin-bottom: var(--sp-md); }
+   name. DOM order is logo/name group then menu. The language selector is
+   ALWAYS horizontally centered on the banner (position:absolute + 50%),
+   regardless of the brand-left/brand-right position of the logo/name
+   group; the dropdown unfolds centered under the summary. */
+.brand-banner { display: flex; align-items: center; gap: var(--sp-sm); margin-bottom: var(--sp-md); position: relative; }
 .brand-identity { display: flex; align-items: center; gap: var(--sp-sm); min-width: 0; max-width: calc(100% - 60px); }
-.brand-banner.brand-left .lang-switch { margin-left: auto; }
 .brand-banner.brand-right { flex-direction: row-reverse; }
 .brand-banner.brand-right .brand-identity { flex-direction: row-reverse; }
-.brand-banner.brand-right .lang-switch { margin-right: auto; }
+.brand-banner > .lang-switch {
+  position: absolute; left: 50%; top: 50%;
+  transform: translate(-50%, -50%);
+}
 .brand-logo { flex: none; max-height: 64px; max-width: min(45vw, 320px); object-fit: contain; }
 .brand-site-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 1.25rem; }
+
+/* Footer language selector (lang_switch.html include): a block nav whose
+   links are centered on every page that includes it (public footer,
+   admin footer) regardless of the parent footer's text alignment. */
+nav.lang-switch { display: flex; justify-content: center; gap: var(--sp-sm); flex-wrap: wrap; }
 
 /* Header language menu (REQ-HL-01): native details/summary — no JS,
    keyboard-operable. The four links unfold as a vertical dropdown
@@ -251,8 +257,7 @@ dl.detail dd { margin: 0; font-size: var(--fs-body); }
   background: var(--surface); border: var(--border); border-radius: var(--r-sm);
   box-shadow: var(--sh-pop); padding: var(--sp-xs);
 }
-.brand-banner.brand-left .lang-menu { right: 0; }
-.brand-banner.brand-right .lang-menu { left: 0; }
+.brand-banner > .lang-menu { left: 50%; right: auto; transform: translateX(-50%); }
 .lang-menu a {
   display: block; padding: var(--sp-xs) var(--sp-sm); border-radius: var(--r-sm);
   color: var(--text); font-size: var(--fs-small); white-space: nowrap;

@@ -261,7 +261,7 @@ async fn base_page_contract() {
     );
     // Copy table footer.
     assert!(
-        body.contains("Booked with Bookie · self-hosted"),
+        body.contains("<footer><a href=\"https://github.com/lejeunecedric/Bookie\">Booked with Bookie</a></footer>"),
         "footer copy"
     );
     // Copy table header/meta.

@@ -228,7 +228,7 @@ impl Locale {
 // ---------------------------------------------------------------------------
 
 static EN: PublicCopy = PublicCopy {
-    footer: "Booked with Bookie · self-hosted",
+    footer: "Booked with Bookie",
     language_menu: "Choose language",
     book_time_with: "Book time with {host}",
     meta_line: "{duration} min · with {host}",
@@ -304,7 +304,7 @@ static EN: PublicCopy = PublicCopy {
 // ---------------------------------------------------------------------------
 
 static FR: PublicCopy = PublicCopy {
-    footer: "Réservé avec Bookie · auto-hébergé",
+    footer: "Réservé avec Bookie",
     language_menu: "Choisir la langue",
     book_time_with: "Prendre rendez-vous avec {host}",
     meta_line: "{duration} min · avec {host}",
@@ -380,7 +380,7 @@ static FR: PublicCopy = PublicCopy {
 // ---------------------------------------------------------------------------
 
 static DE: PublicCopy = PublicCopy {
-    footer: "Gebucht mit Bookie · selbst gehostet",
+    footer: "Gebucht mit Bookie",
     language_menu: "Sprache auswählen",
     book_time_with: "Termin bei {host} buchen",
     meta_line: "{duration} Min. · mit {host}",
@@ -456,7 +456,7 @@ static DE: PublicCopy = PublicCopy {
 // ---------------------------------------------------------------------------
 
 static ES: PublicCopy = PublicCopy {
-    footer: "Reservado con Bookie · autoalojado",
+    footer: "Reservado con Bookie",
     language_menu: "Elegir idioma",
     book_time_with: "Reserva una cita con {host}",
     meta_line: "{duration} min · con {host}",

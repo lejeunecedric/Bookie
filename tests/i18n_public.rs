@@ -1246,7 +1246,10 @@ async fn booking_page_footer_renders_translated_copy() {
         assert_eq!(status, StatusCode::OK, "[{}] page status", locale.code());
         assert_copy(
             &body,
-            &format!("<footer>{}</footer>", copy.footer),
+            &format!(
+                "<footer><a href=\"https://github.com/lejeunecedric/Bookie\">{}</a></footer>",
+                copy.footer
+            ),
             "footer",
             locale,
         );
@@ -1256,7 +1259,10 @@ async fn booking_page_footer_renders_translated_copy() {
             }
             assert_absent(
                 &body,
-                &format!("<footer>{}</footer>", other.public_copy().footer),
+                &format!(
+                    "<footer><a href=\"https://github.com/lejeunecedric/Bookie\">{}</a></footer>",
+                    other.public_copy().footer
+                ),
                 "footer",
                 locale,
             );
@@ -1333,7 +1339,10 @@ async fn rate_limited_page_renders_translated_copy_with_retry_after() {
         );
         assert_copy(
             &body,
-            &format!("<footer>{}</footer>", copy.footer),
+            &format!(
+                "<footer><a href=\"https://github.com/lejeunecedric/Bookie\">{}</a></footer>",
+                copy.footer
+            ),
             "footer",
             locale,
         );
