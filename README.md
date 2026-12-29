@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="Bookie — calendar brand mark" width="96">
+</p>
+
 # Bookie
 
 **A self-hosted scheduling tool for CalDAV calendars.** Share a booking link, let visitors choose a free time, and have Bookie write the meeting to your calendar.
@@ -6,13 +10,39 @@
 
 Bookie runs as one Rust executable with embedded SQLite and web assets. There is no separate database or frontend build. Connect a CalDAV account for calendar sync and an SMTP server for email delivery.
 
-## What you can do
+## Why Bookie
 
-- **Share a booking page.** Visitors see available times in their own timezone, can download an `.ics` file, and can manage their booking through reschedule and cancellation links.
-- **Set the rules for each meeting type.** Choose duration, slot interval, weekly hours, date exceptions, buffers, minimum notice and booking horizon. Use Jitsi, Infomaniak kMeet, a custom meeting URL or no video link.
-- **Use your existing calendar.** Bookie reads CalDAV busy times and writes bookings back. If it cannot establish safe availability, it hides slots rather than guessing.
-- **Manage it from `/admin`.** The single-admin dashboard manages event types, availability, calendars, email templates and bookings. An availability troubleshooter explains why a slot is missing. On narrow screens, open the **Menu** to switch sections.
-- **Send confirmations, cancellations and reminders.** Configure SMTP to enable email delivery through the durable outbox.
+| | |
+|---|---|
+| **Self-hosted** | One Rust binary with embedded SQLite. No database server, no frontend build, no cloud account. |
+| **CalDAV-native** | Works with your existing calendar (Nextcloud, Radicale, Fastmail, iCloud, Infomaniak…). Google Calendar via a documented bridge. |
+| **Honest availability** | Slots come from your real calendar and your rules. If safe availability cannot be established, Bookie hides slots rather than guessing. |
+| **Private by design** | Credentials encrypted at rest, secrets never logged, tokenized self-service links, no third-party APIs. |
+
+## Features
+
+| | Feature | What it does |
+|---|---|---|
+| 📅 | **Booking page** | Visitors see open slots in their own timezone (auto-detected, with manual override), pick a time and get a confirmation with `.ics`. |
+| 🔁 | **Self-service** | Reschedule and cancellation through secure, expiring, single-use token links — no visitor account needed. |
+| 🛡️ | **Race-proof booking** | Double-booking is impossible: a database partial unique index inside the claim transaction arbitrates concurrent claims. |
+| 🗓 | **Real availability** | Weekly hours (per-day checkboxes in the dashboard), « unavailable » date-range blocks, per-event rules (buffers, minimum notice, booking horizon) and live CalDAV busy time. Fail-closed: an unreachable calendar yields zero bookable slots. |
+| 🔗 | **Calendar write-back** | Confirmed bookings are written to your CalDAV calendar; reschedule/cancel update them in place (ETag discipline). Failed writes retry via the outbox and stay visible in the dashboard. |
+| ✉️ | **Email** | Confirmation with `.ics`, cancellation/reschedule notices and 24 h / 1 h reminders — all through a durable SQLite outbox, never inline in a request. |
+| 🧰 | **Admin dashboard** | Single-admin login (argon2, hardened sessions, CSRF), CRUD over event types, availability, calendars and email templates, booking list with sync warnings, and a read-only troubleshooter that explains why a slot is withheld. |
+| 🌍 | **i18n & branding** | Public and admin interfaces in FR/EN/DE/ES; configurable logo, site name and accent color. |
+| 🎥 | **Video links** | Jitsi, Infomaniak kMeet (zero-API room URLs), custom URL or none. |
+| 🏥 | **Operations** | `/healthz` (process / DB / calendar), rate limiting on public routes, SSRF guard on CalDAV URLs, one binary with embedded self-migrating SQLite (WAL). |
+
+## Screenshots
+
+**Public booking page** — visitors pick a slot in their own timezone, with host branding and FR/EN/DE/ES language selection:
+
+<img src="docs/screenshots/booking-page.png" alt="Public booking page: event title, day strip with the selected day, morning and afternoon slot grids, language selector" width="420">
+
+**Host dashboard** (`/admin`) — event types, availability, calendars, email templates, branding, bookings and the availability troubleshooter in one workspace:
+
+![Host dashboard: navigation bar and overview of event types, availability, calendars, email templates, bookings and troubleshooter sections](docs/screenshots/admin-dashboard.png)
 
 ## Google Calendar: bridge-only
 
