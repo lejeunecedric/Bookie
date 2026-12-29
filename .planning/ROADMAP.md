@@ -29,6 +29,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 5: Calendar Write-Back Saga** - Confirmed bookings appear on the host's CalDAV calendar with ETag discipline and compensation (completed 2026-12-18)
 - [x] **Phase 6: Host Dashboard & Admin Auth** - Single-admin login and CRUD over event types, availability, calendars, templates; booking list; troubleshooter (completed 2026-12-18)
 - [x] **Phase 7: Packaging & Deploy Proof** - musl static binaries (x86_64 + aarch64), FROM scratch container, /healthz, systemd + deploy/backup docs (completed 2026-12-19; musl build + docker build NOT verified — no musl-gcc/docker in environment)
+- [ ] **Phase 7.1 (INSERTED): Availability Blocks Hardening** - Fiabiliser les blocages et la persistance des disponibilités (GitHub issue #2, label `bug`) — insertion urgente entre les phases 7 et 8 ; **bloque toute release** tant que les cas ne sont pas traités et vérifiés.
 - [ ] **Phase 8: SMTP Configuration Page in Admin** - Dashboard-only sending account configuration with protected credentials and test-send validation; execute after current work is finished.
 - [ ] **Phase 9: Add to Calendar Email Links** - Confirmation emails offer Google Calendar and Microsoft Outlook links alongside .ics.
 - [ ] **Phase 10: Confirmation Page Design Pass** - Apply an impeccable.style design pass to the public booking confirmation page.
@@ -161,6 +162,16 @@ UI hint: yes
 **Plans**:
 - [x] 07-01-PLAN.md — Packaging & Deploy Proof: /healthz, webpki-roots TLS, build script, Dockerfile, systemd, deploy docs (wave 1)
 
+### Phase 7.1 (INSERTED): Availability Blocks Hardening
+**Goal:** Fiabiliser les blocages et la persistance des disponibilités introduits par le lot REQ-A1..A3 (mergé via PR#1) : cas relevés par la revue de code consignée dans la GitHub issue #2. Insertion urgente (phase décimale) entre les phases 7 et 8 ; **bloque toute release** tant que non traitée et vérifiée.
+**Mode:** mvp
+**Depends on:** Phase 7 + lot quick `availability-day-checkboxes-and-date-blocks` (mergé via PR#1)
+**Requirements:** AVAIL-06, AVAIL-07, AVAIL-08, AVAIL-09, AVAIL-10
+**Source:** GitHub issue #2 — https://github.com/lejeunecedric/Bookie/issues/2 (label `bug`, ouverte le 2026-12-29) ; corps repris dans `.planning/phases/7.1-availability-blocks-hardening/CONTEXT.md`.
+UI hint: yes (formulaire `/admin/availability`)
+**Success Criteria:** les 6 critères d'acceptation de l'issue #2 — redémarrage sans suppression silencieuse selon la politique retenue ; blocage global efficace à l'affichage **et** à la réservation selon les priorités validées ; héritage vs indisponibilité explicite distincts et vérifiés ; sauvegarde de semaine sans modification silencieuse d'horaires hétérogènes ni suppression de plages multiples ; exceptions antérieures à la migration visibles et gérables sans perte de données ; tests de non-régression (redémarrage, migration de données existantes, horaires mixtes et multiples, blocages chevauchants, parcours complet de réservation) vérifiés sur le commit exact destiné au déploiement.
+**Plans**: (none yet) — `CONTEXT.md` d'abord (discussion des 3 décisions ouvertes de l'issue avec l'utilisateur), puis plan-phase.
+
 ### Phase 8: SMTP Configuration Page in Admin
 **Goal:** The host manages the SMTP sending account (host, port, sender email, username, password) exclusively through the admin dashboard, with a test-send button. Execute after current work is finished.
 **Mode:** mvp
@@ -242,6 +253,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 5. Calendar Write-Back Saga | 8/8 | Complete    | 2026-12-18 |
 | 6. Host Dashboard & Admin Auth | 4/4 | Complete    | 2026-12-18 |
 | 7. Packaging & Deploy Proof | 1/1 | Complete*   | 2026-12-19 |
+| 7.1. Availability Blocks Hardening (issue #2) | 0/0 | En discussion — bloque la release | — |
 | 8. SMTP Configuration Page in Admin | 0/0 | Planned | — |
 | 9. Add to Calendar Email Links | 0/0 | Planned | — |
 | 10. Confirmation Page Design Pass | 0/0 | Planned | — |

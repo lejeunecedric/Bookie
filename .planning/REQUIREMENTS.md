@@ -5,6 +5,8 @@
 
 > Note: AUTH/structure gates D2–D3 below were applied as orchestrator-recommended defaults after a clarify timeout (2026-11-20); user may override.
 
+> Convention issues GitHub ↔ GSD (2026-12-29) : chaque issue est intégrée ici avec un ou plusieurs identifiants REQ référençant `issue #N`, puis dans `ROADMAP.md` (phase — décimale pour une insertion urgente — ou lot quick) ; le `CONTEXT.md` de la phase reprend le corps de l'issue et les décisions ouvertes ; les PR ferment l'issue avec `Closes #N`.
+
 ## v1 Requirements
 
 ### Auth & Admin (AUTH)
@@ -19,6 +21,11 @@
 - [x] **AVAIL-03**: Host can set global weekly availability and timezone
 - [x] **AVAIL-04**: Host can set date overrides (blocked days or special hours)
 - [x] **AVAIL-05**: Host can enable the first-class kmeet video preset per event type: a zero-API room URL (https://{kmeet_host}/bookie-{slug}-{code}, 8-char alphanumeric code) is generated at booking time with a global configurable host (default kmeet.infomaniak.com); no API calls — rooms materialize lazily on join
+- [ ] **AVAIL-06** (issue #2) : Les règles hebdomadaires et les blocages créés ou modifiés dans l'administration survivent aux redémarrages selon une politique de propriété des données validée (admin vs fichier de configuration) — aucune suppression silencieuse par les seeders au démarrage, y compris pour les lignes existantes dont l'origine est inconnue (migration documentée). **Décision D1 (2026-12-29) : l'administration prime sur la configuration.**
+- [ ] **AVAIL-07** (issue #2) : Un blocage global empêche l'affichage **et** la réservation de créneaux, y compris en présence d'une exception personnalisée par événement, selon des règles de priorité validées pour toutes les combinaisons d'exceptions globales et par événement (blocages et horaires personnalisés). **Décision D3 (2026-12-29) : `blocked` prime sur `custom` (tout scope), puis à kind égal l'exception d'événement prime sur la globale.**
+- [ ] **AVAIL-08** (issue #2) : « Hériter des horaires globaux » et « aucun créneau disponible » sont deux états distincts, vérifiés à l'affichage **et** à la soumission d'une réservation ; pour les événements existants sans règle propre, conserver l'héritage est une proposition à valider, pas une décision acquise. **Décision D2 (2026-12-29) : l'héritage des horaires globaux est conservé pour un événement sans règle propre.**
+- [ ] **AVAIL-09** (issue #2) : Enregistrer une semaine existante ne modifie pas silencieusement des horaires hétérogènes selon le jour et ne supprime pas de plages multiples.
+- [ ] **AVAIL-10** (issue #2) : Les exceptions antérieures à la migration 0013 (sans `block_id`) restent visibles et gérables dans l'administration, sans perte de données ; les horaires personnalisés (`kind = custom`) restent pris en charge.
 
 ### Booking (BOOK)
 
@@ -141,6 +148,11 @@ Statuses established 2026-12-29 by direct code inspection and git history of `ma
 | AVAIL-03 | Phase 1 | Complete |
 | AVAIL-04 | Phase 2 | Complete |
 | AVAIL-05 | Phase 999.1 | Complete |
+| AVAIL-06 | Phase 7.1 | Planned — issue #2 |
+| AVAIL-07 | Phase 7.1 | Planned — issue #2 |
+| AVAIL-08 | Phase 7.1 | Planned — issue #2 |
+| AVAIL-09 | Phase 7.1 | Planned — issue #2 |
+| AVAIL-10 | Phase 7.1 | Planned — issue #2 |
 | BOOK-01 | Phase 1 | Complete |
 | BOOK-02 | Phase 1 | Complete |
 | BOOK-03 | Phase 3 | Complete |

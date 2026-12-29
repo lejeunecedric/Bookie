@@ -3,9 +3,9 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: complete
-stopped_at: "Lot REQ-A1..A3 validé par l'utilisateur sur son environnement de staging (2026-12-29) — branche poussée, PR#1 draft ; gate fmt+clippy clean, 589/590 tests (1 échec préexistant) ; en attente de décision merge/release"
-last_updated: "2026-12-29T19:33:57Z"
-last_activity: 2026-12-29 -- Validation staging utilisateur du lot REQ-A1..A3 (revue navigateur OK) ; branche `vibe/admin-availability-46de14` poussée, PR#1 draft ; hygiène docs (généralisation des références de machines locales) commit f56b730.
+stopped_at: "Issue #2 : D1/D2/D3 tranchées (2026-12-29) ; phase 7.1 prête pour plan-phase ; PR#1 mergée (5853b53) ; release toujours bloquée par l'issue #2"
+last_updated: "2026-12-29T20:03:26Z"
+last_activity: 2026-12-29 -- D1/D2/D3 tranchées pour l'issue #2 (admin prime sur config, héritage conservé, `blocked` > `custom` puis événement > global) ; CONTEXT/REQUIREMENTS/STATE mis à jour sur `vibe/gsd-issue-2-planning-46de14` ; prochaine étape : plan-phase 7.1.
 progress:
   total_phases: 8
   completed_phases: 8
@@ -21,7 +21,7 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** A visitor can book a real slot that respects the host's actual calendar (via CalDAV) and the event appears on the host's calendar — deployed by copying one binary to any machine.
-**Current focus:** Milestone v1.0 complete (with documented reservations) — post-v1.0 quick lots shipped through v0.2.1 + cb49dbe; next dev target: REQ-A1..A3 admin availability redesign (plan to rebase on main).
+**Current focus:** Milestone v1.0 complete (with documented reservations) — REQ-A1..A3 availability redesign merged via PR#1 and validated on staging; **top priority: GitHub issue #2 / Phase 7.1 (INSERTED) — availability blocks hardening, blocks any release**; then planned Phases 8–12 (ROADMAP).
 
 ## Current Position
 
@@ -81,7 +81,8 @@ Recent decisions affecting current work:
 
 ### Pending Todos
 
-- REQ-A1..A3 admin availability redesign: IMPLEMENTED and **validated on the user's staging environment 2026-12-29** (browser review done); branch pushed, PR#1 draft — awaiting merge + release decision (versioning question open). Plan was rebased from `feature/messages-langues` (that branch remains unmerged: 2 docs commits, base 1b41664).
+- **Issue #2 / Phase 7.1 (INSERTED) — TOP PRIORITY, bloque toute release** : D1 (admin prime sur config), D2 (héritage conservé) et D3 (`blocked` prime sur `custom`, puis événement prime sur global à kind égal) **toutes tranchées le 2026-12-29**. Reste : récupérer le correctif local partiel (non présent sur GitHub), puis **plan-phase 7.1** (stratégie de seeding D1, legacy AVAIL-10, semaine AVAIL-09, tests TDD par cas). Artifacts : `.planning/phases/7.1-availability-blocks-hardening/CONTEXT.md`, REQ AVAIL-06..10, issue https://github.com/lejeunecedric/Bookie/issues/2.
+- REQ-A1..A3 admin availability redesign: mergé dans main via PR#1 (merge 5853b53, 2026-12-29) et validé sur l'environnement de staging de l'utilisateur ; **release bloquée par l'issue #2** (phase 7.1). Plan rebasé depuis `feature/messages-langues` (branche toujours non fusionnée : 2 commits docs, base 1b41664).
 - Verify musl cross-build on a host with musl-tools installed (scripts/build-static.sh).
 - Verify docker build/run on a docker-enabled host (Dockerfile).
 - Optional: live Radicale/provider interop proof (manual checklist docs/MANUAL-TEST-CHECKLIST.md).
@@ -111,6 +112,6 @@ Items acknowledged and carried forward from previous milestone close:
 ## Session Continuity
 
 Last session: 2026-12-29
-Stopped at: REQ-A1..A3 lot validated on staging by the user (2026-12-29) — branch pushed, PR#1 draft; gate fmt+clippy clean, 589/590 tests (1 pre-existing env failure); no deployment by the agent.
-Resume file: `.planning/quick/availability-day-checkboxes-and-date-blocks/SUMMARY.md`
-Next: user choice — (1) mark PR#1 ready and/or merge, then release decision (tag — versioning question open, explicit approval required), (2) musl/docker verification on an equipped host, (3) formal milestone close-out only after the versioning decision and on explicit request.
+Stopped at: PR#1 merged into main (5853b53) after user staging validation; issue #2 integrated into GSD planning (Phase 7.1 INSERTED, REQ AVAIL-06..10, discussion CONTEXT) on branch `vibe/gsd-issue-2-planning-46de14`; release blocked by issue #2.
+Resume file: `.planning/phases/7.1-availability-blocks-hardening/CONTEXT.md`
+Next: user choice — (1) plan-phase 7.1 (D1/D2/D3 tranchées) : récupérer le correctif local partiel puis rédiger le plan — bloque la release ; (2) phases 8–12 déjà planifiées dans ROADMAP.md ; (3) décision de tag de release + versionning (accord explicite requis) ; (4) musl/docker sur hôte équipé.
