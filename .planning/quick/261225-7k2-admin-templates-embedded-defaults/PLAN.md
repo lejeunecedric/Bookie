@@ -28,7 +28,7 @@ Sur la page admin existante `/admin/templates`, rendre les modèles de messages 
 
 ## Contraintes
 
-- Compilation interdite localement (directive z2mini) : aucun `cargo build`/`cargo test` exécuté ; ne pas prétendre le contraire.
+- Compilation interdite localement (directive du poste de dev) : aucun `cargo build`/`cargo test` exécuté ; ne pas prétendre le contraire.
 - Périmètre limité à ce lot ; tous les changements préexistants non commités (branch `feature/messages-langues`, lot branding, etc.) sont préservés ; aucun fichier existant hors lot n'est modifié.
 - Pas de commit, pas de push, pas de déploiement.
 

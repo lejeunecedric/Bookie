@@ -1,5 +1,5 @@
 //! HTTP integration tests for the i18n lot on the PUBLIC booking flow
-//! (run on z2mini — not executed locally).
+//! (run on a separate dev machine — not executed in this environment).
 //!
 //! For each locale fr/en/de/es, driven by the `bookie_lang` cookie:
 //! - GET /h/{host}/{event} — `<html lang>` rewrite, translated chrome

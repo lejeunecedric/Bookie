@@ -844,13 +844,13 @@ async fn event_types_page_follows_locale_with_authenticated_session() {
     }
 }
 
-/// Availability page (admin/availability.html): every fixed interface
-/// string — block title, headings, lede, field labels, option labels and
-/// the submit buttons — renders from the per-locale AdminCopy table,
-/// while routes, the CSRF field, form field names, option *values* and
-/// the seeded rule values (scope `global`, weekday names, HH:MM times)
-/// stay untranslated. The per-row update button translates only its
-/// leading verb; the technical `scope`/`day` suffix stays literal.
+/// Availability page (admin/availability.html) after the REQ-A1..A3
+/// redesign: every fixed interface string — block title, headings, lede,
+/// field labels, option labels, hint and the submit buttons — renders from
+/// the per-locale AdminCopy table, while routes, the CSRF field, form
+/// field names, option *values*, checkbox names and the seeded rule values
+/// (weekday names, HH:MM times) stay untranslated. Each scope renders its
+/// own pre-checked week form (no-JS admin workspace).
 ///
 /// Assertion strings containing apostrophes are written in their Askama
 /// HTML-escaped form (&#39;), matching what the page actually renders.
@@ -859,11 +859,13 @@ async fn availability_page_follows_locale_with_authenticated_session() {
     let cfg = admin_cfg(ADMIN_PASSWORD);
     let store = memory_store_seeded(&cfg).await;
     // The seeded config carries five global weekly rules
-    // (monday–friday 09:00-17:00): the list panel renders one row each.
+    // (monday–friday 09:00-17:00): the global week form pre-checks them
+    // and pre-fills the shared hours; no date block exists yet, so the
+    // block list shows its per-locale empty message.
     let app = router_for(store, cfg);
     let (session, _) = admin_session(&app, ADMIN_PASSWORD).await;
     #[allow(clippy::type_complexity)]
-    let cases: [(&str, [(&str, &str); 21]); 4] = [
+    let cases: [(&str, [(&str, &str); 19]); 4] = [
         (
             "en",
             [
@@ -874,26 +876,24 @@ async fn availability_page_follows_locale_with_authenticated_session() {
                     "Weekly hours and date overrides decide which slots the booking page can offer.",
                 ),
                 ("weekly heading", "id=\"av-weekly-title\">Weekly hours</h2>"),
-                ("existing heading", "<h3>Existing rules</h3>"),
-                ("add heading", "<h3>Add or update a day</h3>"),
-                (
-                    "override heading",
-                    "id=\"av-override-title\">Date override</h2>",
-                ),
-                ("day label", ">Day</label>"),
+                ("days label", ">Days</legend>"),
                 ("start label", ">Start</label>"),
                 ("end label", ">End</label>"),
+                (
+                    "weekly hint",
+                    "Saving applies these hours to every checked day and removes unchecked days for this scope.",
+                ),
                 ("scope label", ">Scope</label>"),
                 ("event id label", ">Event type ID</label>"),
-                ("date label", ">Date</label>"),
-                ("kind label", ">Kind</label>"),
                 ("scope global option", ">Global</option>"),
                 ("scope event option", ">Event</option>"),
-                ("kind blocked option", ">Blocked</option>"),
-                ("kind custom option", ">Custom</option>"),
                 ("weekly submit", ">Save weekly hours</button>"),
-                ("override submit", ">Save date override</button>"),
-                ("update button", ">Update global monday</button>"),
+                ("blocks heading", "id=\"av-blocks-title\">Unavailable</h2>"),
+                ("block start label", ">First date</label>"),
+                ("block end label", ">Last date</label>"),
+                ("block add submit", ">Add block</button>"),
+                ("blocks list heading", "<h3>Existing blocks</h3>"),
+                ("blocks empty", "No unavailable blocks yet."),
             ],
         ),
         (
@@ -909,32 +909,33 @@ async fn availability_page_follows_locale_with_authenticated_session() {
                     "weekly heading",
                     "id=\"av-weekly-title\">Horaires hebdomadaires</h2>",
                 ),
-                ("existing heading", "<h3>Règles existantes</h3>"),
-                ("add heading", "<h3>Ajouter ou modifier un jour</h3>"),
-                (
-                    "override heading",
-                    "id=\"av-override-title\">Exception de date</h2>",
-                ),
-                ("day label", ">Jour</label>"),
+                ("days label", ">Jours</legend>"),
                 ("start label", ">Début</label>"),
                 ("end label", ">Fin</label>"),
+                (
+                    "weekly hint",
+                    "L&#39;enregistrement applique ces horaires à chaque jour coché et supprime les jours non cochés pour cette portée.",
+                ),
                 ("scope label", ">Portée</label>"),
                 ("event id label", ">ID du type d&#39;événement</label>"),
-                ("date label", ">Date</label>"),
-                ("kind label", ">Type</label>"),
                 ("scope global option", ">Global</option>"),
                 ("scope event option", ">Événement</option>"),
-                ("kind blocked option", ">Bloqué</option>"),
-                ("kind custom option", ">Personnalisé</option>"),
                 (
                     "weekly submit",
                     ">Enregistrer les horaires hebdomadaires</button>",
                 ),
                 (
-                    "override submit",
-                    ">Enregistrer l&#39;exception de date</button>",
+                    "blocks heading",
+                    "id=\"av-blocks-title\">Non disponible</h2>",
                 ),
-                ("update button", ">Mettre à jour global monday</button>"),
+                ("block start label", ">Première date</label>"),
+                ("block end label", ">Dernière date</label>"),
+                ("block add submit", ">Ajouter le bloc</button>"),
+                ("blocks list heading", "<h3>Blocs existants</h3>"),
+                (
+                    "blocks empty",
+                    "Aucun bloc d&#39;indisponibilité pour le moment.",
+                ),
             ],
         ),
         (
@@ -950,29 +951,27 @@ async fn availability_page_follows_locale_with_authenticated_session() {
                     "weekly heading",
                     "id=\"av-weekly-title\">Wöchentliche Zeiten</h2>",
                 ),
-                ("existing heading", "<h3>Vorhandene Regeln</h3>"),
-                ("add heading", "<h3>Tag hinzufügen oder aktualisieren</h3>"),
-                (
-                    "override heading",
-                    "id=\"av-override-title\">Datumsüberschreibung</h2>",
-                ),
-                ("day label", ">Tag</label>"),
+                ("days label", ">Tage</legend>"),
                 ("start label", ">Beginn</label>"),
                 ("end label", ">Ende</label>"),
+                (
+                    "weekly hint",
+                    "Beim Speichern gelten diese Zeiten für jeden aktivierten Tag; nicht aktivierte Tage werden für diesen Bereich entfernt.",
+                ),
                 ("scope label", ">Geltungsbereich</label>"),
                 ("event id label", ">Termintyp-ID</label>"),
-                ("date label", ">Datum</label>"),
-                ("kind label", ">Art</label>"),
                 ("scope global option", ">Global</option>"),
                 ("scope event option", ">Termin</option>"),
-                ("kind blocked option", ">Blockiert</option>"),
-                ("kind custom option", ">Benutzerdefiniert</option>"),
                 ("weekly submit", ">Wöchentliche Zeiten speichern</button>"),
                 (
-                    "override submit",
-                    ">Datumsüberschreibung speichern</button>",
+                    "blocks heading",
+                    "id=\"av-blocks-title\">Nicht verfügbar</h2>",
                 ),
-                ("update button", ">Aktualisieren global monday</button>"),
+                ("block start label", ">Erstes Datum</label>"),
+                ("block end label", ">Letztes Datum</label>"),
+                ("block add submit", ">Block hinzufügen</button>"),
+                ("blocks list heading", "<h3>Vorhandene Blöcke</h3>"),
+                ("blocks empty", "Noch keine Sperrblöcke vorhanden."),
             ],
         ),
         (
@@ -991,26 +990,27 @@ async fn availability_page_follows_locale_with_authenticated_session() {
                     "weekly heading",
                     "id=\"av-weekly-title\">Horarios semanales</h2>",
                 ),
-                ("existing heading", "<h3>Reglas existentes</h3>"),
-                ("add heading", "<h3>Añadir o actualizar un día</h3>"),
-                (
-                    "override heading",
-                    "id=\"av-override-title\">Excepción de fecha</h2>",
-                ),
-                ("day label", ">Día</label>"),
+                ("days label", ">Días</legend>"),
                 ("start label", ">Inicio</label>"),
                 ("end label", ">Fin</label>"),
+                (
+                    "weekly hint",
+                    "Al guardar, estos horarios se aplican a cada día marcado y los días sin marcar se eliminan para este ámbito.",
+                ),
                 ("scope label", ">Ámbito</label>"),
                 ("event id label", ">ID del tipo de evento</label>"),
-                ("date label", ">Fecha</label>"),
-                ("kind label", ">Tipo</label>"),
                 ("scope global option", ">Global</option>"),
                 ("scope event option", ">Evento</option>"),
-                ("kind blocked option", ">Bloqueado</option>"),
-                ("kind custom option", ">Personalizado</option>"),
                 ("weekly submit", ">Guardar horarios semanales</button>"),
-                ("override submit", ">Guardar excepción de fecha</button>"),
-                ("update button", ">Actualizar global monday</button>"),
+                (
+                    "blocks heading",
+                    "id=\"av-blocks-title\">No disponible</h2>",
+                ),
+                ("block start label", ">Primera fecha</label>"),
+                ("block end label", ">Última fecha</label>"),
+                ("block add submit", ">Añadir bloque</button>"),
+                ("blocks list heading", "<h3>Bloques existentes</h3>"),
+                ("blocks empty", "Aún no hay bloques de no disponibilidad."),
             ],
         ),
     ];
@@ -1026,112 +1026,81 @@ async fn availability_page_follows_locale_with_authenticated_session() {
             );
         }
         // Untranslated contract: routes, CSRF field, form field names,
-        // option values and the seeded rule values are identical in
-        // every locale.
-        assert!(page.body.contains("action=\"/admin/availability/weekly\""));
+        // option values, checkbox names and the seeded rule values are
+        // identical in every locale.
         assert!(
             page.body
-                .contains("action=\"/admin/availability/overrides\"")
+                .contains("action=\"/admin/availability/weekly/save\"")
         );
+        assert!(page.body.contains("action=\"/admin/availability/blocks\""));
         for name in [
             "csrf",
             "scope",
             "event_type_id",
-            "day",
             "start",
             "end",
-            "date",
-            "kind",
+            "start_date",
+            "end_date",
         ] {
             assert!(
                 page.body.contains(&format!("name=\"{name}\"")),
                 "field {name} {lang}"
             );
         }
-        for value in ["global", "event", "blocked", "custom"] {
+        for index in 0..7 {
+            assert!(
+                page.body.contains(&format!("name=\"day_{index}\"")),
+                "checkbox day_{index} {lang}"
+            );
+        }
+        for value in ["global", "event"] {
             assert!(
                 page.body.contains(&format!("value=\"{value}\"")),
                 "option value {value} {lang}"
             );
         }
-        // Seeded rule rows keep their technical values: weekday names
-        // and HH:MM times pass through untranslated, and the update
-        // button keeps its literal `scope day` suffix.
-        for day in ["monday", "tuesday", "wednesday", "thursday", "friday"] {
-            assert!(
-                page.body.contains(&format!("value=\"{day}\"")),
-                "rule day {day} {lang}"
-            );
+        // Seeded rule values keep their technical form: weekday names and
+        // HH:MM times pass through untranslated, and the global form
+        // pre-checks the five seeded weekdays with their hours.
+        for day in [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+        ] {
+            assert!(page.body.contains(day), "rule day {day} {lang}");
         }
         assert!(page.body.contains("value=\"09:00\""), "rule start {lang}");
         assert!(page.body.contains("value=\"17:00\""), "rule end {lang}");
+        assert!(page.body.contains("checked"), "pre-checked days {lang}");
+        // REQ-A2: the obsolete single-day and override forms are gone.
         assert!(
-            page.body.contains(" global monday</button>"),
-            "update suffix {lang}"
+            !page
+                .body
+                .contains("action=\"/admin/availability/overrides\"")
         );
+        assert!(!page.body.contains("name=\"kind\""));
         // No English copy leaks into the translated catalogues.
         if lang != "en" {
             for leak in [
-                "Availability · Bookie admin",
+                "<title>Availability · Bookie admin</title>",
                 "<h1>Availability</h1>",
                 "Weekly hours and date overrides",
-                "Existing rules",
-                "Add or update a day",
-                "Save weekly hours",
-                "Date override",
-                "Save date override",
-                "Event type ID",
-                ">Update global",
+                ">Days</legend>",
+                "Saving applies these hours",
+                ">Save weekly hours</button>",
+                ">Unavailable</h2>",
+                ">First date</label>",
+                ">Add block</button>",
+                "<h3>Existing blocks</h3>",
+                "No unavailable blocks yet.",
+                ">Event type ID</label>",
             ] {
                 assert!(!page.body.contains(leak), "no EN leak {leak:?} {lang}");
             }
-        }
-    }
-    // Empty state: with no weekly rule rows the list panel shows the
-    // per-locale empty message instead of rows and update buttons.
-    let empty_cfg = admin_cfg(ADMIN_PASSWORD);
-    let empty_store = memory_store_seeded(&empty_cfg).await;
-    sqlx::query("DELETE FROM availability_rules")
-        .execute(empty_store.pool())
-        .await
-        .unwrap();
-    let empty_app = router_for(empty_store, empty_cfg);
-    let (empty_session, _) = admin_session(&empty_app, ADMIN_PASSWORD).await;
-    for (lang, empty) in [
-        ("en", "No weekly rules yet. Add one below."),
-        (
-            "fr",
-            "Aucune règle hebdomadaire pour le moment. Ajoutez-en une ci-dessous.",
-        ),
-        (
-            "de",
-            "Noch keine wöchentlichen Regeln vorhanden. Fügen Sie unten eine hinzu.",
-        ),
-        ("es", "Aún no hay reglas semanales. Añade una abajo."),
-    ] {
-        let cookie = format!("{empty_session}; bookie_lang={lang}");
-        let page = admin_request(
-            &empty_app,
-            "GET",
-            "/admin/availability",
-            None,
-            Some(&cookie),
-        )
-        .await;
-        assert_eq!(page.status, StatusCode::OK, "empty state {lang}");
-        assert!(
-            page.body.contains("class=\"admin-empty\""),
-            "empty class {lang}"
-        );
-        assert!(page.body.contains(empty), "empty message {lang}");
-        // The add form and its technical values still render.
-        assert!(page.body.contains("action=\"/admin/availability/weekly\""));
-        assert!(page.body.contains("value=\"global\""));
-        if lang != "en" {
-            assert!(
-                !page.body.contains("No weekly rules yet"),
-                "no EN leak {lang}"
-            );
         }
     }
 }
@@ -2106,17 +2075,16 @@ async fn availability_tables(store: &bookie::db::Store) -> (Vec<WeeklyRule>, Vec
     (rules, overrides)
 }
 
-/// Availability form validation errors (weekly + override POSTs): every
-/// handler-made error message renders from the per-locale AdminCopy
-/// table for the session locale, while the validation order, the 422
-/// status, the CSRF gate and the database stay exactly as before — each
-/// rejected POST leaves `availability_rules` and `date_overrides`
-/// unchanged.
+/// Availability form validation errors after the REQ-A1..A3 redesign
+/// (weekly-save + date-block POSTs): every handler-made error message
+/// renders from the per-locale AdminCopy table for the session locale,
+/// while the validation order, the 422 status, the CSRF gate and the
+/// database stay exactly as before — each rejected POST leaves
+/// `availability_rules` and `date_overrides` unchanged.
 ///
 /// Every POST is genuinely authenticated (real session cookie) and
 /// carries the valid CSRF token; a forged token is still refused with
-/// 403. Each of the six error messages is asserted in each of the four
-/// locales.
+/// 403. Each error message is asserted in each of the four locales.
 #[tokio::test]
 async fn availability_validation_errors_follow_locale_with_authenticated_post() {
     let cfg = admin_cfg(ADMIN_PASSWORD);
@@ -2124,84 +2092,84 @@ async fn availability_validation_errors_follow_locale_with_authenticated_post() 
     let app = router_for(store.clone(), cfg);
     let (session, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
 
-    // The six rejection scenarios, identical in every locale — only the
+    // The rejection scenarios, identical in every locale — only the
     // rendered message changes. Each tuple is (path, form fields after
     // the CSRF token, English message for the no-leak assertion).
     let scenarios: [(&str, &str, &str); 6] = [
         (
-            "/admin/availability/weekly",
-            "scope=global&day=funday&start=09:00&end=17:00",
-            "Invalid weekday.",
-        ),
-        (
-            "/admin/availability/weekly",
-            "scope=global&day=monday&start=25:00&end=17:00",
+            "/admin/availability/weekly/save",
+            "scope=global&day_0=on&start=25:00&end=17:00",
             "Invalid time range.",
         ),
         (
-            "/admin/availability/weekly",
-            "scope=global&day=monday&start=17:00&end=09:00",
+            "/admin/availability/weekly/save",
+            "scope=global&day_0=on&start=17:00&end=09:00",
             "Start must be before end.",
         ),
         (
-            "/admin/availability/weekly",
-            "scope=tenant&day=monday&start=09:00&end=17:00",
+            "/admin/availability/weekly/save",
+            "scope=tenant&day_0=on&start=09:00&end=17:00",
             "Invalid availability scope.",
         ),
         (
-            "/admin/availability/overrides",
-            "scope=global&date=not-a-date&kind=blocked",
+            "/admin/availability/blocks",
+            "scope=global&start_date=not-a-date&end_date=2026-12-10",
             "Invalid date override.",
         ),
         (
-            "/admin/availability/overrides",
-            "scope=global&date=2026-12-10&kind=custom&start=09:00",
-            "Custom hours require valid start and end.",
+            "/admin/availability/blocks",
+            "scope=global&start_date=2026-12-12&end_date=2026-12-10",
+            "End date must not be before start date.",
+        ),
+        (
+            "/admin/availability/blocks",
+            "scope=tenant&start_date=2026-12-10&end_date=2026-12-12",
+            "Invalid availability scope.",
         ),
     ];
     let messages: [(&str, [&str; 6]); 4] = [
         (
             "en",
             [
-                "Invalid weekday.",
                 "Invalid time range.",
                 "Start must be before end.",
                 "Invalid availability scope.",
                 "Invalid date override.",
-                "Custom hours require valid start and end.",
+                "End date must not be before start date.",
+                "Invalid availability scope.",
             ],
         ),
         (
             "fr",
             [
-                "Jour de la semaine invalide.",
                 "Plage horaire invalide.",
                 "Le début doit précéder la fin.",
                 "Portée de disponibilité invalide.",
                 "Exception de date invalide.",
-                "Les heures personnalisées exigent un début et une fin valides.",
+                "La date de fin ne doit pas précéder la date de début.",
+                "Portée de disponibilité invalide.",
             ],
         ),
         (
             "de",
             [
-                "Ungültiger Wochentag.",
                 "Ungültiger Zeitbereich.",
                 "Der Beginn muss vor dem Ende liegen.",
                 "Ungültiger Verfügbarkeits-Bereich.",
                 "Ungültige Datumsüberschreibung.",
-                "Benutzerdefinierte Zeiten erfordern einen gültigen Beginn und ein gültiges Ende.",
+                "Das Enddatum darf nicht vor dem Startdatum liegen.",
+                "Ungültiger Verfügbarkeits-Bereich.",
             ],
         ),
         (
             "es",
             [
-                "Día de la semana no válido.",
                 "Rango horario no válido.",
                 "El inicio debe ser anterior al fin.",
                 "Ámbito de disponibilidad no válido.",
                 "Excepción de fecha no válida.",
-                "Las horas personalizadas requieren un inicio y un fin válidos.",
+                "La fecha de fin no debe ser anterior a la fecha de inicio.",
+                "Ámbito de disponibilidad no válido.",
             ],
         ),
     ];
@@ -2252,8 +2220,8 @@ async fn availability_validation_errors_follow_locale_with_authenticated_post() 
     let forged = admin_request(
         &app,
         "POST",
-        "/admin/availability/weekly",
-        Some("csrf=forged&scope=global&day=funday&start=09:00&end=17:00"),
+        "/admin/availability/weekly/save",
+        Some("csrf=forged&scope=global&day_0=on&start=09:00&end=17:00"),
         Some(&format!("{session}; bookie_lang=fr")),
     )
     .await;
@@ -2261,10 +2229,6 @@ async fn availability_validation_errors_follow_locale_with_authenticated_post() 
     let after = availability_tables(&store).await;
     assert_eq!(before, after, "DB changed by forged-CSRF POST");
 }
-
-// ---------------------------------------------------------------------------
-// Branding handler-made validation errors (i18n lot)
-// ---------------------------------------------------------------------------
 
 /// Same PNG with one IDAT byte flipped: header/dimensions intact, pixel
 /// data corrupt (fixture shared with the branding regression suite).

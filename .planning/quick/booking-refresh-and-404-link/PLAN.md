@@ -2,7 +2,7 @@
 
 **Date du plan :** 2026-12-29
 **État réel constaté :** revue lecture seule du 2026-12-29 (défauts confirmés dans le code)
-**Branche de travail :** `feature/messages-langues` (worktree `Bookie-langues`)
+**Branche de travail :** `feature/messages-langues` (worktree dédié)
 
 ## Contexte
 
@@ -54,7 +54,7 @@ Deux défauts applicatifs relevés par la revue du 2026-12-29 (non corrigés) :
 - [x] **T1 (RED)** Tests d'abord : ajoutés dans `tests/ui_contract.rs`
       (`slots_fragment_oob_updates_day_strip_and_clears_booking_panel`) et
       `tests/i18n_public.rs` (`token_rejected_back_link_targets_real_event_page`,
-      404 sans `href="/"`) ; **échec constaté sur le NUC** (2026-12-29) :
+      404 sans `href="/"`) ; **échec constaté sur le second poste de test** (2026-12-29) :
       `href="/"` vs attendu, pas d'OOB dans le fragment.
 - [x] **T2** Implémentation minimale appliquée : `TokenRejectedView.back_url`
       (+ les deux sites d'appel, `event_slug` passé à
@@ -63,8 +63,8 @@ Deux défauts applicatifs relevés par la revue du 2026-12-29 (non corrigés) :
       (conditionné à `is_fragment`, champ ajouté aux deux vues ; la nav SSR
       porte désormais `id="day-strip"`).
 - [x] **T3** Validation (2026-12-29) : `cargo fmt --check` OK, Clippy
-      `-D warnings` OK sur le snapshot z2mini `bookie-build-snapshot.SPjDUA` ;
-      suites ciblées exécutées sur le NUC depuis binaires transférés
+      `-D warnings` OK sur le snapshot du poste de dev ;
+      suites ciblées exécutées sur le second poste de test depuis binaires transférés
       (empreintes vérifiées) : `ui_contract` 13/13, `i18n_public` 18/18.
       **Suite complète `cargo test --locked` : exit 0, zéro échec** sur le
       snapshot (clé CalDAV synthétique provisionnée ; snapshot complété de
@@ -77,5 +77,5 @@ Deux défauts applicatifs relevés par la revue du 2026-12-29 (non corrigés) :
 
 - Délégation Vibe par lots d'un seul fichier, compte tenu des arrêts répétés à
   `turn_limit` ; vérification indépendante de chaque modification.
-- Compilation/tests uniquement sur `c@z2mini` (snapshot), exécution ciblée sur
-  le NUC ; rien en production, aucun commit/push tant que non demandé.
+- Compilation/tests uniquement sur le poste de dev (snapshot), exécution ciblée sur
+  le second poste de test ; rien en production, aucun commit/push tant que non demandé.

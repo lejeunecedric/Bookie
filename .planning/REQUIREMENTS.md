@@ -96,7 +96,7 @@
 - **V2-03**: Webhooks + read-only REST API for bookings
 - **V2-04**: Multiple calendars per host (per-event-type calendar selection)
 - **V2-05**: Google XOAUTH2 native support (revisit CAL-07 bridge decision)
-- **V2-06**: i18n
+- **V2-06**: i18n — PARTIALLY SHIPPED in v0.2.0 (commit 1b41664): public + admin UI copy in FR/EN/DE/ES; remaining: email templates and some validations/diagnostics (limits documented in `.planning/quick/header-language-selector/VERIFICATION.md`)
 - **V2-07**: Encrypted-at-rest credential storage (interim: opaque columns + 0600)
 
 ## Out of Scope
@@ -114,6 +114,21 @@
 - **Structure:** Vertical MVP — phases deliver end-to-end user slices; the walking skeleton lands early (binary boots → config → SQLite migrations → a real booking end-to-end, calendar-blind if needed), then CalDAV read, write-back, email, dashboard deepen it. *(default applied after timeout — override possible)*
 - **Double-booking arbiter:** partial unique index on `(event_type_id, start_utc) WHERE status IN ('pending','confirmed')`, claimed under `BEGIN IMMEDIATE`.
 - **Fail-closed rule** is a product promise, not an implementation detail: a page offering a clashing slot is broken on sight.
+
+## Post-v1.0 quick tasks (shipped on main after Phase 7)
+
+Statuses established 2026-12-29 by direct code inspection and git history of `main@cb49dbe`; the Rust test suite was NOT re-run during that docs-only cleanup.
+
+| Requirement / lot | Description | Status | Evidence |
+|-------------------|-------------|--------|----------|
+| REQ-HL-01..04 | Language selector in the public header (vertical accessible menu, position opposite the logo, preserves lang/date/tz/token params) | Complete | `quick/header-language-selector/{PLAN,VERIFICATION,SUMMARY}.md`; `templates/slot.html`, `templates/lang_switch.html`, `tests/header_language.rs` (4 tests); shipped v0.2.0 + centering fixes 582c8a4/1574d43 |
+| Lot 261225-7k2 | Embedded default email templates visible/reusable in /admin/templates | Complete | `src/email/defaults/`, `default_override_body` (src/email/render.rs:558), `use-default` route (src/http/admin/templates.rs:64), `tests/admin_templates_defaults.rs`; commit 1b41664 |
+| REQ-B1 | Error pages' back link functional (no more dead `href="/"`) | Complete | `templates/error_404.html` link-free, `token_rejected.html` via `back_url` (src/http/public.rs:1268); commit 1b41664 |
+| REQ-B2 | /slots fragment refreshes selected day chip and clears booking form (htmx OOB) | Complete | `templates/slots_panel.html` (OOB block marked « REQ-B2 »), test `slots_fragment_oob_updates_day_strip_and_clears_booking_panel` (tests/ui_contract.rs:317); commit 1b41664 |
+| Lot i18n/branding/auth | i18n FR/EN/DE/ES, logo branding, username auth, booking UI fixes | Complete | commit 1b41664, tag v0.2.0 |
+| Lot caldav-secret-protection / ics | Secret rotation/protection (calendar.ics links, CalDAV key file) | Shipped v0.2.1, open points | commits fd5eae6/91724e2, tag v0.2.1; open points in `quick/caldav-secret-protection/VERIFICATION.md` (security review, CI/CD) |
+| Lots 261229-* | Footer links to GitHub + centered language selector; removal of confirmation email activation notice | Complete | commits 582c8a4/1574d43/cb49dbe; lot SUMMARYs |
+| REQ-A1..A3 | Admin availability redesign: per-day checkboxes + « non disponible » date-range blocks (migration 0013 `block_id`) | Implemented on local main 2026-12-29 (TDD; fmt+clippy clean, 589/590 tests — 1 pre-existing env failure) — NOT pushed/released | `.planning/quick/availability-day-checkboxes-and-date-blocks/{PLAN,SUMMARY}.md`; routes `/admin/availability/weekly/save`, `/admin/availability/blocks`, `/admin/availability/blocks/{id}/delete` |
 
 ## Traceability
 
@@ -168,6 +183,6 @@
 
 ---
 *Requirements defined: 2026-11-20*
-*Last updated: 2026-12-19 — Phase 7 complete: DEPLOY-03 (/healthz, 9 tests) + DEPLOY-04 (systemd/docs) fully verified; DEPLOY-01 webpki-roots TLS wiring compiles cleanly (442 tests pass); DEPLOY-01 musl build + DEPLOY-02 docker build NOT verified (no musl-gcc/docker in environment) — full gate 442/0/0*
+*Last updated: 2026-12-29 — GSD tracking cleanup (lot 261229-gsd-tracking-cleanup, docs only): post-v1.0 section added (REQ-HL/REQ-B/REQ-A + shipped lots), V2-06 annotated (i18n partially shipped in v0.2.0). Previous update 2026-12-19 — Phase 7 complete: DEPLOY-03 (/healthz, 9 tests) + DEPLOY-04 (systemd/docs) fully verified; DEPLOY-01 musl build + DEPLOY-02 docker build NOT verified (no musl-gcc/docker in environment) — full gate 442/0/0*
 
 \* DEPLOY-01/02 marked complete for artifact delivery (build script, Dockerfile, TLS wiring); the musl cross-build and docker build/run were not executed in the Phase 7 environment. See `.planning/phases/07-packaging-deploy-proof/07-VERIFICATION.md` for exact error output.

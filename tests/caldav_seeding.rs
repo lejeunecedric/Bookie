@@ -263,15 +263,17 @@ async fn debug_output_never_contains_password() {
 }
 
 #[tokio::test]
-async fn migration_version_count_is_twelve() {
+async fn migration_version_count_is_thirteen() {
     // 06-01 adds 0010 (admin sessions); 06-02 adds 0011 (email overrides);
-    // quick task 261225-brand-logo adds 0012 (host branding).
+    // quick task 261225-brand-logo adds 0012 (host branding);
+    // quick task availability-day-checkboxes-and-date-blocks adds 0013
+    // (date_overrides.block_id for « non disponible » ranges).
     let store = Store::connect_memory().await.unwrap();
     let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM _sqlx_migrations")
         .fetch_one(store.pool())
         .await
         .unwrap();
-    assert_eq!(count, 12, "expected exactly 12 embedded migrations");
+    assert_eq!(count, 13, "expected exactly 13 embedded migrations");
 }
 
 /// 02-03 (D-12): discovered calendars are seeded with `check_busy = 1`

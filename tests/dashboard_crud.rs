@@ -488,22 +488,23 @@ async fn dashboard_edit_preserves_absent_rule_and_video_fields() {
 }
 
 #[tokio::test]
-async fn availability_rules_and_date_overrides_are_crud_managed() {
+async fn availability_weekly_save_and_blocks_are_crud_managed() {
     let cfg = admin_cfg(ADMIN_PASSWORD);
     let store = memory_store_seeded(&cfg).await;
     let app = router_for(store.clone(), cfg);
     let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
-    let (event_id,): (i64,) = sqlx::query_as("SELECT id FROM event_types LIMIT 1")
+    let (event_id,): (i64,) = sqlx::query_as("SELECT id FROM event_types WHERE slug = '30min'")
         .fetch_one(store.pool())
         .await
         .unwrap();
 
+    // REQ-A1: one POST with a checked day creates the rule for that day.
     let weekly = admin_request(
         &app,
         "POST",
-        "/admin/availability/weekly",
+        "/admin/availability/weekly/save",
         Some(&format!(
-            "csrf={csrf}&scope=event&event_type_id={event_id}&day=saturday&start=10:00&end=12:00"
+            "csrf={csrf}&scope=event&event_type_id={event_id}&day_5=on&start=10:00&end=12:00"
         )),
         Some(&cookie),
     )
@@ -518,24 +519,36 @@ async fn availability_rules_and_date_overrides_are_crud_managed() {
     .unwrap();
     assert_eq!((day, start.as_str(), end.as_str()), (5, "10:00", "12:00"));
 
-    let override_response = admin_request(
+    // REQ-A3: one POST with a date range creates one blocked row per covered
+    // day, all sharing a single generated block_id.
+    let block = admin_request(
         &app,
         "POST",
-        "/admin/availability/overrides",
+        "/admin/availability/blocks",
         Some(&format!(
-            "csrf={csrf}&scope=event&event_type_id={event_id}&date=2026-12-26&kind=blocked"
+            "csrf={csrf}&scope=event&event_type_id={event_id}&start_date=2026-12-24&end_date=2026-12-26"
         )),
         Some(&cookie),
     )
     .await;
-    assert_eq!(override_response.status, StatusCode::SEE_OTHER);
-    let (date, kind): (String, String) =
-        sqlx::query_as("SELECT date, kind FROM date_overrides WHERE event_type_id = ?")
-            .bind(event_id)
-            .fetch_one(store.pool())
-            .await
-            .unwrap();
-    assert_eq!((date.as_str(), kind.as_str()), ("2026-12-26", "blocked"));
+    assert_eq!(block.status, StatusCode::SEE_OTHER);
+    let rows = sqlx::query_as::<_, (String, String, Option<String>)>(
+        "SELECT date, kind, block_id FROM date_overrides WHERE event_type_id = ? ORDER BY date",
+    )
+    .bind(event_id)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 3, "one blocked row per covered day");
+    assert_eq!(rows[0].0, "2026-12-24");
+    assert_eq!(rows[2].0, "2026-12-26");
+    assert!(rows.iter().all(|r| r.1 == "blocked"));
+    assert!(
+        rows.iter().all(|r| r.2.is_some()),
+        "block rows carry a block_id"
+    );
+    let ids: std::collections::HashSet<&Option<String>> = rows.iter().map(|r| &r.2).collect();
+    assert_eq!(ids.len(), 1, "all days of a range share one block_id");
 }
 
 #[tokio::test]
@@ -610,7 +623,7 @@ async fn event_date_override_blocks_public_booking_without_persistence() {
 }
 
 #[tokio::test]
-async fn weekly_post_preserves_other_days_in_the_same_scope() {
+async fn weekly_save_replaces_the_week_only_in_its_scope() {
     let cfg = admin_cfg(ADMIN_PASSWORD);
     let store = memory_store_seeded(&cfg).await;
     let app = router_for(store.clone(), cfg);
@@ -620,25 +633,35 @@ async fn weekly_post_preserves_other_days_in_the_same_scope() {
         .await
         .unwrap();
 
-    for (day, start, end) in [
-        ("saturday", "10:00", "12:00"),
-        ("sunday", "13:00", "15:00"),
-        ("saturday", "11:00", "13:00"),
-    ] {
-        let response = admin_request(
-            &app,
-            "POST",
-            "/admin/availability/weekly",
-            Some(&format!(
-                "csrf={csrf}&scope=event&event_type_id={event_id}&day={day}&start={start}&end={end}"
-            )),
-            Some(&cookie),
+    for (day, start, end) in [(5, "10:00", "12:00"), (6, "13:00", "15:00")] {
+        sqlx::query(
+            "INSERT INTO availability_rules (event_type_id, day_of_week, start_hhmm, end_hhmm) \
+             VALUES (?, ?, ?, ?)",
         )
-        .await;
-        assert_eq!(response.status, StatusCode::SEE_OTHER);
+        .bind(event_id)
+        .bind(day)
+        .bind(start)
+        .bind(end)
+        .execute(store.pool())
+        .await
+        .unwrap();
     }
 
-    let mut rows = sqlx::query_as::<_, (i64, String, String)>(
+    // REQ-A1: a single POST replaces the scope's week — Saturday is updated
+    // with the common hours, Sunday (unchecked) is deleted.
+    let response = admin_request(
+        &app,
+        "POST",
+        "/admin/availability/weekly/save",
+        Some(&format!(
+            "csrf={csrf}&scope=event&event_type_id={event_id}&day_5=on&start=11:00&end=13:00"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+
+    let rows = sqlx::query_as::<_, (i64, String, String)>(
         "SELECT day_of_week, start_hhmm, end_hhmm FROM availability_rules \
          WHERE event_type_id = ? ORDER BY day_of_week",
     )
@@ -646,13 +669,10 @@ async fn weekly_post_preserves_other_days_in_the_same_scope() {
     .fetch_all(store.pool())
     .await
     .unwrap();
-    rows.sort();
     assert_eq!(
         rows,
-        vec![
-            (5, "11:00".to_string(), "13:00".to_string()),
-            (6, "13:00".to_string(), "15:00".to_string()),
-        ]
+        vec![(5, "11:00".to_string(), "13:00".to_string())],
+        "checked day updated, unchecked day deleted"
     );
     let (global_count,): (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM availability_rules WHERE event_type_id IS NULL")
@@ -661,20 +681,108 @@ async fn weekly_post_preserves_other_days_in_the_same_scope() {
             .unwrap();
     assert_eq!(
         global_count, 5,
-        "the event update must not delete global days"
+        "the event save must not touch the global week"
     );
 }
 
 #[tokio::test]
-async fn availability_page_lists_existing_rules_for_day_management() {
+async fn weekly_save_with_no_days_checked_clears_the_scope_week() {
     let cfg = admin_cfg(ADMIN_PASSWORD);
     let store = memory_store_seeded(&cfg).await;
     let app = router_for(store.clone(), cfg);
-    let (cookie, _) = admin_session(&app, ADMIN_PASSWORD).await;
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
     let (event_id,): (i64,) = sqlx::query_as("SELECT id FROM event_types WHERE slug = '30min'")
         .fetch_one(store.pool())
         .await
         .unwrap();
+
+    for day in [5, 6] {
+        sqlx::query(
+            "INSERT INTO availability_rules (event_type_id, day_of_week, start_hhmm, end_hhmm) \
+             VALUES (?, ?, '10:00', '12:00')",
+        )
+        .bind(event_id)
+        .bind(day)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+
+    // No day_* field and no hours: the whole scope week is cleared, and the
+    // time validation is skipped because there is nothing to write.
+    let response = admin_request(
+        &app,
+        "POST",
+        "/admin/availability/weekly/save",
+        Some(&format!("csrf={csrf}&scope=event&event_type_id={event_id}")),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    let (event_count, global_count): (i64, i64) = sqlx::query_as(
+        "SELECT \
+         (SELECT COUNT(*) FROM availability_rules WHERE event_type_id IS NOT NULL), \
+         (SELECT COUNT(*) FROM availability_rules WHERE event_type_id IS NULL)",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(event_count, 0, "unchecked week is fully cleared");
+    assert_eq!(global_count, 5, "other scopes are untouched");
+}
+
+#[tokio::test]
+async fn weekly_save_and_blocks_reject_forged_csrf_without_writes() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, _) = admin_session(&app, ADMIN_PASSWORD).await;
+
+    let forged_weekly = admin_request(
+        &app,
+        "POST",
+        "/admin/availability/weekly/save",
+        Some("csrf=forged&scope=global&day_0=on&start=08:00&end=09:00"),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(forged_weekly.status, StatusCode::FORBIDDEN);
+    let forged_block = admin_request(
+        &app,
+        "POST",
+        "/admin/availability/blocks",
+        Some("csrf=forged&scope=global&start_date=2026-12-10&end_date=2026-12-12"),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(forged_block.status, StatusCode::FORBIDDEN);
+
+    let (global_rules, overrides): (i64, i64) = sqlx::query_as(
+        "SELECT \
+         (SELECT COUNT(*) FROM availability_rules WHERE event_type_id IS NULL), \
+         (SELECT COUNT(*) FROM date_overrides)",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        (global_rules, overrides),
+        (5, 0),
+        "forged CSRF wrote nothing"
+    );
+}
+
+#[tokio::test]
+async fn availability_page_shows_per_scope_week_forms_and_blocks() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+    let (event_id,): (i64,) = sqlx::query_as("SELECT id FROM event_types WHERE slug = '30min'")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+
     sqlx::query(
         "INSERT INTO availability_rules (event_type_id, day_of_week, start_hhmm, end_hhmm) \
          VALUES (?, 5, '10:00', '12:00')",
@@ -683,57 +791,118 @@ async fn availability_page_lists_existing_rules_for_day_management() {
     .execute(store.pool())
     .await
     .unwrap();
+    let block = admin_request(
+        &app,
+        "POST",
+        "/admin/availability/blocks",
+        Some(&format!(
+            "csrf={csrf}&scope=global&start_date=2026-12-24&end_date=2026-12-25"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(block.status, StatusCode::SEE_OTHER);
 
     let page = admin_request(&app, "GET", "/admin/availability", None, Some(&cookie)).await;
     assert_eq!(page.status, StatusCode::OK);
+    // New routes and per-scope week forms (REQ-A1/A2).
     assert!(
-        page.body.contains("Global") && page.body.contains("Event"),
-        "the admin page must expose both scopes: {}",
+        page.body
+            .contains("action=\"/admin/availability/weekly/save\"")
+    );
+    assert!(page.body.contains("action=\"/admin/availability/blocks\""));
+    assert!(
+        page.body.contains("Global") && page.body.contains("30 Minute Meeting"),
+        "one week form per scope (global + each event type): {}",
         page.body
     );
     assert!(
-        page.body.contains("saturday")
-            && page.body.contains("10:00")
-            && page.body.contains("12:00"),
-        "existing rules must be shown for management by day: {}",
+        page.body.contains("name=\"day_5\""),
+        "day checkboxes: {}",
         page.body
     );
     assert!(
-        page.body.contains("value=\"monday\"") && page.body.contains("value=\"09:00\""),
-        "the global fallback rules must also be visible: {}",
+        page.body.contains("checked"),
+        "existing rules pre-check their day"
+    );
+    assert!(
+        page.body.contains("10:00") && page.body.contains("12:00"),
+        "the event rule hours stay visible: {}",
         page.body
     );
+    assert!(
+        page.body.contains("value=\"09:00\"") && page.body.contains("value=\"17:00\""),
+        "the seeded global hours prefill the global form: {}",
+        page.body
+    );
+    // Block list (REQ-A3): the created range is grouped and shown.
+    assert!(
+        page.body.contains("2026-12-24") && page.body.contains("2026-12-25"),
+        "existing blocks are listed: {}",
+        page.body
+    );
+    assert!(page.body.contains("name=\"start_date\""));
+    assert!(page.body.contains("name=\"end_date\""));
+    // REQ-A2: the obsolete single-day and override forms are gone.
+    assert!(
+        !page
+            .body
+            .contains("action=\"/admin/availability/overrides\"")
+    );
+    assert!(!page.body.contains("name=\"kind\""));
 }
 
 #[tokio::test]
-async fn custom_override_requires_start_before_end_without_writing() {
+async fn block_range_and_weekly_times_are_validated_without_writes() {
     let cfg = admin_cfg(ADMIN_PASSWORD);
     let store = memory_store_seeded(&cfg).await;
     let app = router_for(store.clone(), cfg);
     let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
 
-    for (date, start, end) in [
-        ("2026-12-08", "12:00", "12:00"),
-        ("2026-12-09", "13:00", "12:00"),
-    ] {
-        let response = admin_request(
-            &app,
-            "POST",
-            "/admin/availability/overrides",
-            Some(&format!(
-                "csrf={csrf}&scope=global&date={date}&kind=custom&start={start}&end={end}"
-            )),
-            Some(&cookie),
-        )
-        .await;
-        assert_eq!(response.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let invalid = [
+        (
+            "/admin/availability/blocks",
+            format!("csrf={csrf}&scope=global&start_date=2026-12-12&end_date=2026-12-10"),
+        ),
+        (
+            "/admin/availability/blocks",
+            format!("csrf={csrf}&scope=global&start_date=not-a-date&end_date=2026-12-10"),
+        ),
+        (
+            "/admin/availability/weekly/save",
+            format!("csrf={csrf}&scope=global&day_0=on&start=12:00&end=12:00"),
+        ),
+        (
+            "/admin/availability/weekly/save",
+            format!("csrf={csrf}&scope=global&day_0=on&start=13:00&end=12:00"),
+        ),
+        (
+            "/admin/availability/weekly/save",
+            format!("csrf={csrf}&scope=global&day_0=on&start=25:00&end=17:00"),
+        ),
+        (
+            "/admin/availability/weekly/save",
+            format!("csrf={csrf}&scope=global&day_0=on"),
+        ),
+    ];
+    for (path, body) in invalid {
+        let response = admin_request(&app, "POST", path, Some(&body), Some(&cookie)).await;
+        assert_eq!(response.status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     }
 
-    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM date_overrides")
-        .fetch_one(store.pool())
-        .await
-        .unwrap();
-    assert_eq!(count, 0, "invalid custom ranges must not be inserted");
+    let (overrides, event_rules): (i64, i64) = sqlx::query_as(
+        "SELECT \
+         (SELECT COUNT(*) FROM date_overrides), \
+         (SELECT COUNT(*) FROM availability_rules WHERE event_type_id IS NOT NULL)",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        (overrides, event_rules),
+        (0, 0),
+        "invalid input wrote nothing"
+    );
 }
 
 #[tokio::test]
@@ -749,46 +918,48 @@ async fn availability_scope_is_validated_without_writes_or_sql_errors() {
 
     let invalid_requests = [
         (
-            "/admin/availability/weekly",
-            format!("csrf={csrf}&scope=tenant&day=monday&start=08:00&end=09:00"),
+            "/admin/availability/weekly/save",
+            format!("csrf={csrf}&scope=tenant&day_0=on&start=08:00&end=09:00"),
         ),
         (
-            "/admin/availability/weekly",
-            format!("csrf={csrf}&scope=event&day=monday&start=08:00&end=09:00"),
+            "/admin/availability/weekly/save",
+            format!("csrf={csrf}&scope=event&day_0=on&start=08:00&end=09:00"),
         ),
         (
-            "/admin/availability/weekly",
-            format!("csrf={csrf}&scope=event&event_type_id=&day=monday&start=08:00&end=09:00"),
+            "/admin/availability/weekly/save",
+            format!("csrf={csrf}&scope=event&event_type_id=&day_0=on&start=08:00&end=09:00"),
         ),
         (
-            "/admin/availability/weekly",
-            format!("csrf={csrf}&day=monday&start=08:00&end=09:00"),
+            "/admin/availability/weekly/save",
+            format!("csrf={csrf}&day_0=on&start=08:00&end=09:00"),
         ),
         (
-            "/admin/availability/weekly",
+            "/admin/availability/weekly/save",
+            format!("csrf={csrf}&scope=event&event_type_id=999999&day_0=on&start=08:00&end=09:00"),
+        ),
+        (
+            "/admin/availability/blocks",
+            format!("csrf={csrf}&scope=tenant&start_date=2026-12-10&end_date=2026-12-12"),
+        ),
+        (
+            "/admin/availability/blocks",
+            format!("csrf={csrf}&scope=event&start_date=2026-12-10&end_date=2026-12-12"),
+        ),
+        (
+            "/admin/availability/blocks",
             format!(
-                "csrf={csrf}&scope=event&event_type_id=999999&day=monday&start=08:00&end=09:00"
+                "csrf={csrf}&scope=event&event_type_id=&start_date=2026-12-10&end_date=2026-12-12"
             ),
         ),
         (
-            "/admin/availability/overrides",
-            format!("csrf={csrf}&scope=tenant&date=2026-12-10&kind=blocked"),
+            "/admin/availability/blocks",
+            format!("csrf={csrf}&start_date=2026-12-10&end_date=2026-12-12"),
         ),
         (
-            "/admin/availability/overrides",
-            format!("csrf={csrf}&scope=event&date=2026-12-10&kind=blocked"),
-        ),
-        (
-            "/admin/availability/overrides",
-            format!("csrf={csrf}&scope=event&event_type_id=&date=2026-12-10&kind=blocked"),
-        ),
-        (
-            "/admin/availability/overrides",
-            format!("csrf={csrf}&date=2026-12-10&kind=blocked"),
-        ),
-        (
-            "/admin/availability/overrides",
-            format!("csrf={csrf}&scope=event&event_type_id=999999&date=2026-12-10&kind=blocked"),
+            "/admin/availability/blocks",
+            format!(
+                "csrf={csrf}&scope=event&event_type_id=999999&start_date=2026-12-10&end_date=2026-12-12"
+            ),
         ),
     ];
     for (path, body) in invalid_requests {
@@ -824,25 +995,25 @@ async fn availability_scope_is_validated_without_writes_or_sql_errors() {
     let global_weekly = admin_request(
         &app,
         "POST",
-        "/admin/availability/weekly",
+        "/admin/availability/weekly/save",
         Some(&format!(
-            "csrf={csrf}&scope=global&event_type_id={event_id}&day=monday&start=08:00&end=09:00"
+            "csrf={csrf}&scope=global&event_type_id={event_id}&day_0=on&start=08:00&end=09:00"
         )),
         Some(&cookie),
     )
     .await;
     assert_eq!(global_weekly.status, StatusCode::SEE_OTHER);
-    let global_override = admin_request(
+    let global_block = admin_request(
         &app,
         "POST",
-        "/admin/availability/overrides",
+        "/admin/availability/blocks",
         Some(&format!(
-            "csrf={csrf}&scope=global&event_type_id={event_id}&date=2026-12-10&kind=blocked"
+            "csrf={csrf}&scope=global&event_type_id={event_id}&start_date=2026-12-10&end_date=2026-12-12"
         )),
         Some(&cookie),
     )
     .await;
-    assert_eq!(global_override.status, StatusCode::SEE_OTHER);
+    assert_eq!(global_block.status, StatusCode::SEE_OTHER);
     let (event_rules, override_scope): (i64, Option<i64>) = sqlx::query_as(
         "SELECT \
          (SELECT COUNT(*) FROM availability_rules WHERE event_type_id IS NOT NULL), \
@@ -853,6 +1024,131 @@ async fn availability_scope_is_validated_without_writes_or_sql_errors() {
     .unwrap();
     assert_eq!(event_rules, 0);
     assert_eq!(override_scope, None);
+}
+
+#[tokio::test]
+async fn removed_single_day_and_override_routes_answer_404() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+
+    // REQ-A2: the obsolete routes are removed from the router.
+    let old_weekly = admin_request(
+        &app,
+        "POST",
+        "/admin/availability/weekly",
+        Some(&format!(
+            "csrf={csrf}&scope=global&day=monday&start=08:00&end=09:00"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(old_weekly.status, StatusCode::NOT_FOUND);
+    let old_override = admin_request(
+        &app,
+        "POST",
+        "/admin/availability/overrides",
+        Some(&format!(
+            "csrf={csrf}&scope=global&date=2026-12-10&kind=blocked"
+        )),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(old_override.status, StatusCode::NOT_FOUND);
+
+    let (global_rules, overrides): (i64, i64) = sqlx::query_as(
+        "SELECT \
+         (SELECT COUNT(*) FROM availability_rules WHERE event_type_id IS NULL), \
+         (SELECT COUNT(*) FROM date_overrides)",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        (global_rules, overrides),
+        (5, 0),
+        "removed routes wrote nothing"
+    );
+}
+
+#[tokio::test]
+async fn block_delete_removes_only_its_own_days() {
+    let cfg = admin_cfg(ADMIN_PASSWORD);
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+    let (cookie, csrf) = admin_session(&app, ADMIN_PASSWORD).await;
+
+    // Two overlapping global blocks: A covers 24–26, B covers 25–27.
+    for (start, end) in [("2026-12-24", "2026-12-26"), ("2026-12-25", "2026-12-27")] {
+        let response = admin_request(
+            &app,
+            "POST",
+            "/admin/availability/blocks",
+            Some(&format!(
+                "csrf={csrf}&scope=global&start_date={start}&end_date={end}"
+            )),
+            Some(&cookie),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::SEE_OTHER);
+    }
+    let blocks = sqlx::query_as::<_, (String, String)>(
+        "SELECT block_id, MIN(date) FROM date_overrides \
+         WHERE block_id IS NOT NULL GROUP BY block_id ORDER BY MIN(date)",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(blocks.len(), 2, "two overlapping blocks coexist");
+    let (block_a, block_b) = (&blocks[0].0, &blocks[1].0);
+    assert_ne!(block_a, block_b);
+
+    // Deleting A leaves B's days (including the shared 25–26) intact.
+    let deleted = admin_request(
+        &app,
+        "POST",
+        &format!("/admin/availability/blocks/{block_a}/delete"),
+        Some(&format!("csrf={csrf}&confirm=yes")),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(deleted.status, StatusCode::SEE_OTHER);
+    let remaining = sqlx::query_as::<_, (String, String)>(
+        "SELECT date, block_id FROM date_overrides ORDER BY date",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(remaining.len(), 3, "only block B's rows remain");
+    assert!(remaining.iter().all(|r| &r.1 == block_b));
+    assert_eq!(remaining[0].0, "2026-12-25");
+    assert_eq!(remaining[2].0, "2026-12-27");
+
+    // Unknown block → 404; missing confirmation → 403 (calendars pattern).
+    let unknown = admin_request(
+        &app,
+        "POST",
+        "/admin/availability/blocks/deadbeefdeadbeef/delete",
+        Some(&format!("csrf={csrf}&confirm=yes")),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    let unconfirmed = admin_request(
+        &app,
+        "POST",
+        &format!("/admin/availability/blocks/{block_b}/delete"),
+        Some(&format!("csrf={csrf}")),
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(unconfirmed.status, StatusCode::FORBIDDEN);
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM date_overrides")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 3, "refused deletions wrote nothing");
 }
 
 #[tokio::test]

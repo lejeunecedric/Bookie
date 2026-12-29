@@ -4,7 +4,7 @@ Document borné : il résume uniquement les vérifications réellement exécuté
 
 ## Vérifications effectuées
 
-Sur la copie isolée `z2mini` `/home/c/bookie-gate-isolated-T6tugoPp`, dont les SHA des fichiers modifiés correspondaient à ceux du worktree :
+Sur une copie isolée sur un poste de dev (répertoire temporaire dédié), dont les SHA des fichiers modifiés correspondaient à ceux du worktree :
 
 - `cargo fmt --check` — succès.
 - `cargo clippy --locked --all-targets -- -D warnings` — succès.

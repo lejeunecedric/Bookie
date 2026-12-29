@@ -18,7 +18,7 @@
 //! here where this lot adds surface; the pre-existing suites keep covering
 //! the rest. Fallback/priority code in `email::render` is untouched.
 //!
-//! NOTE: compilation is forbidden on this host (z2mini directive); this
+//! NOTE: compilation is forbidden on this host (dev-machine directive); this
 //! suite has NOT been executed here. See
 //! .planning/quick/261225-7k2-admin-templates-embedded-defaults/SUMMARY.md.
 

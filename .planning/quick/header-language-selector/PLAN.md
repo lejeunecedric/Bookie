@@ -24,7 +24,7 @@ Prochaine release Bookie, version non encore déterminée. La release v0.1.0 est
 <tasks>
   <task id="1">Écrire les tests de position, de conservation des paramètres et de navigation clavier, puis les exécuter contre l'état initial.</task>
   <task id="2">Adapter la barre et le menu avec un HTML sémantique et un style responsive, sans modifier la logique métier.</task>
-  <task id="3">Compiler et tester sur z2mini, vérifier en navigateur isolé, documenter les limites et intégrer à la prochaine release après revue.</task>
+  <task id="3">Compiler et tester sur un poste de dev, vérifier en navigateur isolé, documenter les limites et intégrer à la prochaine release après revue.</task>
 </tasks>
 
 ## Traceabilité

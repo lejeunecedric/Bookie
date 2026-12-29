@@ -14,7 +14,7 @@ verifier: independent execution verifier plus orchestrator full-gate re-run; sou
 
 **Verified:** 2026-12-18 at HEAD `e11660e` after resolution of review findings CR-01 through CR-04.
 **Method:** PROVE BY EXECUTION. The five targeted suites were run independently with output redirected to
-`/home/c/.hermes/profiles/devo/cache/scratch/bookie-phase5-verifier/`. Source assertions were inspected with
+`~/.hermes/profiles/devo/cache/scratch/bookie-phase5-verifier/`. Source assertions were inspected with
 `grep` plus 60–120-line windows only. No source file was modified and nothing was committed.
 
 **Scope note:** the planned proof surface is wiremock (`05-08-PLAN.md` line 51: live-credential tests are not in

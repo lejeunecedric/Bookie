@@ -278,57 +278,53 @@ pub struct AdminCopy {
     pub event_types_error_video_mode: &'static str,
     /// Both forms: the slug is already taken by another event type.
     pub event_types_error_slug_taken: &'static str,
-    // admin/availability.html — page-specific static copy plus the six
-    // handler-made validation error messages of the weekly and override
-    // forms (rendered through Askama's auto-escaping like every other
-    // field). The rule *values* (scope `global`/`event`, weekday names,
-    // HH:MM times), the option *values* and routes are NOT here: they
-    // pass through untranslated. The per-row update button keeps its
-    // technical `{{ rule.scope }} {{ rule.day }}` suffix literal; only
-    // the leading verb is copy.
+    // admin/availability.html — page-specific static copy plus the
+    // handler-made validation error messages of the weekly-save and
+    // date-block forms (rendered through Askama's auto-escaping like every
+    // other field). The rule *values* (scope `global`/`event`, weekday
+    // names, HH:MM times, ISO dates), the option *values*, the checkbox
+    // field names and the routes are NOT here: they pass through
+    // untranslated. Each scope renders its own pre-checked week form
+    // (REQ-A1, no-JS admin workspace).
     /// `{% block title %}` override ("Availability · Bookie admin").
     pub availability_title: &'static str,
     pub availability_heading: &'static str,
     pub availability_lede: &'static str,
     pub availability_weekly_heading: &'static str,
-    pub availability_existing_heading: &'static str,
-    /// Empty state of the weekly-rules list.
-    pub availability_empty: &'static str,
-    /// `Day`/`Start`/`End` field labels, shared by the rule rows, the
-    /// weekly form and the override form.
-    pub availability_day_label: &'static str,
+    /// `Start`/`End` field labels of the weekly forms.
     pub availability_start_label: &'static str,
     pub availability_end_label: &'static str,
-    /// Leading verb of the per-row update button; the technical
-    /// `scope`/`day` values that follow stay untranslated.
-    pub availability_update: &'static str,
-    pub availability_add_heading: &'static str,
+    /// Legend of the seven day checkboxes of each weekly form.
+    pub availability_days_label: &'static str,
+    /// Explains the replace-the-week semantics of a weekly save.
+    pub availability_weekly_hint: &'static str,
     pub availability_scope_label: &'static str,
     /// Visible labels of the scope options (values untranslated).
     pub availability_scope_global: &'static str,
     pub availability_scope_event: &'static str,
     pub availability_event_id_label: &'static str,
     pub availability_weekly_submit: &'static str,
-    pub availability_override_heading: &'static str,
-    pub availability_date_label: &'static str,
-    pub availability_kind_label: &'static str,
-    /// Visible labels of the kind options (values untranslated).
-    pub availability_kind_blocked: &'static str,
-    pub availability_kind_custom: &'static str,
-    pub availability_override_submit: &'static str,
-    // Handler-made validation errors of the weekly and override forms.
-    /// Weekly form: unparseable weekday name.
-    pub availability_error_weekday: &'static str,
+    // « Non disponible » date-range blocks (REQ-A3).
+    pub availability_blocks_heading: &'static str,
+    pub availability_block_start_label: &'static str,
+    pub availability_block_end_label: &'static str,
+    pub availability_block_add_submit: &'static str,
+    pub availability_blocks_list_heading: &'static str,
+    /// Empty state of the block list.
+    pub availability_blocks_empty: &'static str,
+    pub availability_block_delete_confirm: &'static str,
+    pub availability_block_delete_submit: &'static str,
+    // Handler-made validation errors of the weekly-save and block forms.
     /// Weekly form: unparseable HH:MM start or end.
     pub availability_error_time_range: &'static str,
-    /// Both forms: start not strictly before end.
+    /// Weekly form: start not strictly before end.
     pub availability_error_start_before_end: &'static str,
     /// Both forms: unknown scope or unknown/missing event type.
     pub availability_error_scope: &'static str,
-    /// Override form: unparseable date or unknown kind.
+    /// Block form: unparseable ISO date.
     pub availability_error_date_override: &'static str,
-    /// Override form: `custom` kind without valid start and end hours.
-    pub availability_error_custom_hours: &'static str,
+    /// Block form: end date before start date.
+    pub availability_error_block_range: &'static str,
     // admin/calendars.html — page-specific static copy plus the single
     // handler-made invalid-form error message of the add and edit forms
     // (rendered through Askama's auto-escaping like every other field).
@@ -640,30 +636,28 @@ static EN: AdminCopy = AdminCopy {
     availability_heading: "Availability",
     availability_lede: "Weekly hours and date overrides decide which slots the booking page can offer.",
     availability_weekly_heading: "Weekly hours",
-    availability_existing_heading: "Existing rules",
-    availability_empty: "No weekly rules yet. Add one below.",
-    availability_day_label: "Day",
     availability_start_label: "Start",
     availability_end_label: "End",
-    availability_update: "Update",
-    availability_add_heading: "Add or update a day",
+    availability_days_label: "Days",
+    availability_weekly_hint: "Saving applies these hours to every checked day and removes unchecked days for this scope.",
     availability_scope_label: "Scope",
     availability_scope_global: "Global",
     availability_scope_event: "Event",
     availability_event_id_label: "Event type ID",
     availability_weekly_submit: "Save weekly hours",
-    availability_override_heading: "Date override",
-    availability_date_label: "Date",
-    availability_kind_label: "Kind",
-    availability_kind_blocked: "Blocked",
-    availability_kind_custom: "Custom",
-    availability_override_submit: "Save date override",
-    availability_error_weekday: "Invalid weekday.",
+    availability_blocks_heading: "Unavailable",
+    availability_block_start_label: "First date",
+    availability_block_end_label: "Last date",
+    availability_block_add_submit: "Add block",
+    availability_blocks_list_heading: "Existing blocks",
+    availability_blocks_empty: "No unavailable blocks yet.",
+    availability_block_delete_confirm: "Delete this unavailable block? Every covered day becomes bookable again.",
+    availability_block_delete_submit: "Yes, delete",
     availability_error_time_range: "Invalid time range.",
     availability_error_start_before_end: "Start must be before end.",
     availability_error_scope: "Invalid availability scope.",
     availability_error_date_override: "Invalid date override.",
-    availability_error_custom_hours: "Custom hours require valid start and end.",
+    availability_error_block_range: "End date must not be before start date.",
     calendars_title: "Calendar connections · Bookie admin",
     calendars_heading: "Calendar connections",
     calendars_lede: "CalDAV accounts Bookie reads busy time from and writes bookings to. Credentials are write-only and never rendered back.",
@@ -870,30 +864,28 @@ static FR: AdminCopy = AdminCopy {
     availability_heading: "Disponibilités",
     availability_lede: "Les horaires hebdomadaires et les exceptions de date décident quels créneaux la page de réservation peut proposer.",
     availability_weekly_heading: "Horaires hebdomadaires",
-    availability_existing_heading: "Règles existantes",
-    availability_empty: "Aucune règle hebdomadaire pour le moment. Ajoutez-en une ci-dessous.",
-    availability_day_label: "Jour",
     availability_start_label: "Début",
     availability_end_label: "Fin",
-    availability_update: "Mettre à jour",
-    availability_add_heading: "Ajouter ou modifier un jour",
+    availability_days_label: "Jours",
+    availability_weekly_hint: "L'enregistrement applique ces horaires à chaque jour coché et supprime les jours non cochés pour cette portée.",
     availability_scope_label: "Portée",
     availability_scope_global: "Global",
     availability_scope_event: "Événement",
     availability_event_id_label: "ID du type d'événement",
     availability_weekly_submit: "Enregistrer les horaires hebdomadaires",
-    availability_override_heading: "Exception de date",
-    availability_date_label: "Date",
-    availability_kind_label: "Type",
-    availability_kind_blocked: "Bloqué",
-    availability_kind_custom: "Personnalisé",
-    availability_override_submit: "Enregistrer l'exception de date",
-    availability_error_weekday: "Jour de la semaine invalide.",
+    availability_blocks_heading: "Non disponible",
+    availability_block_start_label: "Première date",
+    availability_block_end_label: "Dernière date",
+    availability_block_add_submit: "Ajouter le bloc",
+    availability_blocks_list_heading: "Blocs existants",
+    availability_blocks_empty: "Aucun bloc d'indisponibilité pour le moment.",
+    availability_block_delete_confirm: "Supprimer ce bloc d'indisponibilité ? Chaque jour couvert redevient réservable.",
+    availability_block_delete_submit: "Oui, supprimer",
     availability_error_time_range: "Plage horaire invalide.",
     availability_error_start_before_end: "Le début doit précéder la fin.",
     availability_error_scope: "Portée de disponibilité invalide.",
     availability_error_date_override: "Exception de date invalide.",
-    availability_error_custom_hours: "Les heures personnalisées exigent un début et une fin valides.",
+    availability_error_block_range: "La date de fin ne doit pas précéder la date de début.",
     calendars_title: "Connexions calendrier · Admin Bookie",
     calendars_heading: "Connexions calendrier",
     calendars_lede: "Comptes CalDAV depuis lesquels Bookie lit les temps occupés et vers lesquels il écrit les réservations. Les identifiants sont en écriture seule et ne sont jamais réaffichés.",
@@ -1100,30 +1092,28 @@ static DE: AdminCopy = AdminCopy {
     availability_heading: "Verfügbarkeit",
     availability_lede: "Wöchentliche Zeiten und Datumsüberschreibungen bestimmen, welche Slots die Buchungsseite anbieten kann.",
     availability_weekly_heading: "Wöchentliche Zeiten",
-    availability_existing_heading: "Vorhandene Regeln",
-    availability_empty: "Noch keine wöchentlichen Regeln vorhanden. Fügen Sie unten eine hinzu.",
-    availability_day_label: "Tag",
     availability_start_label: "Beginn",
     availability_end_label: "Ende",
-    availability_update: "Aktualisieren",
-    availability_add_heading: "Tag hinzufügen oder aktualisieren",
+    availability_days_label: "Tage",
+    availability_weekly_hint: "Beim Speichern gelten diese Zeiten für jeden aktivierten Tag; nicht aktivierte Tage werden für diesen Bereich entfernt.",
     availability_scope_label: "Geltungsbereich",
     availability_scope_global: "Global",
     availability_scope_event: "Termin",
     availability_event_id_label: "Termintyp-ID",
     availability_weekly_submit: "Wöchentliche Zeiten speichern",
-    availability_override_heading: "Datumsüberschreibung",
-    availability_date_label: "Datum",
-    availability_kind_label: "Art",
-    availability_kind_blocked: "Blockiert",
-    availability_kind_custom: "Benutzerdefiniert",
-    availability_override_submit: "Datumsüberschreibung speichern",
-    availability_error_weekday: "Ungültiger Wochentag.",
+    availability_blocks_heading: "Nicht verfügbar",
+    availability_block_start_label: "Erstes Datum",
+    availability_block_end_label: "Letztes Datum",
+    availability_block_add_submit: "Block hinzufügen",
+    availability_blocks_list_heading: "Vorhandene Blöcke",
+    availability_blocks_empty: "Noch keine Sperrblöcke vorhanden.",
+    availability_block_delete_confirm: "Diesen Sperrblock löschen? Alle abgedeckten Tage werden wieder buchbar.",
+    availability_block_delete_submit: "Ja, löschen",
     availability_error_time_range: "Ungültiger Zeitbereich.",
     availability_error_start_before_end: "Der Beginn muss vor dem Ende liegen.",
     availability_error_scope: "Ungültiger Verfügbarkeits-Bereich.",
     availability_error_date_override: "Ungültige Datumsüberschreibung.",
-    availability_error_custom_hours: "Benutzerdefinierte Zeiten erfordern einen gültigen Beginn und ein gültiges Ende.",
+    availability_error_block_range: "Das Enddatum darf nicht vor dem Startdatum liegen.",
     calendars_title: "Kalenderverbindungen · Bookie Admin",
     calendars_heading: "Kalenderverbindungen",
     calendars_lede: "CalDAV-Konten, aus denen Bookie Belegungszeiten liest und in die es Buchungen schreibt. Zugangsdaten sind nur schreibbar und werden niemals zurückgegeben.",
@@ -1330,30 +1320,28 @@ static ES: AdminCopy = AdminCopy {
     availability_heading: "Disponibilidad",
     availability_lede: "Los horarios semanales y las excepciones de fecha deciden qué franjas puede ofrecer la página de reserva.",
     availability_weekly_heading: "Horarios semanales",
-    availability_existing_heading: "Reglas existentes",
-    availability_empty: "Aún no hay reglas semanales. Añade una abajo.",
-    availability_day_label: "Día",
     availability_start_label: "Inicio",
     availability_end_label: "Fin",
-    availability_update: "Actualizar",
-    availability_add_heading: "Añadir o actualizar un día",
+    availability_days_label: "Días",
+    availability_weekly_hint: "Al guardar, estos horarios se aplican a cada día marcado y los días sin marcar se eliminan para este ámbito.",
     availability_scope_label: "Ámbito",
     availability_scope_global: "Global",
     availability_scope_event: "Evento",
     availability_event_id_label: "ID del tipo de evento",
     availability_weekly_submit: "Guardar horarios semanales",
-    availability_override_heading: "Excepción de fecha",
-    availability_date_label: "Fecha",
-    availability_kind_label: "Tipo",
-    availability_kind_blocked: "Bloqueado",
-    availability_kind_custom: "Personalizado",
-    availability_override_submit: "Guardar excepción de fecha",
-    availability_error_weekday: "Día de la semana no válido.",
+    availability_blocks_heading: "No disponible",
+    availability_block_start_label: "Primera fecha",
+    availability_block_end_label: "Última fecha",
+    availability_block_add_submit: "Añadir bloque",
+    availability_blocks_list_heading: "Bloques existentes",
+    availability_blocks_empty: "Aún no hay bloques de no disponibilidad.",
+    availability_block_delete_confirm: "¿Eliminar este bloque de no disponibilidad? Cada día cubierto volverá a estar reservable.",
+    availability_block_delete_submit: "Sí, eliminar",
     availability_error_time_range: "Rango horario no válido.",
     availability_error_start_before_end: "El inicio debe ser anterior al fin.",
     availability_error_scope: "Ámbito de disponibilidad no válido.",
     availability_error_date_override: "Excepción de fecha no válida.",
-    availability_error_custom_hours: "Las horas personalizadas requieren un inicio y un fin válidos.",
+    availability_error_block_range: "La fecha de fin no debe ser anterior a la fecha de inicio.",
     calendars_title: "Conexiones de calendario · Administración de Bookie",
     calendars_heading: "Conexiones de calendario",
     calendars_lede: "Cuentas CalDAV de las que Bookie lee los tiempos ocupados y en las que escribe las reservas. Las credenciales son de solo escritura y nunca se vuelven a mostrar.",
@@ -1446,7 +1434,7 @@ mod tests {
 
     /// Every field of the table, in declaration order — keeps the
     /// non-empty sweep below honest when fields are added.
-    fn fields(c: &AdminCopy) -> [&'static str; 223] {
+    fn fields(c: &AdminCopy) -> [&'static str; 221] {
         [
             c.shell_title,
             c.skip_to_content,
@@ -1563,30 +1551,28 @@ mod tests {
             c.availability_heading,
             c.availability_lede,
             c.availability_weekly_heading,
-            c.availability_existing_heading,
-            c.availability_empty,
-            c.availability_day_label,
             c.availability_start_label,
             c.availability_end_label,
-            c.availability_update,
-            c.availability_add_heading,
+            c.availability_days_label,
+            c.availability_weekly_hint,
             c.availability_scope_label,
             c.availability_scope_global,
             c.availability_scope_event,
             c.availability_event_id_label,
             c.availability_weekly_submit,
-            c.availability_override_heading,
-            c.availability_date_label,
-            c.availability_kind_label,
-            c.availability_kind_blocked,
-            c.availability_kind_custom,
-            c.availability_override_submit,
-            c.availability_error_weekday,
+            c.availability_blocks_heading,
+            c.availability_block_start_label,
+            c.availability_block_end_label,
+            c.availability_block_add_submit,
+            c.availability_blocks_list_heading,
+            c.availability_blocks_empty,
+            c.availability_block_delete_confirm,
+            c.availability_block_delete_submit,
             c.availability_error_time_range,
             c.availability_error_start_before_end,
             c.availability_error_scope,
             c.availability_error_date_override,
-            c.availability_error_custom_hours,
+            c.availability_error_block_range,
             c.calendars_title,
             c.calendars_heading,
             c.calendars_lede,
@@ -1922,25 +1908,29 @@ mod tests {
             "Weekly hours and date overrides decide which slots the booking page can offer."
         );
         assert_eq!(en.availability_weekly_heading, "Weekly hours");
-        assert_eq!(en.availability_existing_heading, "Existing rules");
-        assert_eq!(en.availability_empty, "No weekly rules yet. Add one below.");
-        assert_eq!(en.availability_day_label, "Day");
         assert_eq!(en.availability_start_label, "Start");
         assert_eq!(en.availability_end_label, "End");
-        assert_eq!(en.availability_update, "Update");
-        assert_eq!(en.availability_add_heading, "Add or update a day");
+        assert_eq!(en.availability_days_label, "Days");
+        assert_eq!(
+            en.availability_weekly_hint,
+            "Saving applies these hours to every checked day and removes unchecked days for this scope."
+        );
         assert_eq!(en.availability_scope_label, "Scope");
         assert_eq!(en.availability_scope_global, "Global");
         assert_eq!(en.availability_scope_event, "Event");
         assert_eq!(en.availability_event_id_label, "Event type ID");
         assert_eq!(en.availability_weekly_submit, "Save weekly hours");
-        assert_eq!(en.availability_override_heading, "Date override");
-        assert_eq!(en.availability_date_label, "Date");
-        assert_eq!(en.availability_kind_label, "Kind");
-        assert_eq!(en.availability_kind_blocked, "Blocked");
-        assert_eq!(en.availability_kind_custom, "Custom");
-        assert_eq!(en.availability_override_submit, "Save date override");
-        assert_eq!(en.availability_error_weekday, "Invalid weekday.");
+        assert_eq!(en.availability_blocks_heading, "Unavailable");
+        assert_eq!(en.availability_block_start_label, "First date");
+        assert_eq!(en.availability_block_end_label, "Last date");
+        assert_eq!(en.availability_block_add_submit, "Add block");
+        assert_eq!(en.availability_blocks_list_heading, "Existing blocks");
+        assert_eq!(en.availability_blocks_empty, "No unavailable blocks yet.");
+        assert_eq!(
+            en.availability_block_delete_confirm,
+            "Delete this unavailable block? Every covered day becomes bookable again."
+        );
+        assert_eq!(en.availability_block_delete_submit, "Yes, delete");
         assert_eq!(en.availability_error_time_range, "Invalid time range.");
         assert_eq!(
             en.availability_error_start_before_end,
@@ -1952,8 +1942,8 @@ mod tests {
             "Invalid date override."
         );
         assert_eq!(
-            en.availability_error_custom_hours,
-            "Custom hours require valid start and end."
+            en.availability_error_block_range,
+            "End date must not be before start date."
         );
         assert_eq!(en.calendars_title, "Calendar connections · Bookie admin");
         assert_eq!(en.calendars_heading, "Calendar connections");
@@ -2273,36 +2263,36 @@ mod tests {
             Locale::En.admin_copy().availability_weekly_submit
         );
         assert_ne!(
-            Locale::De.admin_copy().availability_override_heading,
-            Locale::Es.admin_copy().availability_override_heading
+            Locale::De.admin_copy().availability_blocks_heading,
+            Locale::Es.admin_copy().availability_blocks_heading
         );
         assert_ne!(
-            Locale::Fr.admin_copy().availability_update,
-            Locale::En.admin_copy().availability_update
+            Locale::Fr.admin_copy().availability_weekly_hint,
+            Locale::En.admin_copy().availability_weekly_hint
         );
         assert_ne!(
-            Locale::De.admin_copy().availability_existing_heading,
-            Locale::Es.admin_copy().availability_existing_heading
+            Locale::De.admin_copy().availability_blocks_list_heading,
+            Locale::Es.admin_copy().availability_blocks_list_heading
         );
         assert_ne!(
-            Locale::Fr.admin_copy().availability_empty,
-            Locale::En.admin_copy().availability_empty
+            Locale::Fr.admin_copy().availability_blocks_empty,
+            Locale::En.admin_copy().availability_blocks_empty
         );
         assert_ne!(
-            Locale::De.admin_copy().availability_kind_blocked,
-            Locale::Es.admin_copy().availability_kind_blocked
+            Locale::De.admin_copy().availability_block_delete_submit,
+            Locale::Es.admin_copy().availability_block_delete_submit
         );
         assert_ne!(
-            Locale::Fr.admin_copy().availability_error_weekday,
-            Locale::En.admin_copy().availability_error_weekday
+            Locale::Fr.admin_copy().availability_error_block_range,
+            Locale::En.admin_copy().availability_error_block_range
         );
         assert_ne!(
             Locale::De.admin_copy().availability_error_start_before_end,
             Locale::Es.admin_copy().availability_error_start_before_end
         );
         assert_ne!(
-            Locale::Fr.admin_copy().availability_error_custom_hours,
-            Locale::En.admin_copy().availability_error_custom_hours
+            Locale::De.admin_copy().availability_block_delete_confirm,
+            Locale::Es.admin_copy().availability_block_delete_confirm
         );
         assert_ne!(
             Locale::Fr.admin_copy().calendars_heading,
