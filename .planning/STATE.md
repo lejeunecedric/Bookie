@@ -3,9 +3,9 @@ gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
 status: complete
-stopped_at: "Suivi GSD assaini (docs .planning uniquement) sur main@cb49dbe — 4 SUMMARY de lots ajoutés, REQUIREMENTS post-v1.0 documenté, revue milestone v1.0 consignée ; musl/docker toujours non vérifiés (limites d'environnement)"
-last_updated: "2026-12-29T18:54:56Z"
-last_activity: 2026-12-29 -- Nettoyage du suivi GSD (lot 261229-gsd-tracking-cleanup, docs uniquement) : STATE/REQUIREMENTS alignés sur main@cb49dbe, revue v1.0 dans .planning/v1.0-MILESTONE-REVIEW.md. Aucun code modifié, tests non ré-exécutés, aucun commit/push.
+stopped_at: "Lot REQ-A1..A3 (refonte /admin/availability) implémenté en TDD sur main local — gate fmt+clippy clean, 589/590 tests (1 échec préexistant environnement) ; commits locaux uniquement, non poussé"
+last_updated: "2026-12-29T19:18:24Z"
+last_activity: 2026-12-29 -- Lot availability-day-checkboxes-and-date-blocks (REQ-A1..A3) : refonte /admin/availability en TDD, migration 0013 block_id, i18n 4 locales ; gate fmt+clippy OK, 589/590 tests (google_401 préexistant). Commits locaux uniquement, pas de push.
 progress:
   total_phases: 8
   completed_phases: 8
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 Phase: 7 — Complete (milestone v1.0)
 Post-v1.0: quick lots shipped on main through `cb49dbe` (2026-12-29) — i18n FR/EN/DE/ES + branding + username auth (1b41664, v0.2.0), calendar.ics/CalDAV secret fixes (fd5eae6/91724e2, v0.2.1), footer + centered language selector (582c8a4/1574d43), confirmation email note removal (cb49dbe).
 Status: Milestone v1.0 complete with reservations — see `.planning/v1.0-MILESTONE-REVIEW.md` (2026-12-29).
-Last activity: 2026-12-29 -- GSD tracking cleanup (docs only), see `.planning/quick/261229-gsd-tracking-cleanup/SUMMARY.md`.
+Last activity: 2026-12-29 -- REQ-A1..A3 admin availability redesign implemented (TDD), see `.planning/quick/availability-day-checkboxes-and-date-blocks/SUMMARY.md`. Local commits only, not pushed.
 
 Progress: [██████████] 100%
 
@@ -81,7 +81,7 @@ Recent decisions affecting current work:
 
 ### Pending Todos
 
-- REQ-A1..A3 admin availability redesign (day checkboxes + « non disponible » date-range blocks, migration 0013 `block_id`): plan exists on branch `feature/messages-langues` (2 docs commits, base 1b41664 — BEHIND main, rebase needed); tasks T1–T4 not started.
+- REQ-A1..A3 admin availability redesign: IMPLEMENTED on local main 2026-12-29 (TDD; fmt+clippy clean, 589/590 tests — 1 pre-existing env failure) — awaiting human browser review + release decision; NOT pushed. Plan was rebased from `feature/messages-langues` (that branch remains unmerged: 2 docs commits, base 1b41664).
 - Verify musl cross-build on a host with musl-tools installed (scripts/build-static.sh).
 - Verify docker build/run on a docker-enabled host (Dockerfile).
 - Optional: live Radicale/provider interop proof (manual checklist docs/MANUAL-TEST-CHECKLIST.md).
@@ -111,6 +111,6 @@ Items acknowledged and carried forward from previous milestone close:
 ## Session Continuity
 
 Last session: 2026-12-29
-Stopped at: GSD tracking cleanup complete (docs only, uncommitted) — main@cb49dbe fully documented; milestone v1.0 review recorded.
-Resume file: `.planning/quick/261229-gsd-tracking-cleanup/SUMMARY.md`
-Next: user choice — (1) REQ-A1..A3 admin availability chunk (rebase plan on main first), (2) musl/docker verification on an equipped host, (3) formal milestone close-out (archive + tag) only after the versioning decision and on explicit request.
+Stopped at: REQ-A1..A3 lot complete (code + tests + docs, committed locally on main) — gate fmt+clippy clean, 589/590 tests (1 pre-existing env failure); not pushed, not deployed.
+Resume file: `.planning/quick/availability-day-checkboxes-and-date-blocks/SUMMARY.md`
+Next: user choice — (1) human browser review of /admin/availability then release decision (push/tag — explicit approval required), (2) musl/docker verification on an equipped host, (3) formal milestone close-out (archive + tag) only after the versioning decision and on explicit request.

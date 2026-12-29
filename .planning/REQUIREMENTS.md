@@ -113,7 +113,7 @@ Statuses established 2026-12-29 by direct code inspection and git history of `ma
 | Lot i18n/branding/auth | i18n FR/EN/DE/ES, logo branding, username auth, booking UI fixes | Complete | commit 1b41664, tag v0.2.0 |
 | Lot caldav-secret-protection / ics | Secret rotation/protection (calendar.ics links, CalDAV key file) | Shipped v0.2.1, open points | commits fd5eae6/91724e2, tag v0.2.1; open points in `quick/caldav-secret-protection/VERIFICATION.md` (security review, CI/CD) |
 | Lots 261229-* | Footer links to GitHub + centered language selector; removal of confirmation email activation notice | Complete | commits 582c8a4/1574d43/cb49dbe; lot SUMMARYs |
-| REQ-A1..A3 | Admin availability redesign: per-day checkboxes + « non disponible » date-range blocks (migration 0013 `block_id`) | Planned — not started | plan on unmerged branch `feature/messages-langues` (base 1b41664, behind main — rebase needed): `.planning/quick/availability-day-checkboxes-and-date-blocks/PLAN.md`, tasks T1–T4 unchecked |
+| REQ-A1..A3 | Admin availability redesign: per-day checkboxes + « non disponible » date-range blocks (migration 0013 `block_id`) | Implemented on local main 2026-12-29 (TDD; fmt+clippy clean, 589/590 tests — 1 pre-existing env failure) — NOT pushed/released | `.planning/quick/availability-day-checkboxes-and-date-blocks/{PLAN,SUMMARY}.md`; routes `/admin/availability/weekly/save`, `/admin/availability/blocks`, `/admin/availability/blocks/{id}/delete` |
 
 ## Traceability
 
