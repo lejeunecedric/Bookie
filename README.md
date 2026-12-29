@@ -44,11 +44,10 @@ Bookie runs as one Rust executable with embedded SQLite and web assets. There is
 
 ![Host dashboard: navigation bar and overview of event types, availability, calendars, email templates, bookings and troubleshooter sections](docs/screenshots/admin-dashboard.png)
 
-## Google Calendar: bridge-only
-
-Bookie has zero Google-specific code for calendar integration, stores no Google tokens and has no XOAUTH2 in v1. Use [vdirsyncer](https://vdirsyncer.pimux.nl/) or [DavX5](https://davx5.org/) to sync Google Calendar into a password-authenticated CalDAV server you control, then connect Bookie to that server. Bookie does not connect to Google directly. If a Google host returns a `401`, `bookie caldav-test` prints a bridge hint.
+## Calendar connection
 
 For Nextcloud, Radicale, Fastmail, iCloud, Infomaniak and other CalDAV servers, see the [provider guide](docs/PROVIDERS.md) for endpoints, authentication and compatibility notes.
+If you're using Google or Microsoft, you do have self-booking features available, but if you want the polished look of Bookie, you will have to find CalDAV bridges to connect to.
 
 ## Quick start
 
