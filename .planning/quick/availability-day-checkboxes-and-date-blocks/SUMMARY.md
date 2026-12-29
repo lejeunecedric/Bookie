@@ -3,7 +3,7 @@ status: complete
 ---
 # Summary — Admin disponibilités : cases à cocher par jour + blocs « non disponible » (REQ-A1..A3)
 
-Lot exécuté en mode autonome (« go yolo ») le 2026-12-29 sur `main` local (base `95cc5e2`). **Aucun push, aucun déploiement** — T4 (release) hors périmètre de la session.
+Lot exécuté en mode autonome (« go yolo ») le 2026-12-29 sur `main` local (base `95cc5e2`), puis poussé sur la branche `vibe/admin-availability-46de14` (PR#1 draft) pour revue. **Aucun déploiement effectué par l'agent** — la validation staging a été faite par l'utilisateur.
 
 ## REQ-A1 — Sélection des jours par cases à cocher : FAIT
 
@@ -45,9 +45,9 @@ Lot exécuté en mode autonome (« go yolo ») le 2026-12-29 sur `main` local (b
 
 - Pas de plafond de taille de plage de dates (formulaire admin authentifié + CSRF, cohérent avec l'existant).
 - Overrides legacy sans `block_id` invisibles dans l'UI (base uniquement).
-- **Revue navigateur manuelle non faite** dans ce sandbox (tests HTTP uniquement) — à faire sur un poste de dev avant toute release.
+- **Revue navigateur** : **validée par l'utilisateur sur son environnement de staging le 2026-12-29** (retour utilisateur, hôte non consigné dans le dépôt) ; les tests HTTP du sandbox restent la preuve automatisée.
 - T4 (release/déploiement) non exécuté — contrainte de session.
 
 ## Prochaine action
 
-Revue humaine de la page `/admin/availability` en navigateur, puis décision de release. Lot commité **localement** sur `main`, non poussé.
+Validation staging effectuée le 2026-12-29 ; prochaine étape : décision de merge de la PR#1 puis release (numéro de tag à décider — question de versionning ouverte). Branche poussée : `vibe/admin-availability-46de14`.
