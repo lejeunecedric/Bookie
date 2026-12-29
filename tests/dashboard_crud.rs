@@ -504,7 +504,7 @@ async fn availability_weekly_save_and_blocks_are_crud_managed() {
         "POST",
         "/admin/availability/weekly/save",
         Some(&format!(
-            "csrf={csrf}&scope=event&event_type_id={event_id}&day_5=on&start=10:00&end=12:00"
+            "csrf={csrf}&scope=event&event_type_id={event_id}&day_5=on&start_5=10:00&end_5=12:00"
         )),
         Some(&cookie),
     )
@@ -654,7 +654,7 @@ async fn weekly_save_replaces_the_week_only_in_its_scope() {
         "POST",
         "/admin/availability/weekly/save",
         Some(&format!(
-            "csrf={csrf}&scope=event&event_type_id={event_id}&day_5=on&start=11:00&end=13:00"
+            "csrf={csrf}&scope=event&event_type_id={event_id}&day_5=on&start_5=11:00&end_5=13:00"
         )),
         Some(&cookie),
     )
@@ -742,7 +742,7 @@ async fn weekly_save_and_blocks_reject_forged_csrf_without_writes() {
         &app,
         "POST",
         "/admin/availability/weekly/save",
-        Some("csrf=forged&scope=global&day_0=on&start=08:00&end=09:00"),
+        Some("csrf=forged&scope=global&day_0=on&start_0=08:00&end_0=09:00"),
         Some(&cookie),
     )
     .await;
@@ -870,15 +870,15 @@ async fn block_range_and_weekly_times_are_validated_without_writes() {
         ),
         (
             "/admin/availability/weekly/save",
-            format!("csrf={csrf}&scope=global&day_0=on&start=12:00&end=12:00"),
+            format!("csrf={csrf}&scope=global&day_0=on&start_0=12:00&end_0=12:00"),
         ),
         (
             "/admin/availability/weekly/save",
-            format!("csrf={csrf}&scope=global&day_0=on&start=13:00&end=12:00"),
+            format!("csrf={csrf}&scope=global&day_0=on&start_0=13:00&end_0=12:00"),
         ),
         (
             "/admin/availability/weekly/save",
-            format!("csrf={csrf}&scope=global&day_0=on&start=25:00&end=17:00"),
+            format!("csrf={csrf}&scope=global&day_0=on&start_0=25:00&end_0=17:00"),
         ),
         (
             "/admin/availability/weekly/save",
@@ -919,23 +919,25 @@ async fn availability_scope_is_validated_without_writes_or_sql_errors() {
     let invalid_requests = [
         (
             "/admin/availability/weekly/save",
-            format!("csrf={csrf}&scope=tenant&day_0=on&start=08:00&end=09:00"),
+            format!("csrf={csrf}&scope=tenant&day_0=on&start_0=08:00&end_0=09:00"),
         ),
         (
             "/admin/availability/weekly/save",
-            format!("csrf={csrf}&scope=event&day_0=on&start=08:00&end=09:00"),
+            format!("csrf={csrf}&scope=event&day_0=on&start_0=08:00&end_0=09:00"),
         ),
         (
             "/admin/availability/weekly/save",
-            format!("csrf={csrf}&scope=event&event_type_id=&day_0=on&start=08:00&end=09:00"),
+            format!("csrf={csrf}&scope=event&event_type_id=&day_0=on&start_0=08:00&end_0=09:00"),
         ),
         (
             "/admin/availability/weekly/save",
-            format!("csrf={csrf}&day_0=on&start=08:00&end=09:00"),
+            format!("csrf={csrf}&day_0=on&start_0=08:00&end_0=09:00"),
         ),
         (
             "/admin/availability/weekly/save",
-            format!("csrf={csrf}&scope=event&event_type_id=999999&day_0=on&start=08:00&end=09:00"),
+            format!(
+                "csrf={csrf}&scope=event&event_type_id=999999&day_0=on&start_0=08:00&end_0=09:00"
+            ),
         ),
         (
             "/admin/availability/blocks",
@@ -997,7 +999,7 @@ async fn availability_scope_is_validated_without_writes_or_sql_errors() {
         "POST",
         "/admin/availability/weekly/save",
         Some(&format!(
-            "csrf={csrf}&scope=global&event_type_id={event_id}&day_0=on&start=08:00&end=09:00"
+            "csrf={csrf}&scope=global&event_type_id={event_id}&day_0=on&start_0=08:00&end_0=09:00"
         )),
         Some(&cookie),
     )

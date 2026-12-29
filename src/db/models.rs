@@ -380,9 +380,13 @@ pub async fn date_overrides_all<'e, E: Executor<'e, Database = Sqlite>>(
 }
 
 /// Global overrides plus the event's overrides, keyed by host-zone date.
-/// The event row wins for a date present in both scopes; unrelated events and
-/// other dates never affect this event. Both display and submission use this
-/// same domain read before calling the unchanged availability engine.
+/// D3 (issue #2 / phase 7.1, decided 2026-12-29): deterministic priority —
+/// (1) `blocked` beats `custom` whatever the scope; (2) at equal kind the
+/// event's exception beats the global one; (3) exact ties (same kind and
+/// scope, legacy duplicates) go to the most recent row (highest id).
+/// Unrelated events and other dates never affect this event. Display,
+/// booking submission and the admin troubleshooter all use this same domain
+/// read, so the priority rule applies identically everywhere.
 pub async fn date_overrides_for_event<'e, E: Executor<'e, Database = Sqlite>>(
     exec: E,
     event_type_id: i64,
@@ -397,18 +401,71 @@ pub async fn date_overrides_for_event<'e, E: Executor<'e, Database = Sqlite>>(
     .await
     .map_err(DbError::from)?;
 
-    let mut merged = BTreeMap::<NaiveDate, DateOverride>::new();
+    let mut merged: BTreeMap<NaiveDate, (DateOverride, (u8, u8, i64))> = BTreeMap::new();
     for row in rows {
         let Some(override_) = row.to_override() else {
             continue;
         };
-        if (row.event_type_id.is_none() || row.event_type_id == Some(event_type_id))
-            && (row.event_type_id == Some(event_type_id) || !merged.contains_key(&override_.date))
-        {
-            merged.insert(override_.date, override_);
+        let kind_rank: u8 = match override_.kind {
+            OverrideKind::Blocked => 1,
+            OverrideKind::Custom => 0,
+        };
+        let scope_rank: u8 = if row.event_type_id == Some(event_type_id) {
+            1
+        } else {
+            0
+        };
+        let rank = (kind_rank, scope_rank, row.id);
+        let replace = match merged.get(&override_.date) {
+            Some((_, current)) => rank > *current,
+            None => true,
+        };
+        if replace {
+            merged.insert(override_.date, (override_, rank));
         }
     }
-    Ok(merged.into_values().collect())
+    Ok(merged
+        .into_values()
+        .map(|(override_, _)| override_)
+        .collect())
+}
+
+/// D1 (issue #2 / phase 7.1): app metadata key-value store (bootstrap flag).
+pub async fn meta_get(pool: &SqlitePool, key: &str) -> Result<Option<String>> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT value FROM app_meta WHERE key = ?")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .map_err(DbError::from)?;
+    Ok(row.map(|(value,)| value))
+}
+
+/// D1: insert-or-replace an app metadata value.
+pub async fn meta_set(pool: &SqlitePool, key: &str, value: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO app_meta (key, value) VALUES (?, ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(pool)
+    .await
+    .map_err(DbError::from)?;
+    Ok(())
+}
+
+/// D1: true when availability data already exists (existing installation).
+/// Used at boot to avoid re-seeding — and thus wiping — admin-owned data.
+pub async fn availability_data_exists(pool: &SqlitePool) -> Result<bool> {
+    let (rows,): (i64,) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM event_types) \
+         + (SELECT COUNT(*) FROM availability_rules) \
+         + (SELECT COUNT(*) FROM date_overrides)",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(DbError::from)?;
+    Ok(rows > 0)
 }
 
 /// Active bookings whose derived UTC range overlaps `[from, to)` — the busy

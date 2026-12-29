@@ -877,11 +877,11 @@ async fn availability_page_follows_locale_with_authenticated_session() {
                 ),
                 ("weekly heading", "id=\"av-weekly-title\">Weekly hours</h2>"),
                 ("days label", ">Days</legend>"),
-                ("start label", ">Start</label>"),
-                ("end label", ">End</label>"),
+                ("start label", "aria-label=\"Start"),
+                ("end label", "aria-label=\"End"),
                 (
                     "weekly hint",
-                    "Saving applies these hours to every checked day and removes unchecked days for this scope.",
+                    "Each checked day keeps its own hours; unchecked days are removed for this scope.",
                 ),
                 ("scope label", ">Scope</label>"),
                 ("event id label", ">Event type ID</label>"),
@@ -910,11 +910,11 @@ async fn availability_page_follows_locale_with_authenticated_session() {
                     "id=\"av-weekly-title\">Horaires hebdomadaires</h2>",
                 ),
                 ("days label", ">Jours</legend>"),
-                ("start label", ">Début</label>"),
-                ("end label", ">Fin</label>"),
+                ("start label", "aria-label=\"Début"),
+                ("end label", "aria-label=\"Fin"),
                 (
                     "weekly hint",
-                    "L&#39;enregistrement applique ces horaires à chaque jour coché et supprime les jours non cochés pour cette portée.",
+                    "Chaque jour coché conserve ses propres horaires ; les jours non cochés sont supprimés pour cette portée.",
                 ),
                 ("scope label", ">Portée</label>"),
                 ("event id label", ">ID du type d&#39;événement</label>"),
@@ -952,11 +952,11 @@ async fn availability_page_follows_locale_with_authenticated_session() {
                     "id=\"av-weekly-title\">Wöchentliche Zeiten</h2>",
                 ),
                 ("days label", ">Tage</legend>"),
-                ("start label", ">Beginn</label>"),
-                ("end label", ">Ende</label>"),
+                ("start label", "aria-label=\"Beginn"),
+                ("end label", "aria-label=\"Ende"),
                 (
                     "weekly hint",
-                    "Beim Speichern gelten diese Zeiten für jeden aktivierten Tag; nicht aktivierte Tage werden für diesen Bereich entfernt.",
+                    "Jeder aktivierte Tag behält seine eigenen Zeiten; nicht aktivierte Tage werden für diesen Bereich entfernt.",
                 ),
                 ("scope label", ">Geltungsbereich</label>"),
                 ("event id label", ">Termintyp-ID</label>"),
@@ -991,11 +991,11 @@ async fn availability_page_follows_locale_with_authenticated_session() {
                     "id=\"av-weekly-title\">Horarios semanales</h2>",
                 ),
                 ("days label", ">Días</legend>"),
-                ("start label", ">Inicio</label>"),
-                ("end label", ">Fin</label>"),
+                ("start label", "aria-label=\"Inicio"),
+                ("end label", "aria-label=\"Fin"),
                 (
                     "weekly hint",
-                    "Al guardar, estos horarios se aplican a cada día marcado y los días sin marcar se eliminan para este ámbito.",
+                    "Cada día marcado conserva sus propios horarios; los días sin marcar se eliminan para este ámbito.",
                 ),
                 ("scope label", ">Ámbito</label>"),
                 ("event id label", ">ID del tipo de evento</label>"),
@@ -1033,15 +1033,7 @@ async fn availability_page_follows_locale_with_authenticated_session() {
                 .contains("action=\"/admin/availability/weekly/save\"")
         );
         assert!(page.body.contains("action=\"/admin/availability/blocks\""));
-        for name in [
-            "csrf",
-            "scope",
-            "event_type_id",
-            "start",
-            "end",
-            "start_date",
-            "end_date",
-        ] {
+        for name in ["csrf", "scope", "event_type_id", "start_date", "end_date"] {
             assert!(
                 page.body.contains(&format!("name=\"{name}\"")),
                 "field {name} {lang}"
@@ -1051,6 +1043,13 @@ async fn availability_page_follows_locale_with_authenticated_session() {
             assert!(
                 page.body.contains(&format!("name=\"day_{index}\"")),
                 "checkbox day_{index} {lang}"
+            );
+        }
+        for index in 0..7 {
+            assert!(
+                page.body.contains(&format!("name=\"start_{index}\""))
+                    && page.body.contains(&format!("name=\"end_{index}\"")),
+                "per-day hours inputs {index} {lang}"
             );
         }
         for value in ["global", "event"] {
@@ -1090,7 +1089,7 @@ async fn availability_page_follows_locale_with_authenticated_session() {
                 "<h1>Availability</h1>",
                 "Weekly hours and date overrides",
                 ">Days</legend>",
-                "Saving applies these hours",
+                "Each checked day keeps its own hours",
                 ">Save weekly hours</button>",
                 ">Unavailable</h2>",
                 ">First date</label>",
@@ -2098,17 +2097,17 @@ async fn availability_validation_errors_follow_locale_with_authenticated_post() 
     let scenarios: [(&str, &str, &str); 6] = [
         (
             "/admin/availability/weekly/save",
-            "scope=global&day_0=on&start=25:00&end=17:00",
+            "scope=global&day_0=on&start_0=25:00&end_0=17:00",
             "Invalid time range.",
         ),
         (
             "/admin/availability/weekly/save",
-            "scope=global&day_0=on&start=17:00&end=09:00",
+            "scope=global&day_0=on&start_0=17:00&end_0=09:00",
             "Start must be before end.",
         ),
         (
             "/admin/availability/weekly/save",
-            "scope=tenant&day_0=on&start=09:00&end=17:00",
+            "scope=tenant&day_0=on&start_0=09:00&end_0=17:00",
             "Invalid availability scope.",
         ),
         (
@@ -2221,7 +2220,7 @@ async fn availability_validation_errors_follow_locale_with_authenticated_post() 
         &app,
         "POST",
         "/admin/availability/weekly/save",
-        Some("csrf=forged&scope=global&day_0=on&start=09:00&end=17:00"),
+        Some("csrf=forged&scope=global&day_0=on&start_0=09:00&end_0=17:00"),
         Some(&format!("{session}; bookie_lang=fr")),
     )
     .await;
