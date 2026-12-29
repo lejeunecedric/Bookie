@@ -29,6 +29,11 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 5: Calendar Write-Back Saga** - Confirmed bookings appear on the host's CalDAV calendar with ETag discipline and compensation (completed 2026-12-18)
 - [x] **Phase 6: Host Dashboard & Admin Auth** - Single-admin login and CRUD over event types, availability, calendars, templates; booking list; troubleshooter (completed 2026-12-18)
 - [x] **Phase 7: Packaging & Deploy Proof** - musl static binaries (x86_64 + aarch64), FROM scratch container, /healthz, systemd + deploy/backup docs (completed 2026-12-19; musl build + docker build NOT verified — no musl-gcc/docker in environment)
+- [ ] **Phase 8: SMTP Configuration Page in Admin** - Dashboard-only sending account configuration with protected credentials and test-send validation; execute after current work is finished.
+- [ ] **Phase 9: Add to Calendar Email Links** - Confirmation emails offer Google Calendar and Microsoft Outlook links alongside .ics.
+- [ ] **Phase 10: Confirmation Page Design Pass** - Apply an impeccable.style design pass to the public booking confirmation page.
+- [ ] **Phase 11: Booking Page Design Pass** - Polish the public booking page, right-align the language selector with the card and remove redundant host and duration copy.
+- [ ] **Phase 12: Markdown Template Messages & Admin Footer** - Render template messages as Markdown and remove the self-hosted scheduling tagline from the admin footer.
 
 ## Phase Details
 
@@ -156,10 +161,77 @@ UI hint: yes
 **Plans**:
 - [x] 07-01-PLAN.md — Packaging & Deploy Proof: /healthz, webpki-roots TLS, build script, Dockerfile, systemd, deploy docs (wave 1)
 
+### Phase 8: SMTP Configuration Page in Admin
+**Goal:** The host manages the SMTP sending account (host, port, sender email, username, password) exclusively through the admin dashboard, with a test-send button. Execute after current work is finished.
+**Mode:** mvp
+**Depends on**: Phase 6
+**Requirements:** MAIL-06, SEC-04
+**Supersedes:** The TOML/env SMTP configuration portion of MAIL-04; email-type and template settings remain in scope.
+UI hint: yes
+**Success Criteria** (what must be TRUE):
+  1. The dashboard configures SMTP host, port, sender email, username and password; credentials are protected at rest, never rendered back or logged.
+  2. SMTP runtime configuration comes exclusively from the dashboard, with no TOML/env fallback; the plan specifies a safe migration for existing installations and documents the change.
+  3. A test-send button sends a real test email and reports actionable errors without exposing credentials.
+  4. Changing the sending account preserves the outbox; queued emails use the current transport without a restart.
+**Plans**: (none yet)
+
+### Phase 9: Add to Calendar Email Links
+**Goal:** A booking confirmation email lets the recipient add the meeting to Google Calendar or Microsoft Outlook.
+**Mode:** mvp
+**Depends on**: Phase 4
+**Requirements:** MAIL-07
+UI hint: yes
+**Success Criteria** (what must be TRUE):
+  1. The confirmation email presents clearly labeled Google Calendar and Microsoft Outlook add-to-calendar links, usable in HTML and accessible as links in the text alternative.
+  2. Each link opens a prefilled event with the correct title, start and end times, timezone, and available meeting details; special characters are encoded safely.
+  3. Existing .ics delivery remains available; calendar links reveal no booking-management secrets and require no Google or Microsoft API integration.
+  4. Tests cover generated links, event times including timezone transitions, escaping, and email rendering.
+**Plans**: (none yet)
+
+### Phase 10: Confirmation Page Design Pass
+**Goal:** Apply an impeccable.style pass to the public post-booking confirmation screen, using the supplied screenshot as the starting point and preserving Bookie's identity and functionality. Execute after current work is finished.
+**Mode:** mvp
+**Depends on:** Phase 3
+**Requirements:** CONF-01
+UI hint: yes
+**Success Criteria** (what must be TRUE):
+  1. The confirmation message, event title and booking details have a clear visual hierarchy with polished spacing, typography, alignment and contrast; optional video and notes are handled cleanly.
+  2. Add-to-calendar (.ics), reschedule, cancel and return actions remain clear and functional, including secret-protected links; email status messaging accurately reflects the actual state.
+  3. The page works across mobile and desktop, supported languages and branding configurations; keyboard navigation, focus visibility and accessible contrast are verified.
+  4. Verify the rendered page in a browser at mobile and desktop sizes and run relevant UI and booking regression tests.
+**Plans**: (none yet); create a UI design contract during phase planning.
+
+### Phase 11: Booking Page Design Pass
+**Goal:** Apply an impeccable.style pass to the public booking and slot-selection page shown in the user's screenshot, after current work is finished.
+**Mode:** mvp
+**Depends on:** Phase 2
+**Requirements:** PUBUI-01
+**Design decision:** Align the language selector's right edge with the booking card's right edge, overriding any conflicting earlier selector-placement plan for this page; account for branding on either side without overlap.
+UI hint: yes
+**Success Criteria** (what must be TRUE):
+  1. The language selector aligns with the card's right edge on desktop and mobile, remains usable when open, and does not overlap branding or content, including long names and wide logos.
+  2. Remove redundant repetitions of the host's name and meeting duration illustrated by the screenshot, without hard-coding the example name or duration; retain essential information and respect configurable event titles and descriptions across supported languages.
+  3. Refine hierarchy, typography, spacing, date strip and slot-selection presentation while preserving timezone selection, availability states, booking behavior and accessibility.
+  4. Verify actual browser rendering at desktop and mobile widths, across branding configurations and languages, and run relevant UI and booking regression tests.
+**Plans**: (none yet); create a UI design contract during phase planning.
+
+### Phase 12: Markdown Template Messages & Admin Footer
+**Goal:** Render template messages as Markdown and simplify the admin footer, after current work is finished.
+**Mode:** mvp
+**Depends on:** Phase 6
+**Requirements:** TMPL-01, DASH-04
+UI hint: yes
+**Success Criteria** (what must be TRUE):
+  1. Identify the template-message surfaces in scope during planning; render Markdown formatting, including paragraphs, emphasis and links, consistently in the relevant output and preview, without losing template-variable substitution.
+  2. HTML rendering and substituted values are safe against injection, including unsafe links and raw HTML; existing templates and plain-text alternatives remain readable, with migration or compatibility behavior documented and tested.
+  3. Remove the tagline « · espace de planification auto-hébergé » from the admin footer, retain the admin label and apply equivalent removal in supported languages.
+  4. Test template rendering, variables, unsafe input, translations and the admin footer; verify affected views in a browser.
+**Plans**: (none yet)
+
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
+Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
@@ -170,6 +242,11 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7
 | 5. Calendar Write-Back Saga | 8/8 | Complete    | 2026-12-18 |
 | 6. Host Dashboard & Admin Auth | 4/4 | Complete    | 2026-12-18 |
 | 7. Packaging & Deploy Proof | 1/1 | Complete*   | 2026-12-19 |
+| 8. SMTP Configuration Page in Admin | 0/0 | Planned | — |
+| 9. Add to Calendar Email Links | 0/0 | Planned | — |
+| 10. Confirmation Page Design Pass | 0/0 | Planned | — |
+| 11. Booking Page Design Pass | 0/0 | Planned | — |
+| 12. Markdown Template Messages & Admin Footer | 0/0 | Planned | — |
 
 \* Phase 7 complete with documented caveats: musl cross-build and docker build were NOT verified (no musl-gcc/docker in environment). /healthz, webpki-roots TLS wiring, systemd unit, and deploy docs are fully verified.
 

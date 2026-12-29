@@ -52,12 +52,27 @@
 - [x] **MAIL-03**: Reminder emails (24 h and 1 h before) are sent idempotently — no double-send after process restart
 - [x] **MAIL-04**: SMTP is configured via TOML/env (:587 authenticated submission, rustls); each email type can be enabled/disabled and its template customized
 - [x] **MAIL-05**: All outbound side effects (email, calendar writes, reminders) go through a durable SQLite outbox with status/attempts/next_retry_at — never inline in a request
+- [ ] **MAIL-06**: Host configures the SMTP sending account (host, port, sender email, username, password) exclusively through the admin dashboard; a test-send button validates delivery. Plan migration from existing TOML/env configuration without retaining it as a runtime fallback; protect credentials at rest and never expose them in logs or the UI.
+- [ ] **MAIL-07**: Booking confirmation emails provide add-to-calendar links for Google Calendar and Microsoft Outlook with the booking details, while retaining the existing .ics option.
+
+### Confirmation UI (CONF)
+
+- [ ] **CONF-01**: Apply an impeccable.style design pass to the public booking confirmation page, preserving its functionality, accessibility, responsive behavior and translations.
+
+### Public Booking UI (PUBUI)
+
+- [ ] **PUBUI-01**: Apply an impeccable.style pass to the public booking page; align the language selector with the booking card's right edge and avoid repetitive host and duration information while preserving important details and functionality.
+
+### Template Messages (TMPL)
+
+- [ ] **TMPL-01**: Render template messages as Markdown with safe HTML output, preserving existing content and template variables; identify the applicable message surfaces during planning.
 
 ### Dashboard (DASH)
 
 - [x] **DASH-01**: Host can CRUD event types, availability rules + overrides, calendar connections, and email templates
 - [x] **DASH-02**: Host can browse bookings with statuses and calendar-sync warnings
 - [x] **DASH-03**: Availability troubleshooter explains "why is this slot/day unavailable" via engine reason codes
+- [ ] **DASH-04**: Remove the self-hosted scheduling tagline from the admin footer, retaining the Bookie admin label and applying the change consistently to supported languages.
 
 ### Deploy & Ops (DEPLOY)
 
@@ -132,9 +147,15 @@
 | MAIL-03 | Phase 4 | Complete |
 | MAIL-04 | Phase 4 | Complete |
 | MAIL-05 | Phase 4 | Complete |
+| MAIL-06 | Phase 8 | Planned |
+| MAIL-07 | Phase 9 | Planned |
+| CONF-01 | Phase 10 | Planned |
+| PUBUI-01 | Phase 11 | Planned |
+| TMPL-01 | Phase 12 | Planned |
 | DASH-01 | Phase 6 | Complete |
 | DASH-02 | Phase 6 | Complete |
 | DASH-03 | Phase 6 | Complete |
+| DASH-04 | Phase 12 | Planned |
 | DEPLOY-01 | Phase 7 | Complete* |
 | DEPLOY-02 | Phase 7 | Complete* |
 | DEPLOY-03 | Phase 7 | Complete |
