@@ -141,3 +141,84 @@ async fn htmx_book_redirect_carries_secret() {
     let secret = location.split("?s=").nth(1).unwrap();
     assert_eq!(secret.len(), 32, "secret must be 32 hex chars");
 }
+
+/// Extract the href of the first anchor whose URL contains `needle`.
+/// (Local to this file — tests/common/mod.rs is off-limits.)
+fn extract_href(body: &str, needle: &str) -> String {
+    let mut rest = body;
+    while let Some(start) = rest.find("href=\"") {
+        rest = &rest[start + "href=\"".len()..];
+        let end = rest.find('"').expect("unterminated href");
+        let url = &rest[..end];
+        if url.contains(needle) {
+            return url.to_string();
+        }
+        rest = &rest[end..];
+    }
+    panic!("no href containing {needle:?} found in body");
+}
+
+/// SEC-01/D-17 regression: a reschedule ROTATES the confirmation secret.
+/// The success page's .ics href carries the fresh ?s= (GET → 200
+/// text/calendar); the PRE-reschedule secret is dead (GET → 404) — old links
+/// die with the move.
+#[tokio::test]
+async fn reschedule_rotates_secret_and_ics_link() {
+    let cfg = test_runtime_config();
+    let store = memory_store_seeded(&cfg).await;
+    let app = router_for(store.clone(), cfg);
+
+    // Book slot 10:00 → confirmation Location carries the ORIGINAL secret.
+    let form = "name=Alice+Smith&email=alice%40example.com&slot=2026-12-07T10:00:00";
+    let (status, _, location) = post_form(&app, "/h/host/30min/book", form).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = location.expect("Location header");
+    let old_secret = location.split("?s=").nth(1).unwrap().to_string();
+
+    // Confirmation page → reschedule link (token flow).
+    let (status, body) = get(&app, &location).await;
+    assert_eq!(status, StatusCode::OK);
+    let reschedule_url = extract_href(&body, "/reschedule?t=");
+
+    // POST the move via the token flow → 200 inline success page.
+    let form = "name=Alice+Smith&email=alice%40example.com&slot=2026-12-07T10:30:00";
+    let (status, success, _) = post_form(&app, &reschedule_url, form).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        success.contains("Your meeting has been rescheduled"),
+        "rescheduled banner missing"
+    );
+
+    // The success page's .ics href carries the FRESH secret (rotated, D-17).
+    let ics_href = extract_href(&success, "calendar.ics");
+    assert!(ics_href.contains("?s="), "ics href must carry ?s=");
+    let new_secret = ics_href.split("?s=").nth(1).unwrap();
+    assert_ne!(
+        new_secret, old_secret,
+        "reschedule must rotate the confirmation secret"
+    );
+
+    // GET the href as rendered → 200 with text/calendar.
+    let (status, headers, body) = get_with_headers(&app, &ics_href, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let content_type = headers
+        .get("content-type")
+        .expect("content-type header")
+        .to_str()
+        .unwrap();
+    assert!(
+        content_type.starts_with("text/calendar"),
+        "ics content-type must be text/calendar, got {content_type}"
+    );
+    assert!(body.contains("BEGIN:VCALENDAR"), "ics content");
+
+    // Same path with the PRE-reschedule secret → 404 (old links die, D-17).
+    let ics_path = ics_href.split('?').next().unwrap();
+    let old_ics_url = format!("{ics_path}?s={old_secret}");
+    let (status, _, _) = get_with_headers(&app, &old_ics_url, &[]).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "pre-reschedule secret must be dead after the move"
+    );
+}

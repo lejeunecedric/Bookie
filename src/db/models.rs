@@ -309,18 +309,27 @@ pub async fn booking_by_id_and_secret<'e, E: Executor<'e, Database = Sqlite>>(
 
 /// SEC-01: rotate the confirmation secret hash (a reschedule mints a fresh
 /// one so the inline success render can link the .ics with a valid ?s=).
+/// Runs inside the move tx right after move_booking_in_place locked the row,
+/// so exactly one row must be affected — anything else is a bug, not a race:
+/// fail loudly (booking id only, never the secret — TM-P3-03).
 pub async fn rotate_confirm_secret<'e, E: Executor<'e, Database = Sqlite>>(
     exec: E,
     booking_id: i64,
     confirm_secret_hash: &str,
 ) -> Result<()> {
-    sqlx::query("UPDATE bookings SET confirm_secret_hash = ? WHERE id = ?")
+    let result = sqlx::query("UPDATE bookings SET confirm_secret_hash = ? WHERE id = ?")
         .bind(confirm_secret_hash)
         .bind(booking_id)
         .execute(exec)
         .await
-        .map(|_| ())
-        .map_err(DbError::from)
+        .map_err(DbError::from)?;
+    if result.rows_affected() != 1 {
+        return Err(DbError::Sqlx(sqlx::Error::Protocol(format!(
+            "rotate_confirm_secret: expected 1 row for booking {booking_id}, got {}",
+            result.rows_affected()
+        ))));
+    }
+    Ok(())
 }
 
 /// Global weekly rules (event_type_id IS NULL). Per-event custom hours are

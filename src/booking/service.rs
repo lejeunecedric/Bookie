@@ -280,7 +280,6 @@ pub async fn book(
 /// The reschedule move outcome (04-02, D-17): the moved booking + the fresh
 /// plaintext token pair (PD-27: one issuance path — the success render shows
 /// these links; the old links die with the move).
-#[derive(Debug)]
 pub struct RescheduledBooking {
     pub row: BookingRow,
     pub reschedule_token: String,
@@ -288,6 +287,22 @@ pub struct RescheduledBooking {
     /// SEC-01: fresh plaintext confirmation secret (hash stored in the move
     /// tx) — the inline success render needs it for the .ics link's `?s=`.
     pub confirm_secret: String,
+}
+
+/// TM-P3-03: hand-written REDACTED Debug (no derive) — the struct carries the
+/// plaintext confirm_secret + token pair, and BookingRow's derived Debug would
+/// print attendee data, so only the booking id is shown and every secret is
+/// masked. The Debug bound itself is load-bearing: service tests call
+/// `.expect_err()` on `reschedule(...)` results, which requires it.
+impl std::fmt::Debug for RescheduledBooking {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RescheduledBooking")
+            .field("booking_id", &self.row.id)
+            .field("reschedule_token", &"[REDACTED]")
+            .field("cancel_token", &"[REDACTED]")
+            .field("confirm_secret", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Reschedule move errors: the token gate (PD-29 distinct states / 404 for
@@ -487,8 +502,9 @@ pub async fn reschedule(
         );
     }
 
-    // 5. In-place move (same booking_id; status/attendee/email/secret
-    //    untouched). rows_affected == 0 → a concurrent cancel won the race.
+    // 5. In-place move (same booking_id; status/attendee/email untouched —
+    //    the confirm secret is rotated in step 5b). rows_affected == 0 →
+    //    a concurrent cancel won the race.
     let moved = match models::move_booking_in_place(
         &mut *tx,
         booking_id,
