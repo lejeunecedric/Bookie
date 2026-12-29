@@ -1,7 +1,7 @@
 # Phase 1: Walking Skeleton — End-to-End Booking - Pattern Map
 
 **Mapped:** 2026-11-20
-**Analog repos:** `/home/c/Projects/Dev/MoriNet` (single crate, lib+bin, axum 0.8 + sqlx 0.8 + SQLite WAL + TOML config), `/home/c/Projects/Dev/SaussuNet` (cargo workspace: `saussunet-core` lib + `saussunet` bin, same stack family)
+**Analog repos:** `~/Projects/Dev/MoriNet` (single crate, lib+bin, axum 0.8 + sqlx 0.8 + SQLite WAL + TOML config), `~/Projects/Dev/SaussuNet` (cargo workspace: `saussunet-core` lib + `saussunet` bin, same stack family)
 **Files analyzed:** 20 (Phase 1 scope of the ARCHITECTURE.md folder sketch)
 **Analogs found:** 12 role-match / 20 — 8 surfaces are NO ANALOG (see final section)
 
@@ -365,7 +365,7 @@ Flagged for planner decision — none are hard blockers:
 
 ## Metadata
 
-**Analog search scope:** `/home/c/Projects/Dev/MoriNet/src` (24 files), `/home/c/Projects/Dev/MoriNet/migrations` (14), `/home/c/Projects/Dev/SaussuNet/crates/*/src` + `tests` (excl. target), both `Cargo.toml` sets, both `migrations/` dirs.
+**Analog search scope:** `~/Projects/Dev/MoriNet/src` (24 files), `~/Projects/Dev/MoriNet/migrations` (14), `~/Projects/Dev/SaussuNet/crates/*/src` + `tests` (excl. target), both `Cargo.toml` sets, both `migrations/` dirs.
 **Files scanned:** ~60 (grep-anchored reads on ~15 key files)
 **Pattern extraction date:** 2026-11-20
 **Method note:** `gsd-sdk query agent-skills gsd-pattern-mapper` returned empty; structure follows the pattern-mapper agent spec output format (`agents/gsd-pattern-mapper.md`).

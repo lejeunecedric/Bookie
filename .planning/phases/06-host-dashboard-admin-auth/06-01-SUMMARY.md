@@ -24,4 +24,4 @@ requirements_completed: [AUTH-01, AUTH-02]
 
 ## Deviations
 
-- The local demo config `.bookie-z2mini-demo.toml` is intentionally untracked and excluded from commits.
+- The local demo config `.bookie-demo.toml` is intentionally untracked and excluded from commits.

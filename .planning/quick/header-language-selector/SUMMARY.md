@@ -10,7 +10,7 @@ status: complete
 - **REQ-HL-01** (position opposée au logo) : FAIT — menu `<details class="lang-switch">` dans `templates/slot.html` ; dispositions logo à gauche/droite/absent couvertes par les vérifications navigateur documentées dans VERIFICATION.md.
 - **REQ-HL-02** (menu dépliable vertical accessible clavier, lisible mobile, FR/EN/DE/ES) : FAIT — 4 liens `?lang=…` avec `hreflang`, ouverture par espace vérifiée à 320 px et 1366 px (VERIFICATION.md).
 - **REQ-HL-03** (préservation langue/date/fuseau/paramètres de liens à jeton) : FAIT — liens no-JS portant `lang_prefix` (pairs de requête pré-encodées) ; tests de conservation documentés dans VERIFICATION.md.
-- **REQ-HL-04** (vérifications croisées + pas de mise en production avant revue) : FAIT pour la partie vérification — `cargo fmt --check`, `clippy --locked --all-targets -- -D warnings`, `cargo test --locked` en succès sur copie isolée z2mini, tests ciblés `header_language` (4), `branding` (27), `i18n_admin` (15), `i18n_public` (17), contrôles navigateur 320/1366 px. L'intégration a ensuite eu lieu sur `main` (voir ci-dessous). Le statut de déploiement en production n'a pas été évalué dans ce lot.
+- **REQ-HL-04** (vérifications croisées + pas de mise en production avant revue) : FAIT pour la partie vérification — `cargo fmt --check`, `clippy --locked --all-targets -- -D warnings`, `cargo test --locked` en succès sur copie isolée (poste de dev), tests ciblés `header_language` (4), `branding` (27), `i18n_admin` (15), `i18n_public` (17), contrôles navigateur 320/1366 px. L'intégration a ensuite eu lieu sur `main` (voir ci-dessous). Le statut de déploiement en production n'a pas été évalué dans ce lot.
 
 ## Intégration sur main (attestée par git)
 

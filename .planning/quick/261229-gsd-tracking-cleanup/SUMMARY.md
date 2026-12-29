@@ -31,7 +31,7 @@ status: complete
 - Le validateur GSD-Vibe continue de signaler des avertissements de **format** qui sont des faux positifs pour ce dépôt, documentés ici plutôt que « corrigés » (les corriger imposerait de restructurer tout l'historique `.planning`) :
   - `invalid_phase_dir` sur `999.1-kmeet-...` : le validateur n'accepte pas les phases décimales ; la numérotation 999.1 est référencée dans ROADMAP/STATE et l'historique — renommage hors périmètre.
   - `no_requirements` / `no_roadmap_phases` / `missing_context` / `missing_plan` : le validateur attend des identifiants `REQ-NNN`, des titres `## Phase NN` et des fichiers `CONTEXT.md`/`PLAN.md` non préfixés ; Bookie suit le format GSD original (IDs `AUTH-01`…, titres `### Phase N:`, artefacts préfixés `NN-...`).
-- Constats corrigés par rapport à l'état des lieux initial : le lot 261225-7k2 et les correctifs REQ-B1/B2 sont bien **livrés sur main** (1b41664) — l'hypothèse initiale « travail resté local sur z2mini » était fausse pour ces lots ; du travail local non publié peut néanmoins exister sur z2mini (worktree `Bookie-langues`), non visible depuis ce clone.
+- Constats corrigés par rapport à l'état des lieux initial : le lot 261225-7k2 et les correctifs REQ-B1/B2 sont bien **livrés sur main** (1b41664) — l'hypothèse initiale « travail resté local sur le poste de dev » était fausse pour ces lots ; du travail local non publié peut néanmoins exister sur le poste de dev (worktree dédié), non visible depuis un clone GitHub.
 
 ## Prochaine action
 

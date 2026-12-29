@@ -3,7 +3,7 @@ status: complete
 ---
 # Summary — Refresh résiduel au changement de jour + lien de retour 404
 
-> SUMMARY rédigé a posteriori le 2026-12-29 (lot `261229-gsd-tracking-cleanup`). Le PLAN constatait les deux défauts « non corrigés » lors de sa revue lecture seule (worktree `Bookie-langues`) ; les correctifs sont présents sur `main@cb49dbe`, livrés via le commit `1b41664` « feat: i18n FR/EN/DE/ES, branding, username auth, date fix, secure error links and slot-panel OOB refresh ». Preuves vérifiées par inspection directe du code le 2026-12-29 ; la suite de tests n'a pas été ré-exécutée.
+> SUMMARY rédigé a posteriori le 2026-12-29 (lot `261229-gsd-tracking-cleanup`). Le PLAN constatait les deux défauts « non corrigés » lors de sa revue lecture seule (worktree dédié) ; les correctifs sont présents sur `main@cb49dbe`, livrés via le commit `1b41664` « feat: i18n FR/EN/DE/ES, branding, username auth, date fix, secure error links and slot-panel OOB refresh ». Preuves vérifiées par inspection directe du code le 2026-12-29 ; la suite de tests n'a pas été ré-exécutée.
 
 ## REQ-B1 — Lien de retour des pages d'erreur fonctionnel : FAIT
 

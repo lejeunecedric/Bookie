@@ -94,7 +94,7 @@ Recent decisions affecting current work:
 - Phase 7: musl cross-build NOT verified — `x86_64-linux-musl-gcc` and `aarch64-linux-musl-gcc` not found; no root to install musl-tools. Build script provided.
 - Phase 7: docker build/run NOT verified — docker binary absent from environment. Dockerfile statically reviewed only.
 - Phase 2/5: live-provider manual testing (iCloud/Fastmail/Google bridge) cannot be fully automated — needs a documented manual checklist as exit criterion.
-- Branch `feature/messages-langues` is unmerged and based on 1b41664 (behind main); unpublished local work may exist on z2mini (worktree `Bookie-langues`) — NOT visible from a fresh GitHub clone; do not assume it is on GitHub.
+- Branch `feature/messages-langues` is unmerged and based on 1b41664 (behind main); unpublished local work may exist on the dev machine (dedicated worktree) — NOT visible from a fresh GitHub clone; do not assume it is on GitHub.
 
 ## Deferred Items
 

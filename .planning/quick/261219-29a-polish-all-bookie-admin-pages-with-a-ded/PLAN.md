@@ -66,7 +66,7 @@ critique.md, audit.md (read as design reference only; no scripts run).
 5. **Gates** — `cargo fmt --check`, `cargo clippy --all-targets -- -D
    warnings`, `cargo test` (full suite; report genuine counts).
 6. **Browser verification** — throwaway config + temp DB on a distinct port
-   (never `.bookie-z2mini-demo.toml`, never the running LAN demo, test-only
+   (never `.bookie-demo.toml`, never the running LAN demo, test-only
    password), real server output fetched with curl, rendered with headless
    Firefox at 1280px and 390px (menu closed and, via a test-only fixture copy
    with `open`, menu open), screenshots critiqued against craft-floor and
@@ -79,7 +79,7 @@ critique.md, audit.md (read as design reference only; no scripts run).
 - Do not revert the uncommitted dashboard navigation / troubleshoot fixes;
   the shell supersedes the dashboard's inline nav while keeping every link
   and the passing test.
-- Do not touch credentials, `.bookie-z2mini-demo.toml`; no commit, push,
+- Do not touch credentials, `.bookie-demo.toml`; no commit, push,
   publish, or LAN demo restart.
 - Preserve route behavior, form contracts, CSRF, askama auto-escaping, HX
   hooks (public), and all public booking/email UI.

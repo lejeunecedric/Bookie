@@ -45,7 +45,7 @@ Lot exécuté en mode autonome (« go yolo ») le 2026-12-29 sur `main` local (b
 
 - Pas de plafond de taille de plage de dates (formulaire admin authentifié + CSRF, cohérent avec l'existant).
 - Overrides legacy sans `block_id` invisibles dans l'UI (base uniquement).
-- **Revue navigateur manuelle non faite** dans ce sandbox (tests HTTP uniquement) — à faire sur z2mini avant toute release.
+- **Revue navigateur manuelle non faite** dans ce sandbox (tests HTTP uniquement) — à faire sur un poste de dev avant toute release.
 - T4 (release/déploiement) non exécuté — contrainte de session.
 
 ## Prochaine action
