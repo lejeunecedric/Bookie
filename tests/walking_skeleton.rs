@@ -131,14 +131,21 @@ async fn end_to_end_booking() {
     assert_eq!(status, axum::http::StatusCode::SEE_OTHER, "PRG redirect");
     let location = location.expect("303 has a Location header");
 
-    // confirmation shows the attendee + the D-05 email-pending note
+    // confirmation shows the attendee + the booking controls; the D-05
+    // email-activation note is gone
     let (status, body) = get(&app, &location).await;
     assert_eq!(status, axum::http::StatusCode::OK, "confirmation 200");
     assert!(body.contains("Alice Smith"), "confirmation shows attendee");
     assert!(
-        body.contains("A confirmation email will arrive"),
-        "D-05 email-pending note present"
+        !body.contains("A confirmation email will arrive"),
+        "D-05 email-activation note must be absent"
     );
+    for control in ["Add to calendar", "Reschedule", "Cancel"] {
+        assert!(
+            body.contains(control),
+            "confirmation control {control:?} preserved"
+        );
+    }
 
     // read-back: the booked slot is gone from the slot page
     let (status, body) = get(&app, "/h/host/30min").await;
@@ -434,9 +441,15 @@ async fn confirmation_video_attendees_ics_and_foreign_404() {
         "jitsi video link; body:\n{body}"
     );
     assert!(
-        body.contains("A confirmation email will arrive at alice@example.com"),
-        "D-05 note with the attendee email"
+        !body.contains("A confirmation email will arrive"),
+        "D-05 email-activation note must be absent"
     );
+    for control in ["Add to calendar", "Reschedule", "Cancel"] {
+        assert!(
+            body.contains(control),
+            "confirmation control {control:?} preserved"
+        );
+    }
 
     // Host-zone default: no host parenthetical when zones match.
     let (status, body) = get(&app, &location).await;

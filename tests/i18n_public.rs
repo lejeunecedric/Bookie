@@ -719,6 +719,24 @@ fn assert_lang(body: &str, locale: Locale) {
 
 // ── GET confirmation page ─────────────────────────────────────────────────
 
+/// The removed D-05 email-activation notice, hardcoded per locale (it is
+/// no longer in the copy.rs catalog): the confirmation page must stay
+/// free of it in every language.
+fn removed_email_note(locale: Locale) -> &'static str {
+    match locale {
+        Locale::En => "A confirmation email will arrive at {email} once the host enables email.",
+        Locale::Fr => {
+            "Un e-mail de confirmation arrivera à {email} une fois que l'hôte aura activé les e-mails."
+        }
+        Locale::De => {
+            "Eine Bestätigungs-E-Mail wird an {email} gesendet, sobald der Gastgeber E-Mail aktiviert."
+        }
+        Locale::Es => {
+            "Un correo de confirmación llegará a {email} cuando el anfitrión active el correo."
+        }
+    }
+}
+
 #[tokio::test]
 async fn confirmation_page_renders_translated_copy_and_preserves_data() {
     for locale in Locale::ALL {
@@ -759,9 +777,10 @@ async fn confirmation_page_renders_translated_copy_and_preserves_data() {
         );
         assert_copy(&body, &when, "when line", locale);
 
-        // Computed texts (filled at render time in public.rs).
-        let email_note = fill_markers(copy.confirm_email_note, &[("email", ATTENDEE_EMAIL)]);
-        assert_copy(&body, &email_note, "confirm email note", locale);
+        // The D-05 email-activation notice is removed: absent in every
+        // locale, while the booking controls below stay rendered.
+        let email_note = fill_markers(removed_email_note(locale), &[("email", ATTENDEE_EMAIL)]);
+        assert_absent(&body, &email_note, "confirm email note", locale);
         assert_copy(
             &body,
             &format!(">{}</a>", copy.add_to_calendar),

@@ -18,7 +18,6 @@
   {% if let Some(banner) = banner %}
   <p class="notice" role="status">{{ banner }}</p>
   {% endif %}
-  <p class="muted">{{ confirm_email_note }}</p>
   <p>
     <a href="{{ reschedule_url }}">{{ t.reschedule_link }}</a> ·
     <a href="{{ cancel_url }}">{{ t.cancel_link }}</a>

@@ -484,8 +484,6 @@ pub struct ConfirmationView {
     pub banner: Option<String>,
     /// Visitor-locale copy table (resolved by the `locale` middleware).
     pub t: &'static PublicCopy,
-    /// `confirm_email_note` filled with the attendee email.
-    pub confirm_email_note: String,
     /// `back_to_host_page` filled with the host display name.
     pub back_to_host_page: String,
 }
@@ -1631,10 +1629,6 @@ pub async fn reschedule_submit(
                 ),
                 banner: Some(copy.rescheduled_banner.to_string()),
                 t: copy,
-                confirm_email_note: fill(
-                    copy.confirm_email_note,
-                    &[("email", &res.row.attendee_email)],
-                ),
                 back_to_host_page: fill(
                     copy.back_to_host_page,
                     &[("host", &state.cfg.host.display_name)],
@@ -2098,10 +2092,6 @@ async fn confirmation_view(
         cancel_url,
         banner: None,
         t: copy,
-        confirm_email_note: fill(
-            copy.confirm_email_note,
-            &[("email", &booking.attendee_email)],
-        ),
         back_to_host_page: fill(
             copy.back_to_host_page,
             &[("host", &state.cfg.host.display_name)],
