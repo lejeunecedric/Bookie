@@ -263,18 +263,19 @@ async fn debug_output_never_contains_password() {
 }
 
 #[tokio::test]
-async fn migration_version_count_is_fourteen() {
+async fn migration_version_count_is_fifteen() {
     // 06-01 adds 0010 (admin sessions); 06-02 adds 0011 (email overrides);
     // quick task 261225-brand-logo adds 0012 (host branding);
     // quick task availability-day-checkboxes-and-date-blocks adds 0013
     // (date_overrides.block_id for « non disponible » ranges);
-    // phase 7.1 (issue #2) adds 0014 (app_meta bootstrap flag, D1).
+    // phase 7.1 (issue #2) adds 0014 (app_meta bootstrap flag, D1);
+    // phase 8 task 08-02 adds 0015 (dashboard-owned SMTP singleton).
     let store = Store::connect_memory().await.unwrap();
     let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM _sqlx_migrations")
         .fetch_one(store.pool())
         .await
         .unwrap();
-    assert_eq!(count, 14, "expected exactly 14 embedded migrations");
+    assert_eq!(count, 15, "expected exactly 15 embedded migrations");
 }
 
 /// 02-03 (D-12): discovered calendars are seeded with `check_busy = 1`
@@ -353,8 +354,9 @@ async fn boot_with_unresolvable_caldav_warns_and_continues() {
         "https://caldav.example.com/dav/",
         "fixture-secret",
     )];
+    let legacy_smtp = fc.smtp.clone();
     let cfg = resolve(fc).expect("config resolves (unresolvable caldav host only warns)");
-    let (store, _cfg) = bookie::boot_open(cfg)
+    let (store, _cfg, _smtp_manager) = bookie::boot_open(cfg, legacy_smtp)
         .await
         .expect("boot must not fail on an unresolvable CalDAV host (D-13 corrected fact)");
     let (conns,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM calendar_connections")
@@ -386,8 +388,9 @@ async fn boot_discovery_failure_persists_last_error() {
         "https://caldav.example.com/dav/",
         "fixture-secret",
     )];
+    let legacy_smtp = fc.smtp.clone();
     let cfg = resolve(fc).expect("config resolves (unresolvable caldav host only warns)");
-    let (store, _cfg) = bookie::boot_open(cfg)
+    let (store, _cfg, _smtp_manager) = bookie::boot_open(cfg, legacy_smtp)
         .await
         .expect("boot must not fail on an unreachable CalDAV host");
     let (last_error,): (Option<String>,) =

@@ -108,9 +108,16 @@ async fn drain_sends_due_confirmation_e2e() {
     );
 
     let now = fixed_now();
-    let report = drain_once(&pool, &*mail, &NoopWriter, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &verified_snapshot(mail.clone()),
+        &NoopWriter,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.processed, 1);
     assert_eq!(report.sent, 1);
     assert_eq!(report.failed, 0);
@@ -163,9 +170,16 @@ async fn failed_send_retries_with_backoff() {
     let t0 = fixed_now();
 
     // Attempt 1 fails → pending, next_retry_at = t0 + 60 s.
-    let report = drain_once(&pool, &*fake, &NoopWriter, &cfg, t0, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &verified_snapshot(fake.clone()),
+        &NoopWriter,
+        &cfg,
+        t0,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.sent, 0);
     assert_eq!(report.failed, 1);
     assert_eq!(fake.count(), 0, "failed send records nothing");
@@ -182,7 +196,7 @@ async fn failed_send_retries_with_backoff() {
     // 30 s later the row is not due: the pass must skip it entirely.
     let report = drain_once(
         &pool,
-        &*fake,
+        &verified_snapshot(fake.clone()),
         &NoopWriter,
         &cfg,
         t0 + Duration::seconds(30),
@@ -196,9 +210,16 @@ async fn failed_send_retries_with_backoff() {
     // Attempts 2–4: offsets 300 s / 900 s / 3600 s from each failure.
     let mut t = t0 + Duration::seconds(60);
     for (i, offset) in [300, 900, 3600].into_iter().enumerate() {
-        let report = drain_once(&pool, &*fake, &NoopWriter, &cfg, t, DRAIN_LIMIT)
-            .await
-            .expect("drain pass");
+        let report = drain_once(
+            &pool,
+            &verified_snapshot(fake.clone()),
+            &NoopWriter,
+            &cfg,
+            t,
+            DRAIN_LIMIT,
+        )
+        .await
+        .expect("drain pass");
         assert_eq!(report.failed, 1, "attempt {}", i + 2);
         t += Duration::seconds(offset);
         let row = confirmation_row(&pool, booking_id).await;
@@ -231,15 +252,29 @@ async fn dead_after_max_attempts() {
     // previous row's next_retry_at.
     let mut t = fixed_now();
     for offset in [60, 300, 900, 3600] {
-        drain_once(&pool, &*fake, &NoopWriter, &cfg, t, DRAIN_LIMIT)
-            .await
-            .expect("drain pass");
+        drain_once(
+            &pool,
+            &verified_snapshot(fake.clone()),
+            &NoopWriter,
+            &cfg,
+            t,
+            DRAIN_LIMIT,
+        )
+        .await
+        .expect("drain pass");
         t += Duration::seconds(offset);
     }
     // Fifth attempt at t → dead.
-    let report = drain_once(&pool, &*fake, &NoopWriter, &cfg, t, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &verified_snapshot(fake.clone()),
+        &NoopWriter,
+        &cfg,
+        t,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.dead, 1);
     assert_eq!(report.sent, 0);
     assert_eq!(fake.count(), 0);
@@ -259,7 +294,7 @@ async fn dead_after_max_attempts() {
     fake.set_failure(false);
     let report = drain_once(
         &pool,
-        &*fake,
+        &verified_snapshot(fake.clone()),
         &NoopWriter,
         &cfg,
         t + Duration::hours(1),
@@ -301,10 +336,12 @@ async fn claim_race_single_send() {
     }
 
     let fake = fake_transport();
+    let snapshot_a = verified_snapshot(fake.clone());
+    let snapshot_b = verified_snapshot(fake.clone());
     // Both passes race over the same three rows.
     let (a, b) = tokio::join!(
-        drain_once(&pool, &*fake, &NoopWriter, &cfg, now, DRAIN_LIMIT),
-        drain_once(&pool, &*fake, &NoopWriter, &cfg, now, DRAIN_LIMIT),
+        drain_once(&pool, &snapshot_a, &NoopWriter, &cfg, now, DRAIN_LIMIT),
+        drain_once(&pool, &snapshot_b, &NoopWriter, &cfg, now, DRAIN_LIMIT),
     );
     let a = a.expect("pass a");
     let b = b.expect("pass b");
@@ -349,9 +386,16 @@ async fn drain_limit_bounded() {
     }
 
     let fake = fake_transport();
-    let report = drain_once(&pool, &*fake, &NoopWriter, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &verified_snapshot(fake.clone()),
+        &NoopWriter,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.processed, DRAIN_LIMIT as usize);
     assert_eq!(report.sent, DRAIN_LIMIT as usize);
     assert_eq!(fake.count(), DRAIN_LIMIT as usize);
@@ -362,9 +406,16 @@ async fn drain_limit_bounded() {
     );
 
     // A second pass drains the remainder.
-    let report2 = drain_once(&pool, &*fake, &NoopWriter, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("second pass");
+    let report2 = drain_once(
+        &pool,
+        &verified_snapshot(fake.clone()),
+        &NoopWriter,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("second pass");
     assert_eq!(report2.processed, 5);
     assert_eq!(pending_count(&pool).await, 0);
 }
@@ -396,7 +447,7 @@ async fn single_flight_no_stack() {
         gate_task
             .try_drain(
                 &pool_task,
-                &*gated,
+                &verified_snapshot(gated.clone()),
                 &NoopWriter,
                 &cfg_task,
                 now,
@@ -411,7 +462,14 @@ async fn single_flight_no_stack() {
     // A concurrent caller gets None — it does NOT run a second pass.
     let fake = fake_transport();
     let outcome = gate
-        .try_drain(&pool, &*fake, &NoopWriter, &cfg, now, DRAIN_LIMIT)
+        .try_drain(
+            &pool,
+            &verified_snapshot(fake.clone()),
+            &NoopWriter,
+            &cfg,
+            now,
+            DRAIN_LIMIT,
+        )
         .await
         .expect("contending call");
     assert!(outcome.is_none(), "already running — no stacked pass");

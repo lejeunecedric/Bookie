@@ -94,7 +94,8 @@ async fn fixture(secret: Option<&str>) -> CronFixture {
         clock: fixed_now,
         rate: Arc::new(RateState::default()),
         login_rate: Arc::new(RateState::default()),
-        mail: mail.clone(),
+        smtp_manager: smtp_manager_for(mail.clone()),
+        smtp_admin: Arc::new(bookie::http::admin::smtp::SmtpAdminState::default()),
         calendar_writer: Arc::new(NoopWriter),
         drain_gate: gate.clone(),
     };
@@ -210,8 +211,15 @@ async fn already_running_under_contention() {
     let cfg = fx.cfg.clone();
     let now = fixed_now();
     let task = tokio::spawn(async move {
-        gate.try_drain(&pool, &*gated, &NoopWriter, &cfg, now, DRAIN_LIMIT)
-            .await
+        gate.try_drain(
+            &pool,
+            &verified_snapshot(gated.clone()),
+            &NoopWriter,
+            &cfg,
+            now,
+            DRAIN_LIMIT,
+        )
+        .await
     });
     handle.entered_rx.recv().await.expect("send started");
 

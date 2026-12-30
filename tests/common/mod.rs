@@ -20,6 +20,8 @@ use bookie::config::{
 };
 use bookie::db::{Store, models};
 use bookie::email::drain::DrainGate;
+use bookie::email::manager::{ManagerSnapshot, SmtpManager};
+use bookie::email::settings::SmtpSettings;
 use bookie::http::middleware::RateState;
 use bookie::http::{AppState, build_router};
 
@@ -174,6 +176,36 @@ impl CalendarProvider for FakeProvider {
     }
 }
 
+/// Build the same frozen snapshot shape used in production, with a fake
+/// transport and an explicit canonical sender/verification flag.
+pub fn snapshot_with_sender(
+    mail: Arc<dyn SmtpTransport>,
+    sender: &str,
+    verified: bool,
+) -> ManagerSnapshot {
+    let settings = SmtpSettings::new(
+        "smtp.example.com".into(),
+        587,
+        sender.into(),
+        None,
+        None,
+        false,
+        verified,
+    )
+    .expect("synthetic smtp settings");
+    ManagerSnapshot::with_transport(settings, mail)
+}
+
+/// Verified fake snapshot: email delivery is enabled with a canonical FROM.
+pub fn verified_snapshot(mail: Arc<dyn SmtpTransport>) -> ManagerSnapshot {
+    snapshot_with_sender(mail, "book@example.com", true)
+}
+
+/// AppState manager backed by the same coherent verified fake snapshot.
+pub fn smtp_manager_for(mail: Arc<dyn SmtpTransport>) -> Arc<SmtpManager> {
+    Arc::new(SmtpManager::new(verified_snapshot(mail)))
+}
+
 /// 02-03 seam: the same production router with an injected provider — the
 /// CaldavProvider acceptance tests drive the real provider through it.
 pub fn router_with_calendar(
@@ -189,18 +221,19 @@ pub fn router_with_calendar(
         rate: Arc::new(RateState::default()),
         login_rate: Arc::new(RateState::default()),
         // 04-06 seam: booking requests never send SMTP (seeding only,
-        // PD-39), so the default builders inject a recording fake; the
-        // drain/cron tests use router_with_mail to observe sends.
-        mail: Arc::new(FakeTransport::default()),
+        // PD-39), so default builders install a verified manager around a
+        // recording fake; drain/cron tests use router_with_mail to observe sends.
+        smtp_manager: smtp_manager_for(Arc::new(FakeTransport::default())),
+        smtp_admin: Arc::new(bookie::http::admin::smtp::SmtpAdminState::default()),
         calendar_writer: Arc::new(NoopWriter),
         drain_gate: Arc::new(DrainGate::new()),
     };
     build_router(state)
 }
 
-/// 04-06 seam: the same production router with an OBSERVABLE mail fake —
-/// drain/cron tests inject their own Arc<FakeTransport> and assert on
-/// recorded sends (ROADMAP criterion 4: visitor requests never send).
+/// 04-06 seam: the same production router with an observable transport fake —
+/// drain/cron tests inject their own Arc<FakeTransport> through smtp_manager_for
+/// and assert on recorded sends (ROADMAP criterion 4: visitor requests never send).
 pub fn router_with_mail(
     store: Arc<Store>,
     cfg: Arc<RuntimeConfig>,
@@ -213,7 +246,8 @@ pub fn router_with_mail(
         clock: fixed_now,
         rate: Arc::new(RateState::default()),
         login_rate: Arc::new(RateState::default()),
-        mail,
+        smtp_manager: smtp_manager_for(mail),
+        smtp_admin: Arc::new(bookie::http::admin::smtp::SmtpAdminState::default()),
         calendar_writer: Arc::new(NoopWriter),
         drain_gate: Arc::new(DrainGate::new()),
     };

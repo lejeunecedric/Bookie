@@ -25,6 +25,8 @@ use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use common::*;
 use sqlx::sqlite::SqlitePool;
 
+const ORGANIZER: &str = "host@example.test";
+
 /// DATETIME_FMT string for a fixed instant (the store layer's format).
 fn fmt(now: DateTime<Utc>) -> String {
     now.format(DATETIME_FMT).to_string()
@@ -195,11 +197,9 @@ async fn seed_writeback_calendar(store: &bookie::db::Store) -> String {
     cal_url.to_string()
 }
 
-/// The saga's cfg: the shared test config with a concrete organizer.
+/// The saga's cfg: the organizer is supplied explicitly at each call site.
 fn saga_cfg() -> RuntimeConfig {
-    let mut cfg = test_runtime_config();
-    cfg.smtp.from = "host@example.test".into();
-    cfg
+    test_runtime_config()
 }
 
 /// An OutboxRow as the drain's claim would leave it (status 'sending',
@@ -280,7 +280,7 @@ async fn saga_create_stores_pointer_and_done() {
     });
     let row = sending_row(1, booking_id, "calendar_create", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     assert_eq!(outcome, SagaOutcome::Done);
     assert_eq!(
         writer.calls(),
@@ -319,7 +319,7 @@ async fn cancelled_booking_blocks_create_but_allows_delete() {
     let create_writer = FakeWriter::new();
     let create_row = sending_row(1, booking_id, "calendar_create", now);
     assert_eq!(
-        execute_calendar_row(&pool, &create_writer, &cfg, &create_row, now).await,
+        execute_calendar_row(&pool, &create_writer, &cfg, &create_row, now, ORGANIZER).await,
         SagaOutcome::Dead("booking cancelled".to_string())
     );
     assert!(create_writer.calls().is_empty());
@@ -328,7 +328,7 @@ async fn cancelled_booking_blocks_create_but_allows_delete() {
     delete_writer.script_delete(WriteOutcome::Written { etag: None });
     let delete_row = sending_row(2, booking_id, "calendar_delete", now);
     assert_eq!(
-        execute_calendar_row(&pool, &delete_writer, &cfg, &delete_row, now).await,
+        execute_calendar_row(&pool, &delete_writer, &cfg, &delete_row, now, ORGANIZER).await,
         SagaOutcome::Done
     );
     assert_eq!(delete_writer.calls().len(), 1);
@@ -344,7 +344,7 @@ async fn saga_create_without_etag_keeps_href_without_etag() {
     writer.script_create(WriteOutcome::Written { etag: None });
     let row = sending_row(1, booking_id, "calendar_create", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     assert_eq!(outcome, SagaOutcome::Done);
 
     let (href, etag): (Option<String>, Option<String>) =
@@ -377,7 +377,7 @@ async fn saga_update_without_etag_does_not_store_empty_etag() {
     writer.script_update(WriteOutcome::Written { etag: None });
     let row = sending_row(1, booking_id, "calendar_update", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     assert_eq!(outcome, SagaOutcome::Done);
 
     let (stored_href, etag): (Option<String>, Option<String>) =
@@ -409,7 +409,7 @@ async fn saga_create_conflict_falls_through_to_update() {
     });
     let row = sending_row(1, booking_id, "calendar_create", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     assert_eq!(outcome, SagaOutcome::Done);
     let calls = writer.calls();
     assert_eq!(calls.len(), 3, "create, read_etag, update: {calls:?}");
@@ -451,7 +451,7 @@ async fn saga_update_412_rereads_then_retries_once() {
     });
     let row = sending_row(1, booking_id, "calendar_update", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     assert_eq!(outcome, SagaOutcome::Done);
     let calls = writer.calls();
     assert_eq!(
@@ -497,7 +497,7 @@ async fn saga_update_412_second_failure_is_retry() {
     writer.script_update(WriteOutcome::PreconditionFailed);
     let row = sending_row(1, booking_id, "calendar_update", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     match outcome {
         SagaOutcome::Retry(class) => assert!(!class.is_empty(), "sanitized class"),
         other => panic!("expected Retry, got {other:?}"),
@@ -522,7 +522,7 @@ async fn saga_update_event_gone_recreates() {
     });
     let row = sending_row(1, booking_id, "calendar_update", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     assert_eq!(outcome, SagaOutcome::Done);
     let calls = writer.calls();
     assert_eq!(calls.len(), 3, "update, read_etag, create: {calls:?}");
@@ -557,7 +557,7 @@ async fn saga_delete_404_clears_pointer_and_done() {
     writer.script_delete(WriteOutcome::NotFound);
     let row = sending_row(1, booking_id, "calendar_delete", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     assert_eq!(outcome, SagaOutcome::Done);
     assert_eq!(writer.calls().len(), 1, "one delete call, no re-read");
     assert!(
@@ -578,7 +578,7 @@ async fn saga_delete_without_pointer_is_noop_done() {
     let writer = FakeWriter::new();
     let row = sending_row(1, booking_id, "calendar_delete", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     assert_eq!(outcome, SagaOutcome::Done);
     assert!(
         writer.calls().is_empty(),
@@ -596,7 +596,7 @@ async fn saga_failed_write_is_retry_with_sanitized_class() {
     writer.script_create(WriteOutcome::Failed("server_error".to_string()));
     let row = sending_row(1, booking_id, "calendar_create", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     match outcome {
         SagaOutcome::Retry(class) => assert_eq!(class, "server_error"),
         other => panic!("expected Retry, got {other:?}"),
@@ -620,7 +620,7 @@ async fn saga_unknown_kind_dead_letters() {
     let writer = FakeWriter::new();
     let row = sending_row(1, booking_id, "calendar_bogus", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     match outcome {
         SagaOutcome::Dead(class) => assert_eq!(class, "unknown calendar kind"),
         other => panic!("expected Dead, got {other:?}"),
@@ -639,7 +639,7 @@ async fn saga_writeback_disabled_is_retry() {
     let writer = FakeWriter::new();
     let row = sending_row(1, booking_id, "calendar_create", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     match outcome {
         SagaOutcome::Retry(class) => assert_eq!(class, "calendar write-back disabled"),
         other => panic!("expected Retry, got {other:?}"),
@@ -655,7 +655,7 @@ async fn saga_booking_gone_is_dead() {
     let writer = FakeWriter::new();
     let row = sending_row(1, 999_999, "calendar_create", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     match outcome {
         SagaOutcome::Dead(class) => assert_eq!(class, "booking gone"),
         other => panic!("expected Dead, got {other:?}"),
@@ -677,9 +677,16 @@ async fn create_flow_puts_inm_star_and_stores_pointer() {
     });
     let mail = fake_transport();
 
-    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &snapshot_with_sender(mail.clone(), ORGANIZER, true),
+        &writer,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.processed, 1);
     assert_eq!(report.calendar_done, 1);
     assert_eq!(report.sent, 0);
@@ -719,9 +726,16 @@ async fn create_conflict_falls_through_to_update() {
     });
     let mail = fake_transport();
 
-    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &snapshot_with_sender(mail.clone(), ORGANIZER, true),
+        &writer,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.calendar_done, 1);
     let calls = writer.calls();
     assert_eq!(calls.len(), 3, "create, read_etag, update: {calls:?}");
@@ -765,9 +779,16 @@ async fn update_412_rereads_then_retries_once() {
     });
     let mail = fake_transport();
 
-    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &snapshot_with_sender(mail.clone(), ORGANIZER, true),
+        &writer,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.calendar_done, 1);
     let calls = writer.calls();
     assert_eq!(calls.len(), 3, "update, read_etag, one retry: {calls:?}");
@@ -809,9 +830,16 @@ async fn update_412_second_failure_backs_off() {
     writer.script_update(WriteOutcome::PreconditionFailed);
     let mail = fake_transport();
 
-    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &snapshot_with_sender(mail.clone(), ORGANIZER, true),
+        &writer,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.failed, 1);
     assert_eq!(report.calendar_failed, 1);
     let row = outbox_row(&pool, booking_id, "calendar_update").await;
@@ -840,9 +868,16 @@ async fn update_412_event_gone_recreates() {
     });
     let mail = fake_transport();
 
-    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &snapshot_with_sender(mail.clone(), ORGANIZER, true),
+        &writer,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.calendar_done, 1);
     let calls = writer.calls();
     assert_eq!(calls.len(), 3, "update, read_etag, create: {calls:?}");
@@ -875,9 +910,16 @@ async fn delete_404_is_success() {
     writer.script_delete(WriteOutcome::NotFound);
     let mail = fake_transport();
 
-    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &snapshot_with_sender(mail.clone(), ORGANIZER, true),
+        &writer,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.calendar_done, 1);
     assert_eq!(writer.calls().len(), 1);
     assert_eq!(
@@ -907,9 +949,16 @@ async fn failed_write_never_touches_booking_status() {
 
     for attempt in 1..=outbox::MAX_ATTEMPTS {
         writer.script_create(WriteOutcome::Failed("server_error".to_string()));
-        let report = drain_once(&pool, &*mail, &writer, &cfg, t, DRAIN_LIMIT)
-            .await
-            .expect("drain pass");
+        let report = drain_once(
+            &pool,
+            &snapshot_with_sender(mail.clone(), ORGANIZER, true),
+            &writer,
+            &cfg,
+            t,
+            DRAIN_LIMIT,
+        )
+        .await
+        .expect("drain pass");
         assert_eq!(report.processed, 1, "attempt {attempt}");
         if attempt < outbox::MAX_ATTEMPTS {
             assert_eq!(report.failed, 1, "attempt {attempt}");
@@ -943,7 +992,7 @@ async fn saga_delete_without_etag_sends_plain_delete() {
     writer.script_delete(WriteOutcome::Written { etag: None });
     let row = sending_row(1, booking_id, "calendar_delete", now);
 
-    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now).await;
+    let outcome = execute_calendar_row(&pool, &writer, &cfg, &row, now, ORGANIZER).await;
     assert_eq!(outcome, SagaOutcome::Done);
     assert_eq!(writer.calls(), vec![format!("delete:{href}@none")]);
 }
@@ -958,9 +1007,16 @@ async fn unknown_calendar_kind_dead_letters() {
     let writer = FakeWriter::new();
     let mail = fake_transport();
 
-    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &snapshot_with_sender(mail.clone(), ORGANIZER, true),
+        &writer,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.dead, 1);
     assert_eq!(report.calendar_failed, 1);
     assert!(writer.calls().is_empty());
@@ -981,9 +1037,16 @@ async fn writeback_disabled_resolves_honestly() {
     let mut t = now;
 
     for attempt in 1..=outbox::MAX_ATTEMPTS {
-        let report = drain_once(&pool, &*mail, &writer, &cfg, t, DRAIN_LIMIT)
-            .await
-            .expect("drain pass");
+        let report = drain_once(
+            &pool,
+            &snapshot_with_sender(mail.clone(), ORGANIZER, true),
+            &writer,
+            &cfg,
+            t,
+            DRAIN_LIMIT,
+        )
+        .await
+        .expect("drain pass");
         assert_eq!(report.processed, 1, "attempt {attempt}");
         if attempt == 1 {
             let row = outbox_row(&pool, booking_id, "calendar_create").await;
@@ -1018,9 +1081,16 @@ async fn email_kinds_still_route_to_smtp() {
     writer.script_create(WriteOutcome::Written { etag: None });
     let mail = fake_transport();
 
-    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &snapshot_with_sender(mail.clone(), ORGANIZER, true),
+        &writer,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.processed, 2);
     assert_eq!(report.sent, 1);
     assert_eq!(report.calendar_done, 1);
@@ -1048,9 +1118,16 @@ async fn noop_writer_disabled_resolves_honestly() {
     let writer = NoopWriter;
     let mail = fake_transport();
 
-    let report = drain_once(&pool, &*mail, &writer, &cfg, now, DRAIN_LIMIT)
-        .await
-        .expect("drain pass");
+    let report = drain_once(
+        &pool,
+        &snapshot_with_sender(mail.clone(), ORGANIZER, true),
+        &writer,
+        &cfg,
+        now,
+        DRAIN_LIMIT,
+    )
+    .await
+    .expect("drain pass");
     assert_eq!(report.calendar_failed, 1);
     let row = outbox_row(&pool, booking_id, "calendar_create").await;
     assert_eq!(row.status, "pending");

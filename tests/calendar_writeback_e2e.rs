@@ -46,7 +46,7 @@ const FIXTURE_PASSWORD: &str = "fixture-secret-e2e";
 /// base64("fixture-user:fixture-secret-e2e") — the exact Basic value
 /// reqwest emits for the fixture credentials (computed offline, pinned).
 const EXPECTED_AUTH: &str = "Basic Zml4dHVyZS11c2VyOmZpeHR1cmUtc2VjcmV0LWUyZQ==";
-/// The saga's organizer comes from cfg.smtp.from (D-30).
+/// The saga's organizer comes from the drain snapshot sender (D-30).
 const ORGANIZER: &str = "host@example.test";
 
 /// DATETIME_FMT string for a fixed instant (the store layer's format).
@@ -112,8 +112,7 @@ async fn harness() -> Harness {
     // jitsi mode ⇒ every booking carries a video link (D-09), which the
     // write-back VEVENT's DESCRIPTION must carry (criterion 1).
     fc.event_types[0].video = "jitsi".into();
-    let mut cfg = resolve(fc).expect("test config resolves");
-    cfg.smtp.from = ORGANIZER.into();
+    let cfg = resolve(fc).expect("test config resolves");
     let store = memory_store_seeded(&cfg).await;
     let pool = store.pool().clone();
     enable_write_back(&pool, &mock.uri()).await;
@@ -132,7 +131,14 @@ async fn harness() -> Harness {
 /// against the wiremock server (the tests/drain.rs try_drain precedent).
 async fn drain(h: &Harness, now: DateTime<Utc>) -> DrainedReport {
     h.gate
-        .try_drain(&h.pool, &*h.mail, &CaldavWriter, &h.cfg, now, DRAIN_LIMIT)
+        .try_drain(
+            &h.pool,
+            &snapshot_with_sender(h.mail.clone(), ORGANIZER, true),
+            &CaldavWriter,
+            &h.cfg,
+            now,
+            DRAIN_LIMIT,
+        )
         .await
         .expect("drain pass")
         .expect("single-flight gate is free")
@@ -377,7 +383,7 @@ async fn confirm_books_and_puts_vevent_with_inm_star() {
     }
     assert!(
         body.contains(&format!("ORGANIZER:mailto:{ORGANIZER}")),
-        "ORGANIZER line from cfg.smtp.from: {body}"
+        "ORGANIZER line from snapshot sender: {body}"
     );
     assert!(
         body.contains("ATTENDEE;CN=\"Alice\";RSVP=TRUE:mailto:alice@example.com"),

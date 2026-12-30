@@ -56,7 +56,8 @@ fn router_with(
         clock: fixed_now,
         rate: Arc::new(RateState::default()),
         login_rate: Arc::new(RateState::default()),
-        mail: Arc::new(FakeTransport::default()),
+        smtp_manager: smtp_manager_for(Arc::new(FakeTransport::default())),
+        smtp_admin: Arc::new(bookie::http::admin::smtp::SmtpAdminState::default()),
         calendar_writer: Arc::new(NoopWriter),
         drain_gate: Arc::new(DrainGate::new()),
     };
