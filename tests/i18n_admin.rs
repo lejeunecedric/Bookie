@@ -1,6 +1,9 @@
 mod common;
+use askama::Template as _;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use bookie::http::admin::smtp::SmtpView;
+use bookie::i18n::Locale;
 use common::*;
 use tower::ServiceExt;
 
@@ -326,9 +329,9 @@ async fn templates_page_follows_locale_with_authenticated_session() {
 }
 
 /// Dashboard page (admin/dashboard.html): every fixed string — title,
-/// heading, lede, contents-nav aria-label, all six link labels and their
+/// heading, lede, contents-nav aria-label, all seven link labels and their
 /// descriptions — renders from the per-locale AdminCopy table, while the
-/// six hrefs and the CSRF field stay untranslated.
+/// seven hrefs and the CSRF field stay untranslated.
 ///
 /// Assertion strings containing apostrophes are written in their Askama
 /// HTML-escaped form (&#39;), matching what the page actually renders.
@@ -340,6 +343,8 @@ async fn dashboard_page_follows_locale_with_authenticated_session() {
     let (session, _) = admin_session(&app, ADMIN_PASSWORD).await;
     #[allow(clippy::type_complexity)]
     let cases: [(
+        &str,
+        &str,
         &str,
         &str,
         &str,
@@ -370,6 +375,8 @@ async fn dashboard_page_follows_locale_with_authenticated_session() {
             "Weekly hours and one-off date overrides",
             "Calendars",
             "The CalDAV connections Bookie reads busy time",
+            "SMTP delivery",
+            "The outgoing mail account, delivery verification",
             "Email templates",
             "Confirmation, reminder and cancellation emails",
             "Bookings",
@@ -389,6 +396,8 @@ async fn dashboard_page_follows_locale_with_authenticated_session() {
             "Horaires hebdomadaires et exceptions ponctuelles",
             "Calendriers",
             "Les connexions CalDAV depuis lesquelles Bookie lit",
+            "Envoi SMTP",
+            "Le compte d&#39;envoi, la vérification d&#39;envoi",
             "Modèles d&#39;e-mail",
             "E-mails de confirmation, de rappel et d&#39;annulation",
             "Réservations",
@@ -408,6 +417,8 @@ async fn dashboard_page_follows_locale_with_authenticated_session() {
             "Wöchentliche Zeiten und einmalige Datumsüberschreibungen",
             "Kalender",
             "Die CalDAV-Verbindungen, aus denen Bookie Belegungszeiten liest",
+            "SMTP-Versand",
+            "Das ausgehende Mailkonto, die Versandprüfung",
             "E-Mail-Vorlagen",
             "Bestätigungs-, Erinnerungs- und Stornierungs-E-Mails",
             "Buchungen",
@@ -427,6 +438,8 @@ async fn dashboard_page_follows_locale_with_authenticated_session() {
             "Horarios semanales y excepciones de fecha únicas",
             "Calendarios",
             "Las conexiones CalDAV de las que Bookie lee",
+            "Envío SMTP",
+            "La cuenta de salida, la verificación de entrega",
             "Plantillas de correo",
             "Correos de confirmación, recordatorio y cancelación",
             "Reservas",
@@ -447,6 +460,8 @@ async fn dashboard_page_follows_locale_with_authenticated_session() {
         av_desc,
         cal_link,
         cal_desc,
+        smtp_link,
+        smtp_desc,
         tpl_link,
         tpl_desc,
         bk_link,
@@ -488,6 +503,11 @@ async fn dashboard_page_follows_locale_with_authenticated_session() {
         );
         assert!(page.body.contains(cal_desc), "calendars desc {lang}");
         assert!(
+            page.body.contains(&format!(">{smtp_link}</a>")),
+            "SMTP link {lang}"
+        );
+        assert!(page.body.contains(smtp_desc), "SMTP desc {lang}");
+        assert!(
             page.body.contains(&format!(">{tpl_link}</a>")),
             "templates link {lang}"
         );
@@ -502,12 +522,13 @@ async fn dashboard_page_follows_locale_with_authenticated_session() {
             "troubleshoot link {lang}"
         );
         assert!(page.body.contains(ts_desc), "troubleshoot desc {lang}");
-        // Untranslated contract: all six hrefs and the CSRF field are
+        // Untranslated contract: all seven hrefs and the CSRF field are
         // identical in every locale.
         for href in [
             "/admin/event_types",
             "/admin/availability",
             "/admin/calendars",
+            "/admin/smtp",
             "/admin/templates",
             "/admin/bookings",
             "/admin/troubleshoot",
@@ -534,6 +555,367 @@ async fn dashboard_page_follows_locale_with_authenticated_session() {
             );
             assert!(!page.body.contains("Read-only check"), "no EN leak {lang}");
         }
+    }
+}
+
+/// Build the exact phase-8 SMTP view contract with synthetic, non-secret
+/// values. This intentionally names the backend type: the test target cannot
+/// compile until task 08-05 exposes `http::admin::smtp::SmtpView` with public
+/// fields and `#[template(path = "admin/smtp.html")]`.
+fn smtp_view(locale: Locale, configured: bool) -> SmtpView {
+    let t = locale.admin_copy();
+    SmtpView {
+        accent_css: String::new(),
+        csrf_token: "synthetic-csrf".to_string(),
+        nav_active: "smtp",
+        t,
+        host: if configured {
+            "smtp.example.test".to_string()
+        } else {
+            String::new()
+        },
+        port: "587".to_string(),
+        sender: if configured {
+            "bookie@example.test".to_string()
+        } else {
+            String::new()
+        },
+        username: if configured {
+            "mailer@example.test".to_string()
+        } else {
+            String::new()
+        },
+        has_password: configured,
+        allow_private: configured,
+        configured,
+        import_status: if configured {
+            t.smtp_status_import_existing
+        } else {
+            t.smtp_status_import_empty
+        }
+        .to_string(),
+        runtime_status: if configured {
+            t.smtp_status_runtime_verified
+        } else {
+            t.smtp_status_runtime_unconfigured
+        }
+        .to_string(),
+        updated_at: if configured {
+            "2026-12-29 23:13:25 UTC".to_string()
+        } else {
+            t.smtp_status_updated_never.to_string()
+        },
+        error: None,
+        notice: configured.then(|| t.smtp_notice_test_save_success.to_string()),
+    }
+}
+
+/// Askama-escaped copy assertion without duplicating escape notation in every
+/// expected literal. The HTTP middleware separately rewrites `<html lang>`;
+/// these direct renders pin the template/catalogue contract itself.
+fn assert_smtp_copy(html: &str, what: &str, copy: &str) {
+    let escaped = copy
+        .replace('&', "&amp;")
+        .replace('<', "&#60;")
+        .replace('>', "&#62;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;");
+    assert!(html.contains(&escaped), "{what}: missing {copy:?}");
+}
+
+#[test]
+fn smtp_page_copy_follows_locale_with_view_contract() {
+    let cases: [(Locale, [(&str, &str); 17]); 4] = [
+        (
+            Locale::En,
+            [
+                ("title", "SMTP settings · Bookie admin"),
+                ("heading", "SMTP delivery"),
+                ("status heading", "Configuration status"),
+                ("form heading", "Outgoing account"),
+                ("host label", "SMTP host"),
+                ("sender label", "From address"),
+                ("username label", "Username"),
+                ("password label", "Password"),
+                ("private label", "Allow approved private networks"),
+                ("submit", "Test and save"),
+                ("danger heading", "Dangerous actions"),
+                ("clear-auth submit", "Yes, remove authentication"),
+                ("clear submit", "Yes, delete SMTP configuration"),
+                (
+                    "notice",
+                    "The test email was accepted and the tested SMTP account is now active.",
+                ),
+                (
+                    "import status",
+                    "Existing dashboard settings were preserved; legacy values were not imported.",
+                ),
+                (
+                    "runtime status",
+                    "The latest admin test succeeded. Later delivery failures follow the normal retry policy.",
+                ),
+                (
+                    "stored password",
+                    "A password is stored. Its value is never displayed.",
+                ),
+            ],
+        ),
+        (
+            Locale::Fr,
+            [
+                ("title", "Configuration SMTP · Admin Bookie"),
+                ("heading", "Envoi SMTP"),
+                ("status heading", "État de la configuration"),
+                ("form heading", "Compte sortant"),
+                ("host label", "Hôte SMTP"),
+                ("sender label", "Adresse de l'expéditeur"),
+                ("username label", "Nom d'utilisateur"),
+                ("password label", "Mot de passe"),
+                ("private label", "Autoriser les réseaux privés approuvés"),
+                ("submit", "Tester et enregistrer"),
+                ("danger heading", "Actions dangereuses"),
+                ("clear-auth submit", "Oui, supprimer l'authentification"),
+                ("clear submit", "Oui, supprimer la configuration SMTP"),
+                (
+                    "notice",
+                    "L'e-mail de test a été accepté et le compte SMTP testé est maintenant actif.",
+                ),
+                (
+                    "import status",
+                    "Les paramètres existants du tableau de bord ont été conservés ; les valeurs historiques n'ont pas été importées.",
+                ),
+                (
+                    "runtime status",
+                    "Le dernier test admin a réussi. Les futurs échecs d'envoi suivent la politique de nouvelle tentative normale.",
+                ),
+                (
+                    "stored password",
+                    "Un mot de passe est enregistré. Sa valeur n'est jamais affichée.",
+                ),
+            ],
+        ),
+        (
+            Locale::De,
+            [
+                ("title", "SMTP-Einstellungen · Bookie Admin"),
+                ("heading", "SMTP-Versand"),
+                ("status heading", "Konfigurationsstatus"),
+                ("form heading", "Ausgehendes Konto"),
+                ("host label", "SMTP-Host"),
+                ("sender label", "Absenderadresse"),
+                ("username label", "Benutzername"),
+                ("password label", "Passwort"),
+                ("private label", "Zugelassene private Netzwerke erlauben"),
+                ("submit", "Testen und speichern"),
+                ("danger heading", "Gefährliche Aktionen"),
+                ("clear-auth submit", "Ja, Authentifizierung entfernen"),
+                ("clear submit", "Ja, SMTP-Konfiguration löschen"),
+                (
+                    "notice",
+                    "Die Test-E-Mail wurde angenommen und das getestete SMTP-Konto ist jetzt aktiv.",
+                ),
+                (
+                    "import status",
+                    "Vorhandene Dashboard-Einstellungen wurden behalten; Legacy-Werte wurden nicht importiert.",
+                ),
+                (
+                    "runtime status",
+                    "Der letzte Admin-Test war erfolgreich. Spätere Versandfehler folgen der normalen Wiederholungsrichtlinie.",
+                ),
+                (
+                    "stored password",
+                    "Ein Passwort ist gespeichert. Sein Wert wird niemals angezeigt.",
+                ),
+            ],
+        ),
+        (
+            Locale::Es,
+            [
+                ("title", "Configuración SMTP · Administración de Bookie"),
+                ("heading", "Envío SMTP"),
+                ("status heading", "Estado de la configuración"),
+                ("form heading", "Cuenta saliente"),
+                ("host label", "Host SMTP"),
+                ("sender label", "Dirección del remitente"),
+                ("username label", "Nombre de usuario"),
+                ("password label", "Contraseña"),
+                ("private label", "Permitir redes privadas aprobadas"),
+                ("submit", "Probar y guardar"),
+                ("danger heading", "Acciones peligrosas"),
+                ("clear-auth submit", "Sí, eliminar la autenticación"),
+                ("clear submit", "Sí, eliminar la configuración SMTP"),
+                (
+                    "notice",
+                    "El correo de prueba fue aceptado y la cuenta SMTP probada ya está activa.",
+                ),
+                (
+                    "import status",
+                    "Se conservó la configuración actual del panel; los valores heredados no se importaron.",
+                ),
+                (
+                    "runtime status",
+                    "La última prueba del administrador tuvo éxito. Los fallos de entrega posteriores siguen la política normal de reintento.",
+                ),
+                (
+                    "stored password",
+                    "Hay una contraseña guardada. Su valor nunca se muestra.",
+                ),
+            ],
+        ),
+    ];
+
+    for (locale, expected) in cases {
+        let html = smtp_view(locale, true)
+            .render()
+            .expect("configured SMTP render");
+        for (what, copy) in expected {
+            assert_smtp_copy(&html, what, copy);
+        }
+        assert!(
+            html.contains("2026-12-29 23:13:25 UTC"),
+            "updated_at passthrough"
+        );
+        assert!(html.contains("smtp.example.test"), "host passthrough");
+        assert!(html.contains("bookie@example.test"), "sender passthrough");
+        assert!(html.contains("mailer@example.test"), "username passthrough");
+
+        let empty = smtp_view(locale, false)
+            .render()
+            .expect("empty SMTP render");
+        let empty_copy = match locale {
+            Locale::En => "No SMTP account is configured.",
+            Locale::Fr => "Aucun compte SMTP n'est configuré.",
+            Locale::De => "Es ist kein SMTP-Konto konfiguriert.",
+            Locale::Es => "No hay ninguna cuenta SMTP configurada.",
+        };
+        assert_smtp_copy(&empty, "empty state", empty_copy);
+        assert!(empty.contains("class=\"admin-empty\""));
+        let t = locale.admin_copy();
+        assert_smtp_copy(
+            &empty,
+            "runtime empty status",
+            t.smtp_status_runtime_unconfigured,
+        );
+        assert_smtp_copy(&empty, "updated empty status", t.smtp_status_updated_never);
+        assert_smtp_copy(&empty, "no stored password", t.smtp_password_not_stored);
+    }
+}
+
+#[test]
+fn smtp_form_contract_preserves_secret_and_conditional_danger_zones() {
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/templates/admin/smtp.html"
+    ))
+    .expect("SMTP template source");
+    assert!(!source.contains("password_bytes"));
+    assert!(!source.contains("value=\"{{ password"));
+    assert!(!source.contains("value='{{ password"));
+
+    for locale in Locale::ALL {
+        let html = smtp_view(locale, true)
+            .render()
+            .expect("configured SMTP render");
+        for action in [
+            "/admin/smtp/test-save",
+            "/admin/smtp/clear-auth",
+            "/admin/smtp/clear",
+        ] {
+            assert!(
+                html.contains(&format!("method=\"post\" action=\"{action}\"")),
+                "POST action {action} {:?}",
+                locale.code()
+            );
+        }
+        for name in [
+            "csrf",
+            "host",
+            "port",
+            "sender",
+            "username",
+            "password",
+            "allow_private",
+            "confirm",
+        ] {
+            assert!(html.contains(&format!("name=\"{name}\"")), "field {name}");
+        }
+        assert!(html.contains("value=\"synthetic-csrf\""));
+        assert!(html.contains("name=\"confirm\" value=\"yes\""));
+        assert!(html.contains("name=\"allow_private\" value=\"1\" checked"));
+        assert_eq!(
+            html.matches("href=\"/admin/smtp\" aria-current=\"page\"")
+                .count(),
+            2
+        );
+        assert!(!html.contains("onclick"));
+        assert!(!html.contains("onsubmit"));
+
+        let password_start = html
+            .find("<input id=\"smtp-password\"")
+            .expect("password input");
+        let password_end = html[password_start..]
+            .find('>')
+            .map(|offset| password_start + offset + 1)
+            .expect("password input end");
+        let password_input = &html[password_start..password_end];
+        assert!(password_input.contains("type=\"password\""));
+        assert!(password_input.contains("name=\"password\""));
+        assert!(
+            !password_input.contains("value="),
+            "password must never be prefilled"
+        );
+
+        let empty = smtp_view(locale, false)
+            .render()
+            .expect("empty SMTP render");
+        assert!(empty.contains("action=\"/admin/smtp/test-save\""));
+        assert!(!empty.contains("action=\"/admin/smtp/clear-auth\""));
+        assert!(!empty.contains("action=\"/admin/smtp/clear\""));
+        assert!(!empty.contains("id=\"smtp-danger-title\""));
+        assert!(!empty.contains("name=\"confirm\""));
+    }
+}
+
+#[test]
+fn smtp_handler_error_and_notice_are_localized_and_escaped() {
+    for locale in Locale::ALL {
+        let t = locale.admin_copy();
+        let mut view = smtp_view(locale, true);
+        view.error = Some(t.smtp_error_outcome_unknown.to_string());
+        view.notice = None;
+        let html = view.render().expect("SMTP error render");
+        assert!(html.contains("class=\"admin-alert admin-alert-error\" role=\"alert\""));
+        assert_smtp_copy(
+            &html,
+            "sanitized handler error",
+            t.smtp_error_outcome_unknown,
+        );
+
+        let expected_error = match locale {
+            Locale::En => "The test outcome is unknown",
+            Locale::Fr => "Le résultat du test est inconnu",
+            Locale::De => "Das Testergebnis ist unbekannt",
+            Locale::Es => "El resultado de la prueba es desconocido",
+        };
+        assert_smtp_copy(&html, "locale-pinned error", expected_error);
+
+        view.error = Some("<b>synthetic-markup</b>".to_string());
+        let escaped = view.render().expect("SMTP escaped error render");
+        assert!(
+            escaped.contains("&#60;b&#62;synthetic-markup&#60;/b&#62;"),
+            "Askama must escape handler-provided markup"
+        );
+        assert!(!escaped.contains("<b>synthetic-markup</b>"));
+
+        view.error = None;
+        view.notice = Some(t.smtp_notice_clear_auth_success.to_string());
+        let notice = view.render().expect("SMTP notice render");
+        assert!(notice.contains("class=\"admin-alert admin-alert-notice\" role=\"status\""));
+        assert_smtp_copy(
+            &notice,
+            "sanitized handler notice",
+            t.smtp_notice_clear_auth_success,
+        );
     }
 }
 

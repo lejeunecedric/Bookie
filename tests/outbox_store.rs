@@ -401,8 +401,11 @@ async fn boot_open_recovers_orphans() {
 
     let mut fc = test_file_config();
     fc.server.db_path = db.to_string_lossy().into_owned();
+    let legacy_smtp = fc.smtp.clone();
     let cfg = resolve(fc).expect("config resolves");
-    let (store2, _cfg) = bookie::boot_open(cfg).await.expect("boot_open");
+    let (store2, _cfg, _smtp_manager) = bookie::boot_open(cfg, legacy_smtp)
+        .await
+        .expect("boot_open");
     let (status, last_error): (String, Option<String>) =
         sqlx::query_as("SELECT status, last_error FROM email_outbox WHERE booking_id = ?")
             .bind(booking_id)

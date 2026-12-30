@@ -114,7 +114,8 @@ fn organizer_and_attendees_present() {
     let mut b = booking();
     b.attendees_json = r#"["bob@example.test","carol@example.test"]"#.into();
     let ics = build_writeback_vevent(&b, "30 Minute Meeting", "Test Host", "host@example.test");
-    // Organizer comes from the caller (cfg.smtp.from in production).
+    // Production callers pass the canonical sender from the frozen
+    // `ManagerSnapshot`.
     assert!(
         ics.contains("ORGANIZER:mailto:host@example.test"),
         "organizer: {ics}"
@@ -138,6 +139,51 @@ fn organizer_and_attendees_present() {
     }
     // Visitor CN comes from the booking row's name column.
     assert!(ics.contains(r#"CN="Alice Smith""#), "visitor CN: {ics}");
+}
+
+#[test]
+fn organizer_mailto_percent_encodes_canonical_components() {
+    let cases = [
+        (
+            r#""a,b"@example.com"#,
+            "ORGANIZER:mailto:%22a%2Cb%22@example.com",
+        ),
+        (
+            r#""a@b"@example.com"#,
+            "ORGANIZER:mailto:%22a%40b%22@example.com",
+        ),
+        ("user@[192.0.2.1]", "ORGANIZER:mailto:user@%5B192.0.2.1%5D"),
+        ("host@example.test", "ORGANIZER:mailto:host@example.test"),
+    ];
+
+    for (organizer, expected) in cases {
+        let ics = build_writeback_vevent(&booking(), "30 Minute Meeting", "Test Host", organizer);
+        let unfolded = ics.replace("\r\n ", "");
+        assert!(
+            unfolded.contains(expected),
+            "organizer {organizer:?}: {unfolded}"
+        );
+    }
+}
+
+#[test]
+fn display_name_or_invalid_organizer_is_omitted() {
+    for organizer in [
+        "Host <host@example.test>",
+        "<host@example.test>",
+        "not-an-email",
+        " host@example.test ",
+    ] {
+        let ics = build_writeback_vevent(&booking(), "30 Minute Meeting", "Test Host", organizer);
+        assert!(
+            !ics.contains("ORGANIZER"),
+            "organizer {organizer:?} must be omitted: {ics}"
+        );
+        assert!(
+            !ics.contains(organizer),
+            "raw organizer {organizer:?} must not be spliced: {ics}"
+        );
+    }
 }
 
 #[test]
@@ -220,7 +266,7 @@ fn malformed_attendees_json_is_skipped_not_fatal() {
 #[test]
 fn empty_organizer_degrades_to_no_organizer_line() {
     let ics = build_writeback_vevent(&booking(), "30 Minute Meeting", "Test Host", "");
-    // D-30 defensive branch: empty organizer → no ORGANIZER line + warn.
+    // Empty canonical sender → no ORGANIZER line + warn.
     assert!(!ics.contains("ORGANIZER"), "no ORGANIZER line: {ics}");
     assert!(
         ics.contains("UID:bookie-42@bookie") && ics.contains("BEGIN:VEVENT"),
