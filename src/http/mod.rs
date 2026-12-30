@@ -16,7 +16,7 @@ use crate::calendar::writer::CalendarWriter;
 use crate::config::RuntimeConfig;
 use crate::db::Store;
 use crate::email::drain::DrainGate;
-use crate::email::transport::SmtpTransport;
+use crate::email::manager::SmtpManager;
 
 pub mod admin;
 pub mod assets;
@@ -30,10 +30,10 @@ pub mod templates;
 /// Shared state. `clock` is injected so tests drive a fixed instant
 /// (MoriNet injected-clock precedent). `rate` is the SEC-03 limiter map —
 /// one shared fixed-window counter for every clone of the public Router.
-/// `mail` is the PD-34 transport seam (04-06): the drain and every e2e
-/// test inject through this one Arc — tests inject FakeTransport, never
-/// live SMTP. `drain_gate` is the PD-32 single-flight home shared by the
-/// 60 s tick (main.rs) and POST /api/cron/run.
+/// `smtp_manager` owns the hot-swappable settings+transport snapshots.
+/// Each drain/cron pass freezes one coherent snapshot; tests inject a manager
+/// built around FakeTransport, never live SMTP. `drain_gate` is the PD-32
+/// single-flight home shared by the 60 s tick (main.rs) and POST /api/cron/run.
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<Store>,
@@ -42,7 +42,8 @@ pub struct AppState {
     pub clock: fn() -> DateTime<Utc>,
     pub rate: Arc<middleware::RateState>,
     pub login_rate: Arc<middleware::RateState>,
-    pub mail: Arc<dyn SmtpTransport>,
+    pub smtp_manager: Arc<SmtpManager>,
+    pub smtp_admin: Arc<admin::smtp::SmtpAdminState>,
     /// 05-05 write-back seam: one stateless writer shared by the drain
     /// tick and the cron endpoint (tests inject NoopWriter/FakeWriter).
     pub calendar_writer: Arc<dyn CalendarWriter>,

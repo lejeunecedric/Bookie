@@ -78,7 +78,7 @@ pub fn hash_ip(ip: &IpAddr) -> String {
     hex::encode(sha2::Sha256::digest(ip.to_string().as_bytes()))
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

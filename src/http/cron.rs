@@ -47,14 +47,14 @@ pub async fn cron_run(State(state): State<AppState>, headers: HeaderMap) -> Resp
     ) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    // Correct → ONE bounded pass under the shared gate. The handler logs
-    // nothing from the request (no header, no secret — D-25); the drain
-    // report carries counts only.
+    // Correct → ONE bounded pass under the shared gate. Freeze settings and
+    // transport together once for this complete pass (Phase 8 D8/D9).
+    let snapshot = state.smtp_manager.snapshot();
     match state
         .drain_gate
         .try_drain(
             state.store.pool(),
-            &*state.mail,
+            &snapshot,
             &*state.calendar_writer,
             &state.cfg,
             (state.clock)(),

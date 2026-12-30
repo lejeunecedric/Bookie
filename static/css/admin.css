@@ -327,6 +327,29 @@
   font-size: var(--adm-fs-small);
   font-variant-numeric: tabular-nums;
 }
+.admin-status-list {
+  display: grid;
+  gap: var(--adm-sp-3);
+  margin-bottom: var(--adm-sp-4);
+}
+.admin-status-list > div {
+  display: grid;
+  grid-template-columns: minmax(9rem, 0.35fr) 1fr;
+  gap: var(--adm-sp-4);
+  padding-bottom: var(--adm-sp-3);
+  border-bottom: 1px solid var(--adm-line);
+}
+.admin-status-list dt {
+  font-size: var(--adm-fs-small);
+  font-weight: 600;
+}
+.admin-status-list dd {
+  color: var(--adm-ink-muted);
+  font-size: 0.9375rem;
+}
+.admin-status-list + .admin-empty {
+  margin-bottom: 0;
+}
 
 /* ---------- dashboard contents list (editorial, no metric cards) ---------- */
 .admin-contents ul {
@@ -634,6 +657,9 @@
   margin-bottom: var(--adm-sp-3);
   max-width: 65ch;
 }
+.admin-danger-zone h3 {
+  margin-top: 0;
+}
 .admin-panel-danger {
   border-color: var(--adm-danger-line);
 }
@@ -713,6 +739,10 @@
   }
   .admin-brand-sub {
     display: none;
+  }
+  .admin-status-list > div {
+    grid-template-columns: 1fr;
+    gap: var(--adm-sp-1);
   }
   .admin-rule-form,
   .admin-inline-form {

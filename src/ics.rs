@@ -13,6 +13,7 @@
 use chrono::{Datelike, FixedOffset, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike, Utc};
 use chrono_tz::{OffsetName, Tz};
 use icalendar::{Calendar, CalendarDateTime, Component, Event, EventLike};
+use lettre::message::Mailbox;
 
 use crate::db::models::{BookingRow, DATETIME_FMT};
 
@@ -171,6 +172,41 @@ pub fn escape_rfc5545(value: &str) -> String {
         .replace(['\n', '\r'], "\\n")
 }
 
+/// Percent-encode one mailto addr-spec component as UTF-8. Only RFC 3986
+/// unreserved ASCII characters remain literal; in particular, quotes, `@`,
+/// commas, brackets and colons must not survive from a quoted local-part or
+/// domain literal.
+fn percent_encode_mailto_component(component: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+    let mut encoded = String::with_capacity(component.len());
+    for byte in component.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    encoded
+}
+
+/// Build an already-encoded mailto URI only from the exact canonical
+/// addr-spec accepted by the SMTP settings boundary. Display names, angle
+/// addresses, surrounding whitespace and parser normalizations are rejected
+/// rather than spliced into an iCalendar property.
+fn encode_mailto_uri(value: &str) -> Option<String> {
+    let mailbox: Mailbox = value.parse().ok()?;
+    if mailbox.name.is_some() || mailbox.email.to_string() != value {
+        return None;
+    }
+
+    let user = percent_encode_mailto_component(mailbox.email.user());
+    let domain = percent_encode_mailto_component(mailbox.email.domain());
+    Some(format!("mailto:{user}@{domain}"))
+}
+
 /// PD-50 shared VEVENT field map: the time/summary/description/video
 /// assembly both the email-attachment builder (`build_ics`) and the
 /// calendar write-back builder (`build_writeback_vevent`) emit — extracted
@@ -312,11 +348,12 @@ pub fn build_ics(booking: &BookingRow, event_title: &str, host_name: &str) -> St
 /// (PD-50 — `writeback_fields`), but with the machine-generated
 /// reconciliation UID `bookie-{booking.id}@bookie` (integer id from the
 /// DB, never user-controlled), an ORGANIZER line from the caller-passed
-/// organizer (`cfg.smtp.from` in production), and escaped ATTENDEE lines
-/// for the visitor + every attendees_json extra.
+/// canonical sender (from the frozen `ManagerSnapshot` in production), and
+/// escaped ATTENDEE lines for the visitor + every attendees_json extra.
 ///
 /// TM-P5-03v: every free-text value reaching a hand-spliced line goes
-/// through `escape_rfc5545` (backslash first); the crate-serialized
+/// through `escape_rfc5545` (backslash first); ORGANIZER is instead a
+/// canonical, percent-encoded mailto URI. The crate-serialized
 /// SUMMARY/DESCRIPTION/times are escaped by icalendar itself (PD-50 probe,
 /// recorded in the 05-04 SUMMARY). attendees_json is parsed defensively
 /// (PD-42): malformed JSON or non-string entries are skipped with a
@@ -345,19 +382,21 @@ pub fn build_writeback_vevent(
     splice_vtimezone(&mut out, fields.zone, fields.year);
 
     // Hand-spliced tail (the crate exposes neither property): ORGANIZER +
-    // ATTENDEE lines before END:VEVENT, every value escaped (TM-P5-03v),
-    // folded per RFC 5545 (fold_ics_line convention).
+    // ATTENDEE lines before END:VEVENT. ORGANIZER is a URI, not RFC 5545
+    // TEXT: its canonical addr-spec is percent-encoded by encode_mailto_uri.
+    // ATTENDEE values retain their TEXT escaping (TM-P5-03v), and all lines
+    // are folded per RFC 5545 (fold_ics_line convention).
     let mut tail = String::new();
     if organizer.is_empty() {
-        // D-30 defensive branch: smtp.from is required config, so this is
-        // unreachable in practice — degrade to no ORGANIZER line + warn.
+        // An empty canonical sender omits ORGANIZER and logs a warning.
         tracing::warn!("write-back organizer empty — ORGANIZER line omitted");
-    } else {
-        tail.push_str(&fold_ics_line(&format!(
-            "ORGANIZER:mailto:{}",
-            escape_rfc5545(organizer)
-        )));
+    } else if let Some(mailto) = encode_mailto_uri(organizer) {
+        tail.push_str(&fold_ics_line(&format!("ORGANIZER:{mailto}")));
         tail.push_str("\r\n");
+    } else {
+        // Never splice an unparsable or non-canonical value into the URI.
+        // Keep the warning static so the rejected address cannot leak into logs.
+        tracing::warn!("write-back organizer is not canonical — ORGANIZER line omitted");
     }
 
     // Visitor ATTENDEE first — CN from the booking row's name column.

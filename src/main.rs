@@ -95,14 +95,19 @@ fn hash_password(password: Option<String>) -> Result<()> {
 
 async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     // Config/migration failures abort with clear stderr (boot-fail split).
-    let file_cfg =
+    let file_config =
         bookie::config::load_config_or_default(config_path.as_deref()).context("loading config")?;
-    let rt_cfg = bookie::config::resolve(file_cfg).context("validating config")?;
+    // Runtime resolution ignores legacy SMTP; preserve it for boot's one-time
+    // import before moving the file config into the resolved runtime config.
+    let legacy_smtp = file_config.smtp.clone();
+    let rt_cfg = bookie::config::resolve(file_config).context("validating config")?;
     init_tracing();
     tracing::info!(bind_addr = %rt_cfg.server.bind_addr, "config resolved");
 
     // The exact production sequence the acceptance tests drive.
-    let (store, rt_cfg) = bookie::boot_open(rt_cfg).await.context("boot")?;
+    let (store, rt_cfg, smtp_manager) = bookie::boot_open(rt_cfg, legacy_smtp)
+        .await
+        .context("boot")?;
     let bind_addr = rt_cfg.server.bind_addr.clone();
     // 02-03 boot swap (D-10/D-11): a configured CalDAV connection gets the
     // real CaldavProvider; calendar-less installs keep the Phase 1
@@ -110,14 +115,6 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     let store = std::sync::Arc::new(store);
     let cfg = std::sync::Arc::new(rt_cfg);
     let calendar = bookie::boot_provider(store.clone(), cfg.clone());
-    // PD-34 mail seam (04-06): the production transport. Construction
-    // never touches the network (04-03); send failures land in the
-    // per-row retry/dead path, so a misconfigured SMTP host degrades
-    // email delivery, never the server.
-    let mail: std::sync::Arc<dyn bookie::email::transport::SmtpTransport> = std::sync::Arc::new(
-        bookie::email::transport::LettreTransport::new(&cfg.smtp)
-            .context("building SMTP transport")?,
-    );
     // 05-05: the write-back writer is stateless over its per-write ctx;
     // construction never touches the network. Calendar-less installs keep
     // the D-28 fail-safe NoopWriter, mirroring boot_provider's NoopProvider.
@@ -134,7 +131,8 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         clock: || chrono::Utc::now(),
         rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
         login_rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
-        mail: mail.clone(),
+        smtp_manager,
+        smtp_admin: std::sync::Arc::new(bookie::http::admin::smtp::SmtpAdminState::default()),
         calendar_writer,
         drain_gate: std::sync::Arc::new(bookie::email::drain::DrainGate::new()),
     };
@@ -168,11 +166,13 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
             // that came due while the process was down.
             ticker.tick().await;
             let now = (tick_state.clock)();
+            // Freeze settings and transport exactly once for this complete pass.
+            let snapshot = tick_state.smtp_manager.snapshot();
             match tick_state
                 .drain_gate
                 .try_drain(
                     tick_state.store.pool(),
-                    &*tick_state.mail,
+                    &snapshot,
                     &*tick_state.calendar_writer,
                     &tick_state.cfg,
                     now,

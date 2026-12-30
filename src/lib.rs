@@ -20,10 +20,15 @@ pub mod secrets;
 pub mod tls;
 pub mod video;
 
-use config::RuntimeConfig;
+use std::sync::Arc;
+
+use config::{LegacySmtpConfig, RuntimeConfig};
 use db::Store;
 use db::models;
 use db::outbox;
+use email::manager::{ManagerSnapshot, SmtpManager};
+use email::settings::SmtpSettings;
+use secrets::SecretString;
 
 #[derive(Debug, Error)]
 pub enum BootError {
@@ -38,7 +43,10 @@ pub enum BootError {
 ///
 /// Boot-fail vs boot-warn split (MoriNet): DB open + migration failures abort
 /// (returned as Err); seed steps warn and continue.
-pub async fn boot_open(cfg: RuntimeConfig) -> Result<(Store, RuntimeConfig), BootError> {
+pub async fn boot_open(
+    cfg: RuntimeConfig,
+    legacy_smtp: LegacySmtpConfig,
+) -> Result<(Store, RuntimeConfig, Arc<SmtpManager>), BootError> {
     let store = Store::connect(&cfg.server.db_path).await?;
 
     // 04-01 / TM-P4-02 (D-22): a crash mid-send leaves rows stuck in
@@ -110,7 +118,175 @@ pub async fn boot_open(cfg: RuntimeConfig) -> Result<(Store, RuntimeConfig), Boo
     // fails closed instead (D-13).
     seed_calendars_from_config(&store, &cfg).await;
 
-    Ok((store, cfg))
+    // Phase 8 D10: import + manager + outbox guard are installed in this same
+    // shared boot before serve/tests can start any scheduler or cron pass.
+    let smtp_manager = install_smtp_manager(&store, &legacy_smtp).await;
+    Ok((store, cfg, smtp_manager))
+}
+
+fn smtp_import_failure_status(error: &db::DbError) -> &'static str {
+    match error {
+        db::DbError::SmtpCrypto(_) | db::DbError::SmtpKeyLoad(_) => db::smtp::SMTP_STATUS_KEY_ERROR,
+        _ => db::smtp::SMTP_STATUS_INVALID,
+    }
+}
+
+async fn record_smtp_import_status(store: &Store, status: &str) {
+    if db::smtp::record_import_status(store.pool(), status)
+        .await
+        .is_err()
+    {
+        tracing::warn!(status, "could not record sanitized smtp import status");
+    }
+}
+
+/// Marker-first legacy import followed by one coherent manager snapshot.
+/// Every SMTP failure degrades email only; boot and calendar continue.
+async fn install_smtp_manager(store: &Store, legacy: &LegacySmtpConfig) -> Arc<SmtpManager> {
+    let manager = Arc::new(SmtpManager::default());
+    // Check the marker and then any admin-owned row before touching legacy
+    // values. Apart from being marker-first, this means a malformed legacy
+    // section or an unavailable legacy key can never disturb an admin row.
+    let skip_import = match db::smtp::legacy_import_should_skip(store.pool()).await {
+        Ok(skip) => skip,
+        Err(_) => {
+            tracing::warn!("smtp import preflight failed — legacy import skipped");
+            true
+        }
+    };
+
+    if !skip_import {
+        match parse_legacy_smtp(legacy.as_value()) {
+            Ok(None) => {
+                if let Err(error) = db::smtp::mark_empty_import(store.pool()).await {
+                    let status = smtp_import_failure_status(&error);
+                    record_smtp_import_status(store, status).await;
+                }
+            }
+            Ok(Some(settings)) => {
+                if let Err(error) = db::smtp::import(store.pool(), &settings).await {
+                    let status = smtp_import_failure_status(&error);
+                    record_smtp_import_status(store, status).await;
+                    tracing::warn!(status, "legacy smtp import failed — email remains pending");
+                }
+            }
+            Err(()) => {
+                record_smtp_import_status(store, db::smtp::SMTP_STATUS_INVALID).await;
+                tracing::warn!("legacy smtp configuration is invalid — retry on next boot");
+            }
+        }
+    }
+
+    match db::smtp::load(store.pool()).await {
+        Ok(Some(settings)) => manager.activate(ManagerSnapshot::from_settings(settings)),
+        Ok(None) => manager.activate(ManagerSnapshot::unconfigured()),
+        Err(error) => {
+            // `load` records this failure only in smtp_runtime_status. The
+            // legacy import history remains untouched and a later successful
+            // load heals the runtime value before this manager is activated.
+            let status = db::smtp::runtime_failure_status(&error);
+            manager.activate(ManagerSnapshot::unconfigured());
+            tracing::warn!(status, "smtp snapshot unavailable — email remains pending");
+        }
+    }
+    manager
+}
+
+fn legacy_blank(value: &::config::Value) -> bool {
+    match &value.kind {
+        ::config::ValueKind::Nil => true,
+        ::config::ValueKind::String(value) => value.trim().is_empty(),
+        _ => false,
+    }
+}
+
+type LegacyMap = ::config::Map<String, ::config::Value>;
+
+fn legacy_string(map: &LegacyMap, key: &str) -> Result<Option<String>, ()> {
+    let Some(value) = map.get(key) else {
+        return Ok(None);
+    };
+    match &value.kind {
+        ::config::ValueKind::Nil => Ok(None),
+        ::config::ValueKind::String(value) if value.trim().is_empty() => Ok(None),
+        ::config::ValueKind::String(value) => Ok(Some(value.clone())),
+        _ => Err(()),
+    }
+}
+
+fn legacy_port(map: &LegacyMap) -> Result<u16, ()> {
+    let Some(value) = map.get("port") else {
+        return Ok(587);
+    };
+    let port = match &value.kind {
+        ::config::ValueKind::Nil => return Ok(587),
+        ::config::ValueKind::I64(value) => u128::try_from(*value).map_err(|_| ())?,
+        ::config::ValueKind::I128(value) => u128::try_from(*value).map_err(|_| ())?,
+        ::config::ValueKind::U64(value) => u128::from(*value),
+        ::config::ValueKind::U128(value) => *value,
+        ::config::ValueKind::String(value) => value.trim().parse::<u128>().map_err(|_| ())?,
+        _ => return Err(()),
+    };
+    if port == 0 || port > u128::from(u16::MAX) {
+        return Err(());
+    }
+    Ok(port as u16)
+}
+
+fn legacy_allow_private(map: &LegacyMap) -> Result<bool, ()> {
+    let Some(value) = map.get("allow_private") else {
+        return Ok(false);
+    };
+    match &value.kind {
+        ::config::ValueKind::Nil => Ok(false),
+        ::config::ValueKind::Boolean(value) => Ok(*value),
+        ::config::ValueKind::String(value) if value.trim().eq_ignore_ascii_case("true") => Ok(true),
+        ::config::ValueKind::String(value) if value.trim().eq_ignore_ascii_case("false") => {
+            Ok(false)
+        }
+        _ => Err(()),
+    }
+}
+
+/// Parse only after the caller established that the anti-reimport marker is
+/// absent. Ok(None) = empty marked no-op; Err = sanitized retryable invalid.
+fn parse_legacy_smtp(value: &::config::Value) -> Result<Option<SmtpSettings>, ()> {
+    let map = match &value.kind {
+        ::config::ValueKind::Nil => return Ok(None),
+        ::config::ValueKind::Table(map) if map.is_empty() => return Ok(None),
+        ::config::ValueKind::Table(map) => map,
+        _ => return Err(()),
+    };
+    const ALLOWED: &[&str] = &[
+        "host",
+        "port",
+        "username",
+        "password",
+        "from",
+        "allow_private",
+    ];
+    if map.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
+        return Err(());
+    }
+    if map.values().all(legacy_blank) {
+        return Ok(None);
+    }
+
+    let host = legacy_string(map, "host")?.ok_or(())?;
+    let sender = legacy_string(map, "from")?.ok_or(())?;
+    let username = legacy_string(map, "username")?;
+    let password = legacy_string(map, "password")?.map(SecretString::new);
+    let settings = SmtpSettings::new(
+        host,
+        legacy_port(map)?,
+        sender,
+        username,
+        password,
+        legacy_allow_private(map)?,
+        false,
+    )
+    .map_err(|_| ())?;
+    Ok(Some(settings))
 }
 
 /// 02-03 boot swap (D-10/D-11): a configured CalDAV connection gets the
