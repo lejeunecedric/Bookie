@@ -105,9 +105,12 @@ async fn end_to_end_booking() {
     std::fs::write(&config_path, &config_body).unwrap();
 
     // drive the exact production sequence (boot_open)
-    let file_cfg = bookie::config::load_config(&config_path).unwrap();
-    let cfg = bookie::config::resolve(file_cfg).unwrap();
-    let (store, cfg) = bookie::boot_open(cfg).await.expect("boot_open");
+    let file_config = bookie::config::load_config(&config_path).unwrap();
+    let legacy_smtp = file_config.smtp.clone();
+    let cfg = bookie::config::resolve(file_config).unwrap();
+    let (store, cfg, _smtp_manager) = bookie::boot_open(cfg, legacy_smtp)
+        .await
+        .expect("boot_open");
     assert!(db_path.exists(), "boot created the SQLite DB file");
     let app = router_for(store, cfg);
 
@@ -315,7 +318,8 @@ async fn visitor_day_boundaries() {
         login_rate: Arc::new(bookie::http::middleware::RateState::default()),
         // 04-06 seam stubs: the skeleton never drains or sends — the
         // recording fake and a fresh gate just satisfy the AppState shape.
-        mail: Arc::new(FakeTransport::default()),
+        smtp_manager: smtp_manager_for(Arc::new(FakeTransport::default())),
+        smtp_admin: Arc::new(bookie::http::admin::smtp::SmtpAdminState::default()),
         calendar_writer: Arc::new(NoopWriter),
         drain_gate: Arc::new(bookie::email::drain::DrainGate::new()),
     });
