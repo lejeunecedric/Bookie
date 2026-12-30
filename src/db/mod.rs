@@ -10,6 +10,7 @@ use thiserror::Error;
 
 pub mod models;
 pub mod outbox;
+pub mod smtp;
 pub use models::SessionStore;
 
 #[derive(Debug, Error)]
@@ -26,6 +27,12 @@ pub enum DbError {
     },
     #[error("caldav credential crypto error: {0}")]
     Crypto(#[from] crate::crypto::CryptoError),
+    #[error("smtp credential crypto error: {0}")]
+    SmtpCrypto(#[from] crate::crypto::SmtpCryptoError),
+    #[error("smtp key load error: {0}")]
+    SmtpKeyLoad(#[from] crate::crypto::SmtpKeyLoadError),
+    #[error("smtp settings error: {0}")]
+    Settings(#[from] crate::email::settings::SettingsError),
 }
 
 pub type Result<T> = std::result::Result<T, DbError>;

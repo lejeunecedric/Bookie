@@ -96,6 +96,10 @@ const BLOCKED_V6: &[Cidr] = &[
         prefix: 128, // ::1 loopback
     },
     Cidr {
+        network: IpAddr::V6(std::net::Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0)),
+        prefix: 96, // ::/96 deprecated IPv4-compatible IPv6 (includes :: and ::1)
+    },
+    Cidr {
         network: IpAddr::V6(std::net::Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)),
         prefix: 7, // fc00::/7 unique-local
     },
@@ -131,7 +135,7 @@ pub enum SsrfBlock {
 /// Unwrap v4-mapped IPv6 (`::ffff:a.b.c.d`) to the plain v4 address.
 /// Std's `is_loopback()` / `is_private()` return false for mapped addresses
 /// (research C4), so classification must never see them un-unwrapped.
-fn unwrap_v4_mapped(ip: IpAddr) -> IpAddr {
+pub(crate) fn unwrap_v4_mapped(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
         IpAddr::V4(_) => ip,
@@ -316,6 +320,20 @@ mod tests {
         );
         let public: IpAddr = "2001:4860:4860::8888".parse().unwrap();
         assert_eq!(unwrap_v4_mapped(public), public);
+    }
+
+    #[test]
+    fn deprecated_ipv4_compatible_v6_is_blocked() {
+        for value in ["::127.0.0.1", "::10.0.0.1", "::8.8.8.8"] {
+            let address: IpAddr = value.parse().unwrap();
+            assert!(
+                ip_is_blocked(address),
+                "IPv4-compatible {value} must not bypass CalDAV classification"
+            );
+        }
+        // Mapped addresses retain their existing normalize-then-classify path.
+        assert!(ip_is_blocked("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!ip_is_blocked("::ffff:8.8.8.8".parse().unwrap()));
     }
 
     #[test]

@@ -11,22 +11,36 @@ use std::str::FromStr;
 
 use chrono::NaiveDate;
 use chrono_tz::Tz;
-use config::{ConfigError as ConfigCrateError, Environment, File};
+use config::{Environment, File};
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::secrets::SecretString;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigLoadErrorKind {
+    Build,
+    Deserialize,
+}
+
+impl std::fmt::Display for ConfigLoadErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Build => "build",
+            Self::Deserialize => "deserialize",
+        })
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
     /// Validation failure at `resolve`; the message always names the offending key.
     #[error("invalid configuration: {0}")]
     Invalid(String),
-    #[error("failed to load config from {path}: {source}")]
+    #[error("failed to load config from {path} ({kind})")]
     Load {
         path: String,
-        #[source]
-        source: ConfigCrateError,
+        kind: ConfigLoadErrorKind,
     },
 }
 
@@ -37,6 +51,33 @@ type Result<T> = std::result::Result<T, ConfigError>;
 // sections parse; [smtp]/[[caldav]] accepted-but-inert until their phases).
 // ---------------------------------------------------------------------------
 
+/// Tolerant legacy `[smtp]`/env value retained only for the one-time import
+/// in `boot_open`. It deliberately has no typed port or credential fields and
+/// its Debug never exposes any legacy value, including plaintext passwords.
+#[derive(Clone, Default, Deserialize)]
+#[serde(transparent)]
+pub struct LegacySmtpConfig(::config::Value);
+
+impl LegacySmtpConfig {
+    pub(crate) fn as_value(&self) -> &::config::Value {
+        &self.0
+    }
+}
+
+impl From<::config::Value> for LegacySmtpConfig {
+    fn from(value: ::config::Value) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Debug for LegacySmtpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LegacySmtpConfig")
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct FileConfig {
@@ -46,7 +87,7 @@ pub struct FileConfig {
     pub video: VideoSection,
     pub event_types: Vec<EventTypeDef>,
     pub availability: AvailabilitySection,
-    pub smtp: SmtpSection,
+    pub smtp: LegacySmtpConfig,
     pub caldav: Vec<CaldavSection>,
     /// 05-03 / D-28: `[calendar]` write-back target selector (absent = off).
     pub calendar: CalendarSection,
@@ -198,19 +239,6 @@ pub struct VideoSection {
 pub struct AvailabilitySection {
     pub weekly: Vec<WeeklyHoursRaw>,
     pub date_overrides: Vec<DateOverrideRaw>,
-}
-
-/// Inert in Phase 1 (email lands Phase 4); parsed so config is schema-ready.
-/// WIRED by 04-03: `src/email/transport.rs` (LettreTransport) consumes
-/// host/port/credentials/from; the drain that sends lands in 04-06 (D-26).
-#[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
-pub struct SmtpSection {
-    pub host: String,
-    pub port: u16,
-    pub username: String,
-    pub password: SecretString,
-    pub from: String,
 }
 
 fn default_true() -> bool {
@@ -421,9 +449,6 @@ pub struct RuntimeConfig {
     pub video: VideoSection,
     pub event_types: Vec<EventTypeDef>,
     pub availability: AvailabilityConfig,
-    /// Wired by 04-03: consumed by src/email/transport.rs (LettreTransport);
-    /// the drain that sends lands in 04-06. Debug-safe: secrets are SecretString.
-    pub smtp: SmtpSection,
     /// Inert until Phase 2.
     pub caldav: Vec<CaldavSection>,
     /// 05-03 / D-28: write-back target selector over discovered calendars.
@@ -696,7 +721,6 @@ pub fn resolve(fc: FileConfig) -> Result<RuntimeConfig> {
             weekly,
             date_overrides,
         },
-        smtp: fc.smtp,
         caldav: fc.caldav,
         calendar: fc.calendar,
         email: fc.email,
@@ -725,14 +749,14 @@ fn load_from(file: Option<&Path>) -> Result<FileConfig> {
             .separator("__")
             .ignore_empty(true),
     );
-    let cfg = builder.build().map_err(|e| ConfigError::Load {
+    let cfg = builder.build().map_err(|_| ConfigError::Load {
         path: path_label.clone(),
-        source: e,
+        kind: ConfigLoadErrorKind::Build,
     })?;
     cfg.try_deserialize::<FileConfig>()
-        .map_err(|e| ConfigError::Load {
+        .map_err(|_| ConfigError::Load {
             path: path_label,
-            source: e,
+            kind: ConfigLoadErrorKind::Deserialize,
         })
 }
 
@@ -789,6 +813,124 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, body).unwrap();
         path
+    }
+
+    fn assert_synthetic_absent(rendered: &str, marker: &str) {
+        assert!(
+            !rendered.contains(marker),
+            "synthetic marker leaked in rendered output"
+        );
+        assert!(
+            !rendered.as_bytes().contains(&0xff),
+            "raw non-UTF-8 byte leaked in rendered output"
+        );
+    }
+
+    #[test]
+    fn malformed_toml_load_error_never_leaks_synthetic_secret() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        const MARKER: &str = "bookie-synthetic-toml-secret-08-07-9f27c1";
+
+        let dir = tmp_dir("sanitized-toml");
+        // Keep the marker on the malformed line itself: the raw TOML error
+        // used to include that line in Display, Debug and the anyhow chain.
+        let body = format!("[smtp]\npassword = \"{MARKER}\"\nbroken = \"{MARKER}\n");
+        let path = write_file(&dir, "config.toml", &body);
+        let error = load_config(&path).expect_err("malformed TOML must fail to load");
+        assert!(matches!(
+            &error,
+            ConfigError::Load {
+                kind: ConfigLoadErrorKind::Build,
+                ..
+            }
+        ));
+
+        let display = format!("{error}");
+        let debug = format!("{error:?}");
+        assert!(std::error::Error::source(&error).is_none());
+        let anyhow_error = anyhow::Error::new(error).context("loading config");
+        assert_eq!(
+            anyhow_error.chain().count(),
+            2,
+            "the raw config crate error must not remain in the chain"
+        );
+        let chain = format!("{anyhow_error:#}");
+        let anyhow_debug = format!("{anyhow_error:?}");
+        assert!(chain.starts_with("loading config: failed to load config from "));
+        assert!(chain.contains("(build)"));
+
+        for rendered in [display, debug, chain, anyhow_debug] {
+            assert_synthetic_absent(&rendered, MARKER);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_smtp_password_never_leaks_synthetic_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+
+        const KEY: &str = "BOOKIE__SMTP__PASSWORD";
+        const MARKER: &str = "bookie-synthetic-env-secret-08-07-51c8e2";
+
+        struct EnvGuard {
+            previous: Option<std::ffi::OsString>,
+        }
+
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                // SAFETY: the caller holds ENV_LOCK; restore the exact prior
+                // OsString even when an assertion unwinds through this test.
+                unsafe {
+                    match &self.previous {
+                        Some(value) => std::env::set_var("BOOKIE__SMTP__PASSWORD", value),
+                        None => std::env::remove_var("BOOKIE__SMTP__PASSWORD"),
+                    }
+                }
+            }
+        }
+
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _env_guard = EnvGuard {
+            previous: std::env::var_os(KEY),
+        };
+        let mut raw = MARKER.as_bytes().to_vec();
+        raw.push(0xff);
+        // SAFETY: test-only, serialized behind ENV_LOCK and restored by EnvGuard.
+        unsafe { std::env::set_var(KEY, std::ffi::OsString::from_vec(raw)) };
+
+        let dir = tmp_dir("sanitized-env");
+        let path = write_file(&dir, "config.toml", "");
+        let result = load_config(&path);
+        // config 0.15.27 (the locked version) rejects non-Unicode env values
+        // in builder.build. If a future crate accepts the value instead, the
+        // tolerant SMTP parsing must still keep it out of FileConfig's Debug.
+        match result {
+            Err(error) => {
+                assert!(matches!(
+                    &error,
+                    ConfigError::Load {
+                        kind: ConfigLoadErrorKind::Build,
+                        ..
+                    }
+                ));
+                let display = format!("{error}");
+                let debug = format!("{error:?}");
+                assert!(std::error::Error::source(&error).is_none());
+                let anyhow_error = anyhow::Error::new(error).context("loading config");
+                assert_eq!(anyhow_error.chain().count(), 2);
+                let chain = format!("{anyhow_error:#}");
+                let anyhow_debug = format!("{anyhow_error:?}");
+                for rendered in [display, debug, chain, anyhow_debug] {
+                    assert_synthetic_absent(&rendered, MARKER);
+                }
+            }
+            Ok(fc) => {
+                let debug = format!("{fc:?}");
+                assert_synthetic_absent(&debug, MARKER);
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

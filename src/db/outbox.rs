@@ -29,6 +29,10 @@ pub const BACKOFF_SECS: [u64; 4] = [60, 300, 900, 3600];
 /// D-22: after this many failed attempts the row is dead, never retried.
 pub const MAX_ATTEMPTS: u64 = 5;
 
+/// Phase 8 D9: one pass is capped at 50 with dynamic 25/25 category quotas.
+pub const MAX_PASS_ROWS: i64 = 50;
+pub const CATEGORY_QUOTA: i64 = 25;
+
 /// One `email_outbox` row as the drain sees it.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct OutboxRow {
@@ -309,8 +313,10 @@ pub async fn mark_dead(pool: &SqlitePool, id: i64, last_error: &str) -> Result<(
     Ok(())
 }
 
-/// The drain select: pending rows past their due time, oldest first, capped
-/// at `limit`. The predicate is status='pending' ONLY — 'sending' rows are
+/// Legacy uncategorized drain select, retained for older store callers.
+/// Runtime passes use [`due_rows_for_pass`] so D9 quotas and the SMTP guard
+/// apply before any claim. Pending rows are oldest first, capped at `limit`.
+/// The predicate is status='pending' ONLY — 'sending' rows are
 /// excluded forever (D-22: a row mid-send is owned by its claimer, and a
 /// restart marks orphans dead instead of re-sending them). Served by
 /// ix_outbox_due (status, next_retry_at).
@@ -327,6 +333,87 @@ pub async fn due_rows(pool: &SqlitePool, now: DateTime<Utc>, limit: i64) -> Resu
     .await
     .map_err(DbError::from)?;
     Ok(rows)
+}
+
+async fn due_rows_category(
+    pool: &SqlitePool,
+    now: DateTime<Utc>,
+    limit: i64,
+    calendar: bool,
+) -> Result<Vec<OutboxRow>> {
+    let sql = if calendar {
+        "SELECT id, booking_id, kind, status, attempts, next_retry_at, last_error, sent_at \
+         FROM email_outbox \
+         WHERE status='pending' AND next_retry_at <= ? AND kind GLOB 'calendar_*' \
+         ORDER BY next_retry_at, id LIMIT ?"
+    } else {
+        "SELECT id, booking_id, kind, status, attempts, next_retry_at, last_error, sent_at \
+         FROM email_outbox \
+         WHERE status='pending' AND next_retry_at <= ? AND kind NOT GLOB 'calendar_*' \
+         ORDER BY next_retry_at, id LIMIT ?"
+    };
+    sqlx::query_as::<_, OutboxRow>(sql)
+        .bind(fmt(now))
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(DbError::from)
+}
+
+/// D9 selection before ANY claim. With delivery disabled, email rows are not
+/// even selected and therefore keep pending status/attempts/retry timestamps.
+/// With delivery enabled, reserve 25/25 at the production limit. Below 50,
+/// even turns give calendar the extra slot and odd turns give email the extra
+/// slot, preventing a sustained backlog from starving either category. Unused
+/// quota is always filled from the other category before oldest-due sorting.
+pub async fn due_rows_for_pass(
+    pool: &SqlitePool,
+    now: DateTime<Utc>,
+    limit: i64,
+    email_enabled: bool,
+    pass_turn: u64,
+) -> Result<Vec<OutboxRow>> {
+    let limit = limit.clamp(0, MAX_PASS_ROWS);
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    if !email_enabled {
+        return due_rows_category(pool, now, limit, true).await;
+    }
+
+    let (calendar_quota, email_quota) = if limit == MAX_PASS_ROWS {
+        (CATEGORY_QUOTA, CATEGORY_QUOTA)
+    } else if pass_turn % 2 == 0 {
+        ((limit + 1) / 2, limit / 2)
+    } else {
+        (limit / 2, (limit + 1) / 2)
+    };
+    let calendars = due_rows_category(pool, now, limit, true).await?;
+    let emails = due_rows_category(pool, now, limit, false).await?;
+    let mut selected = Vec::with_capacity(limit as usize);
+    selected.extend(calendars.iter().take(calendar_quota as usize).cloned());
+    selected.extend(emails.iter().take(email_quota as usize).cloned());
+
+    let mut remainder = limit - selected.len() as i64;
+    if remainder > 0 {
+        for row in calendars
+            .iter()
+            .skip(calendar_quota as usize)
+            .chain(emails.iter().skip(email_quota as usize))
+        {
+            selected.push(row.clone());
+            remainder -= 1;
+            if remainder == 0 {
+                break;
+            }
+        }
+    }
+    selected.sort_by(|left, right| {
+        left.next_retry_at
+            .cmp(&right.next_retry_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    Ok(selected)
 }
 
 /// Boot-time orphan recovery (TM-P4-02): rows stuck in 'sending' mean a

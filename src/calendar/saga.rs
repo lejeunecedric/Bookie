@@ -89,6 +89,7 @@ pub async fn execute_calendar_row(
     cfg: &RuntimeConfig,
     row: &OutboxRow,
     now: DateTime<Utc>,
+    organizer: &str,
 ) -> SagaOutcome {
     // (1) The write-back target: exactly one calendar carries
     // write_back = 1 (05-03 selection). Empty ⇒ disabled, honestly.
@@ -162,13 +163,9 @@ pub async fn execute_calendar_row(
         }
     };
 
-    // (5) Build the VEVENT — organizer = cfg.smtp.from (D-30).
-    let body = build_writeback_vevent(
-        &booking,
-        &event.title,
-        &cfg.host.display_name,
-        &cfg.smtp.from,
-    );
+    // (5) Build the VEVENT — organizer comes from the SAME frozen SMTP
+    // snapshot as this drain pass (D12). Empty omits ORGANIZER with a warning.
+    let body = build_writeback_vevent(&booking, &event.title, &cfg.host.display_name, organizer);
     let uid = format!("bookie-{}@bookie", booking.id);
     let create_href = resource_url(&calendar_url, &format!("{uid}.ics"));
 

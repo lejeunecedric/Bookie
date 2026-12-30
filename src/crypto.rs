@@ -205,8 +205,12 @@ pub fn is_encrypted_blob(blob: &[u8]) -> bool {
 /// Encrypt `plaintext` under `key`: fresh random 192-bit nonce per call,
 /// Poly1305 tag over ciphertext + AAD. Output is `MAGIC || nonce || ct+tag`.
 pub fn encrypt(key: &CaldavKey, plaintext: &[u8]) -> Vec<u8> {
-    let cipher = XChaCha20Poly1305::new_from_slice(key.expose())
-        .expect("CaldavKey is always exactly 32 bytes");
+    encrypt_with_aad(key.expose(), plaintext, AAD)
+}
+
+fn encrypt_with_aad(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
+    let cipher = XChaCha20Poly1305::new_from_slice(key)
+        .expect("credential keys are always exactly 32 bytes");
     let mut nonce = [0u8; NONCE_LEN];
     rand::rng().fill_bytes(&mut nonce);
     let xnonce: XNonce = nonce.into();
@@ -215,7 +219,7 @@ pub fn encrypt(key: &CaldavKey, plaintext: &[u8]) -> Vec<u8> {
             &xnonce,
             Payload {
                 msg: plaintext,
-                aad: AAD,
+                aad,
             },
         )
         .expect("AEAD encryption of an in-memory buffer cannot fail");
@@ -232,6 +236,10 @@ pub fn encrypt(key: &CaldavKey, plaintext: &[u8]) -> Vec<u8> {
 /// [`CryptoError::AuthenticationFailed`]. Never returns plaintext for a
 /// blob that was not authentically encrypted under this key.
 pub fn decrypt(key: &CaldavKey, blob: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    decrypt_with_aad(key.expose(), blob, AAD)
+}
+
+fn decrypt_with_aad(key: &[u8; 32], blob: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
     if !blob.starts_with(MAGIC) {
         return Err(CryptoError::LegacyPlaintext);
     }
@@ -242,14 +250,14 @@ pub fn decrypt(key: &CaldavKey, blob: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let (nonce, ciphertext) = body.split_at(NONCE_LEN);
     let nonce_array: [u8; NONCE_LEN] = nonce.try_into().map_err(|_| CryptoError::Malformed)?;
     let xnonce: XNonce = nonce_array.into();
-    let cipher = XChaCha20Poly1305::new_from_slice(key.expose())
-        .expect("CaldavKey is always exactly 32 bytes");
+    let cipher = XChaCha20Poly1305::new_from_slice(key)
+        .expect("credential keys are always exactly 32 bytes");
     cipher
         .decrypt(
             &xnonce,
             Payload {
                 msg: ciphertext,
-                aad: AAD,
+                aad,
             },
         )
         .map_err(|_| CryptoError::AuthenticationFailed)
@@ -303,6 +311,154 @@ fn decrypt_stored_from(
 /// never a plaintext fallback.
 pub fn decrypt_stored(blob: &[u8]) -> Result<Vec<u8>, CryptoError> {
     decrypt_stored_from(load_caldav_key(), blob)
+}
+
+/// Environment variable naming the dedicated SMTP key file.
+pub const SMTP_KEY_FILE_ENV: &str = "BOOKIE_SMTP_KEY_FILE";
+/// systemd credential name for the dedicated SMTP key.
+pub const SMTP_CREDENTIAL_NAME: &str = "bookie-smtp-key";
+/// Domain separation for SMTP password blobs.
+const SMTP_AAD: &[u8] = b"bookie-smtp-password-v1";
+
+/// Dedicated SMTP key. Kept as a distinct type so CalDAV and SMTP key
+/// provisioning cannot be confused at call sites.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct SmtpKey([u8; 32]);
+
+impl SmtpKey {
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn expose(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SmtpKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SmtpKey(***)")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum SmtpCryptoError {
+    #[error("stored smtp credential is legacy plaintext — refused")]
+    LegacyPlaintext,
+    #[error("stored smtp credential blob is malformed (truncated)")]
+    Malformed,
+    #[error("stored smtp credential failed authentication (tampered or wrong key)")]
+    AuthenticationFailed,
+    #[error(
+        "no smtp encryption key provisioned — set BOOKIE_SMTP_KEY_FILE or a systemd bookie-smtp-key credential"
+    )]
+    NoKeyProvisioned,
+}
+
+#[derive(Debug, Error)]
+pub enum SmtpKeyLoadError {
+    #[error("smtp key file {path} is unreadable: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("smtp key file {path} has an invalid format (want 32 raw bytes or 64 hex chars)")]
+    InvalidFormat { path: String },
+}
+
+fn read_smtp_key_file(path: &Path) -> Result<SmtpKey, SmtpKeyLoadError> {
+    let raw = std::fs::read(path).map_err(|source| SmtpKeyLoadError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    parse_key_bytes(&raw)
+        .map(|key| SmtpKey::from_bytes(*key.expose()))
+        .ok_or_else(|| SmtpKeyLoadError::InvalidFormat {
+            path: path.display().to_string(),
+        })
+}
+
+/// Load the dedicated SMTP key, if provisioned. Explicit file wins over the
+/// systemd credential directory; a blank file value falls through.
+pub fn load_smtp_key() -> Result<Option<SmtpKey>, SmtpKeyLoadError> {
+    let key_file = std::env::var(SMTP_KEY_FILE_ENV).ok();
+    let cred_dir = std::env::var(CREDENTIALS_DIRECTORY_ENV).ok();
+    load_smtp_key_from(key_file.as_deref(), cred_dir.as_deref())
+}
+
+/// Parameterized SMTP key loader for tests and injected boot sequences.
+pub fn load_smtp_key_from(
+    key_file: Option<&str>,
+    credentials_directory: Option<&str>,
+) -> Result<Option<SmtpKey>, SmtpKeyLoadError> {
+    if let Some(path) = key_file {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return read_smtp_key_file(Path::new(trimmed)).map(Some);
+        }
+    }
+    if let Some(dir) = credentials_directory {
+        let candidate = Path::new(dir).join(SMTP_CREDENTIAL_NAME);
+        if candidate.exists() {
+            return read_smtp_key_file(&candidate).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// Encrypt an SMTP password with the dedicated SMTP AAD.
+pub fn encrypt_smtp(key: &SmtpKey, plaintext: &[u8]) -> Vec<u8> {
+    encrypt_with_aad(key.expose(), plaintext, SMTP_AAD)
+}
+
+fn map_smtp_crypto(error: CryptoError) -> SmtpCryptoError {
+    match error {
+        CryptoError::LegacyPlaintext => SmtpCryptoError::LegacyPlaintext,
+        CryptoError::Malformed => SmtpCryptoError::Malformed,
+        CryptoError::AuthenticationFailed => SmtpCryptoError::AuthenticationFailed,
+        CryptoError::NoKeyProvisioned => SmtpCryptoError::NoKeyProvisioned,
+    }
+}
+
+/// Decrypt an SMTP password, failing closed on legacy, malformed or
+/// unauthentic blobs. CalDAV and SMTP AADs are not interchangeable.
+pub fn decrypt_smtp(key: &SmtpKey, blob: &[u8]) -> Result<Vec<u8>, SmtpCryptoError> {
+    decrypt_with_aad(key.expose(), blob, SMTP_AAD).map_err(map_smtp_crypto)
+}
+
+fn provisioned_smtp_key(
+    loaded: Result<Option<SmtpKey>, SmtpKeyLoadError>,
+) -> Result<SmtpKey, SmtpCryptoError> {
+    match loaded {
+        Ok(Some(key)) => Ok(key),
+        Ok(None) | Err(_) => Err(SmtpCryptoError::NoKeyProvisioned),
+    }
+}
+
+/// Injectable stored-encryption path. Only ciphertext creation requires a
+/// key; callers remain free to clear credentials or write no-auth settings.
+pub fn encrypt_smtp_stored_from(
+    loaded: Result<Option<SmtpKey>, SmtpKeyLoadError>,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, SmtpCryptoError> {
+    Ok(encrypt_smtp(&provisioned_smtp_key(loaded)?, plaintext))
+}
+
+pub fn encrypt_smtp_stored(plaintext: &[u8]) -> Result<Vec<u8>, SmtpCryptoError> {
+    encrypt_smtp_stored_from(load_smtp_key(), plaintext)
+}
+
+/// Injectable stored-decryption path with the same fail-closed behavior.
+pub fn decrypt_smtp_stored_from(
+    loaded: Result<Option<SmtpKey>, SmtpKeyLoadError>,
+    blob: &[u8],
+) -> Result<Vec<u8>, SmtpCryptoError> {
+    decrypt_smtp(&provisioned_smtp_key(loaded)?, blob)
+}
+
+pub fn decrypt_smtp_stored(blob: &[u8]) -> Result<Vec<u8>, SmtpCryptoError> {
+    decrypt_smtp_stored_from(load_smtp_key(), blob)
 }
 
 #[cfg(test)]
