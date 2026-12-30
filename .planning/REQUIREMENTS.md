@@ -21,11 +21,11 @@
 - [x] **AVAIL-03**: Host can set global weekly availability and timezone
 - [x] **AVAIL-04**: Host can set date overrides (blocked days or special hours)
 - [x] **AVAIL-05**: Host can enable the first-class kmeet video preset per event type: a zero-API room URL (https://{kmeet_host}/bookie-{slug}-{code}, 8-char alphanumeric code) is generated at booking time with a global configurable host (default kmeet.infomaniak.com); no API calls — rooms materialize lazily on join
-- [ ] **AVAIL-06** (issue #2) : Les règles hebdomadaires et les blocages créés ou modifiés dans l'administration survivent aux redémarrages selon une politique de propriété des données validée (admin vs fichier de configuration) — aucune suppression silencieuse par les seeders au démarrage, y compris pour les lignes existantes dont l'origine est inconnue (migration documentée). **Décision D1 (2026-12-29) : l'administration prime sur la configuration.**
-- [ ] **AVAIL-07** (issue #2) : Un blocage global empêche l'affichage **et** la réservation de créneaux, y compris en présence d'une exception personnalisée par événement, selon des règles de priorité validées pour toutes les combinaisons d'exceptions globales et par événement (blocages et horaires personnalisés). **Décision D3 (2026-12-29) : `blocked` prime sur `custom` (tout scope), puis à kind égal l'exception d'événement prime sur la globale.**
-- [ ] **AVAIL-08** (issue #2) : « Hériter des horaires globaux » et « aucun créneau disponible » sont deux états distincts, vérifiés à l'affichage **et** à la soumission d'une réservation ; pour les événements existants sans règle propre, conserver l'héritage est une proposition à valider, pas une décision acquise. **Décision D2 (2026-12-29) : l'héritage des horaires globaux est conservé pour un événement sans règle propre.**
-- [ ] **AVAIL-09** (issue #2) : Enregistrer une semaine existante ne modifie pas silencieusement des horaires hétérogènes selon le jour et ne supprime pas de plages multiples.
-- [ ] **AVAIL-10** (issue #2) : Les exceptions antérieures à la migration 0013 (sans `block_id`) restent visibles et gérables dans l'administration, sans perte de données ; les horaires personnalisés (`kind = custom`) restent pris en charge.
+- [x] **AVAIL-06** (issue #2) : Les règles hebdomadaires et les blocages créés ou modifiés dans l'administration survivent aux redémarrages selon une politique de propriété des données validée (admin vs fichier de configuration) — aucune suppression silencieuse par les seeders au démarrage, y compris pour les lignes existantes dont l'origine est inconnue (migration documentée). **Décision D1 (2026-12-29) : l'administration prime sur la configuration.**
+- [x] **AVAIL-07** (issue #2) : Un blocage global empêche l'affichage **et** la réservation de créneaux, y compris en présence d'une exception personnalisée par événement, selon des règles de priorité validées pour toutes les combinaisons d'exceptions globales et par événement (blocages et horaires personnalisés). **Décision D3 (2026-12-29) : `blocked` prime sur `custom` (tout scope), puis à kind égal l'exception d'événement prime sur la globale.**
+- [x] **AVAIL-08** (issue #2) : « Hériter des horaires globaux » et « aucun créneau disponible » sont deux états distincts, vérifiés à l'affichage **et** à la soumission d'une réservation ; pour les événements existants sans règle propre, conserver l'héritage est une proposition à valider, pas une décision acquise. **Décision D2 (2026-12-29) : l'héritage des horaires globaux est conservé pour un événement sans règle propre.**
+- [x] **AVAIL-09** (issue #2) : Enregistrer une semaine existante ne modifie pas silencieusement des horaires hétérogènes selon le jour et ne supprime pas de plages multiples.
+- [x] **AVAIL-10** (issue #2) : Les exceptions antérieures à la migration 0013 (sans `block_id`) restent visibles et gérables dans l'administration, sans perte de données ; les horaires personnalisés (`kind = custom`) restent pris en charge.
 
 ### Booking (BOOK)
 
@@ -44,7 +44,7 @@
 - [x] **CAL-04**: A confirmed booking writes a VEVENT into the host's chosen calendar (TZID-qualified times, organizer, attendees, video link, description)
 - [x] **CAL-05**: Reschedule and cancel update or delete the CalDAV event using stored href/etag with verbatim ETag handling (`If-None-Match: *` on create, `If-Match` on update, 412 → re-read-retry)
 - [x] **CAL-06**: A failed calendar write keeps the booking confirmed, retries via the durable outbox with backoff, and surfaces a visible dashboard warning; a reconciliation job finds orphan events by `bookie-` UID prefix
-- [x] **CAL-07**: Google accounts are supported via documented bridge (vdirsyncer/DavX5 → any password-auth CalDAV server); README states this up front; no XOAUTH2 in v1 *(default applied after timeout — override possible)*
+- [x] **CAL-07** (révisé 2026-12-29) : Bookie reste CalDAV-only, sans API native Google/Microsoft en v1. Les utilisateurs Google/Microsoft qui veulent l'expérience Bookie complète passent par un bridge CalDAV géré par l'utilisateur ; le README le présente dans « Calendar connection » avant Quick start et renvoie au guide fournisseurs. Le guide conserve le détail Google bridge-only (vdirsyncer/DavX5, pas de XOAUTH2 natif) ; XOAUTH2 natif reste différé en V2-05.
 
 ### Time Correctness (TIME)
 
@@ -57,9 +57,9 @@
 - [x] **MAIL-01**: Confirmation email with .ics attachment is sent to the visitor
 - [x] **MAIL-02**: Cancellation and reschedule notifications are sent to the affected parties
 - [x] **MAIL-03**: Reminder emails (24 h and 1 h before) are sent idempotently — no double-send after process restart
-- [x] **MAIL-04**: SMTP is configured via TOML/env (:587 authenticated submission, rustls); each email type can be enabled/disabled and its template customized
-- [x] **MAIL-05**: All outbound side effects (email, calendar writes, reminders) go through a durable SQLite outbox with status/attempts/next_retry_at — never inline in a request
-- [ ] **MAIL-06**: Host configures the SMTP sending account (host, port, sender email, username, password) exclusively through the admin dashboard; a test-send button validates delivery. Plan migration from existing TOML/env configuration without retaining it as a runtime fallback; protect credentials at rest and never expose them in logs or the UI.
+- [x] **MAIL-04** (phase 4) : SMTP était configuré via TOML/env (:587 authenticated submission, rustls) ; chaque type d’e-mail pouvait être activé/désactivé et son template personnalisé. **Phase 8 / D1** : seule la configuration du compte SMTP est supersédée par l’import unique puis le dashboard ; les flags et templates restent en scope.
+- [x] **MAIL-05**: All booking-related outbound side effects (email, calendar writes, reminders) go through a durable SQLite outbox with status/attempts/next_retry_at — never inline in a request. **Exception phase 8 / D2 décidée le 2026-12-29** : seul le test SMTP manuel du dashboard peut être synchrone, avec timeout et rate limit ; les e-mails de réservation restent toujours dans l’outbox.
+- [ ] **MAIL-06**: Host configures the SMTP sending account (host, port, sender email, username, password) exclusively through the admin dashboard; a test-send button validates delivery. **D1–D5 (2026-12-29)** : import TOML/env unique automatique sans fallback runtime ; password chiffré/write-only avec clé SMTP dédiée, jamais réaffiché ni journalisé ; username, host, port et FROM visibles ; test admin synchrone selon l’exception D2 ; relais privés/LAN sur `allow_private` opt-in avec protection SSRF/DNS rebinding. **2026-12-30 : implémentation/gate verts (685 passed / 0 failed), déploiement staging, import legacy réel et test admin avec réception utilisateur PASS sur instance séparée ; clé/credential et scans sans plaintext observés. Verdict `human_needed` car cleanup/restart de persistance, validations publiques et panic post-commit réel restent ouverts.** Preuves : `.planning/phases/08-smtp-configuration-page-in-admin/VERIFICATION.md`.
 - [ ] **MAIL-07**: Booking confirmation emails provide add-to-calendar links for Google Calendar and Microsoft Outlook with the booking details, while retaining the existing .ics option.
 
 ### Confirmation UI (CONF)
@@ -94,7 +94,7 @@
 - [x] **SEC-01** (completed 2026-12-17): Reschedule/cancel tokens are ≥128-bit, scoped, expiring, single-use
 - [x] **SEC-02**: SSRF guard on admin-supplied CalDAV URLs — private ranges blocked by default with an explicit opt-in flag for LAN calendars
 - [x] **SEC-03**: Public booking routes are rate-limited
-- [x] **SEC-04**: CalDAV/SMTP secrets are stored in opaque byte columns, file perms 0600, never logged
+- [ ] **SEC-04**: CalDAV/SMTP secrets are stored in opaque byte columns, file perms 0600, never logged. **Phase 2 : complete. Phase 8 (2026-12-30)** : preuves automatisées et staging verts ; clé réelle 32 octets observée `root:root 0600` avec credential systemd, scans DB/WAL/SHM/journal/HTML sans password legacy en clair après import et test réel. Capture exhaustive des logs et validations publiques restantes : `human_needed`.
 
 ## v2 Requirements (Deferred)
 
@@ -135,7 +135,7 @@ Statuses established 2026-12-29 by direct code inspection and git history of `ma
 | Lot i18n/branding/auth | i18n FR/EN/DE/ES, logo branding, username auth, booking UI fixes | Complete | commit 1b41664, tag v0.2.0 |
 | Lot caldav-secret-protection / ics | Secret rotation/protection (calendar.ics links, CalDAV key file) | Shipped v0.2.1, open points | commits fd5eae6/91724e2, tag v0.2.1; open points in `quick/caldav-secret-protection/VERIFICATION.md` (security review, CI/CD) |
 | Lots 261229-* | Footer links to GitHub + centered language selector; removal of confirmation email activation notice | Complete | commits 582c8a4/1574d43/cb49dbe; lot SUMMARYs |
-| REQ-A1..A3 | Admin availability redesign: per-day checkboxes + « non disponible » date-range blocks (migration 0013 `block_id`) | Implemented on local main 2026-12-29 (TDD; fmt+clippy clean, 589/590 tests — 1 pre-existing env failure) — NOT pushed/released | `.planning/quick/availability-day-checkboxes-and-date-blocks/{PLAN,SUMMARY}.md`; routes `/admin/availability/weekly/save`, `/admin/availability/blocks`, `/admin/availability/blocks/{id}/delete` |
+| REQ-A1..A3 | Admin availability redesign: per-day checkboxes + « non disponible » date-range blocks (migration 0013 `block_id`) | Merged via PR#1 (5853b53, 2026-12-29), validated on staging; hardened by Phase 7.1 (PR#5) | `.planning/quick/availability-day-checkboxes-and-date-blocks/{PLAN,SUMMARY}.md`; routes `/admin/availability/weekly/save`, `/admin/availability/blocks`, `/admin/availability/blocks/{id}/delete` |
 
 ## Traceability
 
@@ -148,11 +148,11 @@ Statuses established 2026-12-29 by direct code inspection and git history of `ma
 | AVAIL-03 | Phase 1 | Complete |
 | AVAIL-04 | Phase 2 | Complete |
 | AVAIL-05 | Phase 999.1 | Complete |
-| AVAIL-06 | Phase 7.1 | Planned — issue #2 |
-| AVAIL-07 | Phase 7.1 | Planned — issue #2 |
-| AVAIL-08 | Phase 7.1 | Planned — issue #2 |
-| AVAIL-09 | Phase 7.1 | Planned — issue #2 |
-| AVAIL-10 | Phase 7.1 | Planned — issue #2 |
+| AVAIL-06 | Phase 7.1 | Complete |
+| AVAIL-07 | Phase 7.1 | Complete |
+| AVAIL-08 | Phase 7.1 | Complete |
+| AVAIL-09 | Phase 7.1 | Complete |
+| AVAIL-10 | Phase 7.1 | Complete |
 | BOOK-01 | Phase 1 | Complete |
 | BOOK-02 | Phase 1 | Complete |
 | BOOK-03 | Phase 3 | Complete |
@@ -174,7 +174,7 @@ Statuses established 2026-12-29 by direct code inspection and git history of `ma
 | MAIL-03 | Phase 4 | Complete |
 | MAIL-04 | Phase 4 | Complete |
 | MAIL-05 | Phase 4 | Complete |
-| MAIL-06 | Phase 8 | Planned |
+| MAIL-06 | Phase 8 | Human needed — real separate-instance import/test-send passed; persistence/public/panic open |
 | MAIL-07 | Phase 9 | Planned |
 | CONF-01 | Phase 10 | Planned |
 | PUBUI-01 | Phase 11 | Planned |
@@ -191,10 +191,10 @@ Statuses established 2026-12-29 by direct code inspection and git history of `ma
 | SEC-01 | Phase 3 | Complete |
 | SEC-02 | Phase 2 | Complete |
 | SEC-03 | Phase 1 | Complete |
-| SEC-04 | Phase 2 | Complete |
+| SEC-04 | Phase 2 + 8 | Complete (Phase 2); Human needed (Phase 8) — target key/scans passed, public/log coverage open |
 
 ---
 *Requirements defined: 2026-11-20*
-*Last updated: 2026-12-29 — GSD tracking cleanup (lot 261229-gsd-tracking-cleanup, docs only): post-v1.0 section added (REQ-HL/REQ-B/REQ-A + shipped lots), V2-06 annotated (i18n partially shipped in v0.2.0). Previous update 2026-12-19 — Phase 7 complete: DEPLOY-03 (/healthz, 9 tests) + DEPLOY-04 (systemd/docs) fully verified; DEPLOY-01 musl build + DEPLOY-02 docker build NOT verified (no musl-gcc/docker in environment) — full gate 442/0/0*
+*Last updated: 2026-12-30 — Phase 8 automated gate green (685 passed / 0 failed), staging deployment and real separate-instance legacy import/admin test-send with user-confirmed receipt passed. Target key root 0600/credential and DB/WAL/SHM/journal/HTML secret scans passed. MAIL-06 remains human_needed for cleanup/restart persistence, public-instance checks and actual post-commit panic; see phase 8 SUMMARY/VERIFICATION and `../docs/STAGING-PHASE8-RUNBOOK.md`. Previous update 2026-12-29 — Phase 8 SMTP discussion: MAIL-04/05/06 aligned with decisions D1–D5 and CONTEXT.md completed; no implementation started. Previous update 2026-12-29 — CAL-07 revised after explicit user decision to keep the new README « Calendar connection » wording: CalDAV-only/no native Google/Microsoft APIs retained, README presentation contract and docs tests aligned; full gate green: fmt OK, clippy `-D warnings` OK, 598 passed / 0 failed. Previous update 2026-12-29 — Phase 7.1 complete (PR#5, Closes #2): AVAIL-06..10 done — D1 bootstrap-only config seeding (migration 0014 `app_meta`), D3 deterministic override merge (`blocked` > `custom`, then event > global), AVAIL-09 per-day hours, AVAIL-10 legacy exceptions; gate 597 passed / 1 pre-existing failure (`google_401_prints_bridge_hint`). Previous update 2026-12-29 — GSD tracking cleanup (lot 261229-gsd-tracking-cleanup, docs only): post-v1.0 section added (REQ-HL/REQ-B/REQ-A + shipped lots), V2-06 annotated (i18n partially shipped in v0.2.0). Previous update 2026-12-19 — Phase 7 complete: DEPLOY-03 (/healthz, 9 tests) + DEPLOY-04 (systemd/docs) fully verified; DEPLOY-01 musl build + DEPLOY-02 docker build NOT verified (no musl-gcc/docker in environment) — full gate 442/0/0*
 
 \* DEPLOY-01/02 marked complete for artifact delivery (build script, Dockerfile, TLS wiring); the musl cross-build and docker build/run were not executed in the Phase 7 environment. See `.planning/phases/07-packaging-deploy-proof/07-VERIFICATION.md` for exact error output.

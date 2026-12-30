@@ -29,8 +29,8 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 5: Calendar Write-Back Saga** - Confirmed bookings appear on the host's CalDAV calendar with ETag discipline and compensation (completed 2026-12-18)
 - [x] **Phase 6: Host Dashboard & Admin Auth** - Single-admin login and CRUD over event types, availability, calendars, templates; booking list; troubleshooter (completed 2026-12-18)
 - [x] **Phase 7: Packaging & Deploy Proof** - musl static binaries (x86_64 + aarch64), FROM scratch container, /healthz, systemd + deploy/backup docs (completed 2026-12-19; musl build + docker build NOT verified — no musl-gcc/docker in environment)
-- [ ] **Phase 7.1 (INSERTED): Availability Blocks Hardening** - Fiabiliser les blocages et la persistance des disponibilités (GitHub issue #2, label `bug`) — insertion urgente entre les phases 7 et 8 ; **bloque toute release** tant que les cas ne sont pas traités et vérifiés.
-- [ ] **Phase 8: SMTP Configuration Page in Admin** - Dashboard-only sending account configuration with protected credentials and test-send validation; execute after current work is finished.
+- [x] **Phase 7.1 (INSERTED): Availability Blocks Hardening** - Fiabiliser les blocages et la persistance des disponibilités (GitHub issue #2, label `bug`) — insertion urgente entre les phases 7 et 8 (completed 2026-12-29 via PR#5 — issue #2 fermée).
+- [ ] **Phase 8: SMTP Configuration Page in Admin** - Dashboard-only sending account configuration with protected credentials and test-send validation. Implementation and automated gate completed 2026-12-30 (685 passed / 0 failed); real import/test-send with confirmed receipt passed on a separate staging instance. **human_needed** — cleanup/restart persistence, public-instance checks and actual post-commit panic remain open.
 - [ ] **Phase 9: Add to Calendar Email Links** - Confirmation emails offer Google Calendar and Microsoft Outlook links alongside .ics.
 - [ ] **Phase 10: Confirmation Page Design Pass** - Apply an impeccable.style design pass to the public booking confirmation page.
 - [ ] **Phase 11: Booking Page Design Pass** - Polish the public booking page, right-align the language selector with the card and remove redundant host and duration copy.
@@ -63,7 +63,7 @@ UI hint: yes
 **Requirements:** AVAIL-02, AVAIL-04, BOOK-06, CAL-01, CAL-02, CAL-03, CAL-07, SEC-02, SEC-04
 UI hint: yes
 **Success Criteria** (what must be TRUE):
-  1. Host connects a CalDAV account (base URL + username + password/token) and a test button reports step-level results (discovery → principal → calendar-home → calendar); Google is documented as bridge-only (vdirsyncer/DavX5), stated up front in the README, no XOAUTH2.
+  1. Host connects a CalDAV account (base URL + username + password/token) and a test button reports step-level results (discovery → principal → calendar-home → calendar); the README presents Google/Microsoft CalDAV bridge needs in « Calendar connection » before Quick start, while the provider guide retains the detailed Google bridge-only/no-XOAUTH2 constraint.
   2. Visitor slots exclude busy time read via `calendar-query` REPORT with client-side RRULE expansion (DTSTART-anchored, honoring EXDATE/RECURRENCE-ID/TRANSP); `free-busy-query` is only an opportunistic fast-path.
   3. Busy data is cached with TTL and staleness refresh; when the calendar is unreachable the page offers zero bookable slots and distinguishes calendar-unreachable vs fully-booked vs rules-exclude.
   4. Slots respect per-event rules (buffer before/after, minimum notice, booking window, custom weekly hours), global weekly availability/timezone, and date overrides (blocked days / special hours).
@@ -170,21 +170,24 @@ UI hint: yes
 **Source:** GitHub issue #2 — https://github.com/lejeunecedric/Bookie/issues/2 (label `bug`, ouverte le 2026-12-29) ; corps repris dans `.planning/phases/7.1-availability-blocks-hardening/CONTEXT.md`.
 UI hint: yes (formulaire `/admin/availability`)
 **Success Criteria:** les 6 critères d'acceptation de l'issue #2 — redémarrage sans suppression silencieuse selon la politique retenue ; blocage global efficace à l'affichage **et** à la réservation selon les priorités validées ; héritage vs indisponibilité explicite distincts et vérifiés ; sauvegarde de semaine sans modification silencieuse d'horaires hétérogènes ni suppression de plages multiples ; exceptions antérieures à la migration visibles et gérables sans perte de données ; tests de non-régression (redémarrage, migration de données existantes, horaires mixtes et multiples, blocages chevauchants, parcours complet de réservation) vérifiés sur le commit exact destiné au déploiement.
-**Plans**: (none yet) — `CONTEXT.md` d'abord (discussion des 3 décisions ouvertes de l'issue avec l'utilisateur), puis plan-phase.
+**Plans**:
+- [x] 7.1-PLAN.md — D1 seeding bootstrap-only (migration 0014) + D3 fusion déterministe + AVAIL-09 horaires par jour + AVAIL-10 exceptions legacy + 8 tests dédiés (6 tâches, wave unique) — completed 2026-12-29 (PR#5)
 
 ### Phase 8: SMTP Configuration Page in Admin
 **Goal:** The host manages the SMTP sending account (host, port, sender email, username, password) exclusively through the admin dashboard, with a test-send button. Execute after current work is finished.
+**Status:** `human_needed` (2026-12-30) — implementation, fmt/Clippy, 685 tests and independent reviews are green. Real legacy import and admin test-send with confirmed receipt passed on a separate staging instance; key/credential and secret scans passed. Cleanup/restart persistence, public-instance checks and actual post-commit panic remain open. See `phases/08-smtp-configuration-page-in-admin/VERIFICATION.md` and `../docs/STAGING-PHASE8-RUNBOOK.md`.
 **Mode:** mvp
 **Depends on**: Phase 6
 **Requirements:** MAIL-06, SEC-04
 **Supersedes:** The TOML/env SMTP configuration portion of MAIL-04; email-type and template settings remain in scope.
 UI hint: yes
 **Success Criteria** (what must be TRUE):
-  1. The dashboard configures SMTP host, port, sender email, username and password; credentials are protected at rest, never rendered back or logged.
-  2. SMTP runtime configuration comes exclusively from the dashboard, with no TOML/env fallback; the plan specifies a safe migration for existing installations and documents the change.
-  3. A test-send button sends a real test email and reports actionable errors without exposing credentials.
-  4. Changing the sending account preserves the outbox; queued emails use the current transport without a restart.
-**Plans**: (none yet)
+  1. The dashboard configures SMTP host, port, sender email, username and password; the password is encrypted/write-only and never rendered or logged, while username, host, port and FROM remain visible (D3).
+  2. SMTP runtime configuration comes exclusively from the dashboard after a one-time automatic TOML/env import, with no runtime fallback (D1).
+  3. A test-send button sends a real test email before saving and reports sanitized actionable errors without exposing credentials; this is the explicit limited MAIL-05 exception (D2/D7).
+  4. Changing the sending account preserves the outbox; queued emails use an atomic current-transport snapshot on the next drain pass without a restart (D8).
+**Context:** [CONTEXT.md](phases/08-smtp-configuration-page-in-admin/CONTEXT.md) — décisions D1–D13 révisées le 2026-12-29.
+**Plans**: [PLAN.md](phases/08-smtp-configuration-page-in-admin/PLAN.md) — approved 2026-12-29 ; tasks 08-01–08-07 implemented and automated gate executed. [SUMMARY.md](phases/08-smtp-configuration-page-in-admin/SUMMARY.md) and [VERIFICATION.md](phases/08-smtp-configuration-page-in-admin/VERIFICATION.md) record the real `human_needed` verdict. Handoff: [STAGING-PHASE8-RUNBOOK.md](../docs/STAGING-PHASE8-RUNBOOK.md).
 
 ### Phase 9: Add to Calendar Email Links
 **Goal:** A booking confirmation email lets the recipient add the meeting to Google Calendar or Microsoft Outlook.
@@ -253,8 +256,8 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 | 5. Calendar Write-Back Saga | 8/8 | Complete    | 2026-12-18 |
 | 6. Host Dashboard & Admin Auth | 4/4 | Complete    | 2026-12-18 |
 | 7. Packaging & Deploy Proof | 1/1 | Complete*   | 2026-12-19 |
-| 7.1. Availability Blocks Hardening (issue #2) | 0/0 | En discussion — bloque la release | — |
-| 8. SMTP Configuration Page in Admin | 0/0 | Planned | — |
+| 7.1. Availability Blocks Hardening (issue #2) | 1/1 | Complete    | 2026-12-29 |
+| 8. SMTP Configuration Page in Admin | 0/1 | Human needed | — |
 | 9. Add to Calendar Email Links | 0/0 | Planned | — |
 | 10. Confirmation Page Design Pass | 0/0 | Planned | — |
 | 11. Booking Page Design Pass | 0/0 | Planned | — |
@@ -263,6 +266,18 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 →
 \* Phase 7 complete with documented caveats: musl cross-build and docker build were NOT verified (no musl-gcc/docker in environment). /healthz, webpki-roots TLS wiring, systemd unit, and deploy docs are fully verified.
 
 ## Backlog
+
+### Revue modularisation et recompilations (PROPOSED)
+
+**Goal:** Mesurer les builds à froid, sans changement et incrémentaux, identifier les causes réelles des recompilations et décider si une modularisation Rust/Cargo est justifiée.
+**Status:** Proposé le 2026-12-29 — lot quick de revue uniquement ; aucun refactor approuvé.
+**Plan:** [`.planning/quick/modularisation-compilation/PLAN.md`](quick/modularisation-compilation/PLAN.md)
+**Success Criteria** (pour la revue, pas pour une implémentation) :
+  1. Une baseline reproductible distingue les changements de profil/toolchain/features des recompilations causées par une modification source.
+  2. Les cibles, modules, build scripts et déclencheurs transverses sont cartographiés avec des mesures de temps et de mémoire.
+  3. Les options modules internes, cibles séparées et workspace sont comparées selon gain mesuré, coût de maintenance et contrainte du binaire unique.
+  4. `REVIEW.md` conclut explicitement **go / no-go / expérience limitée** ; seule une recommandation mesurée peut donner lieu à un lot d'implémentation.
+**Plans**: revue planifiée, non exécutée.
 
 ### Phase 999.1: kMeet video preset — zero-API room URLs (BACKLOG)
 
