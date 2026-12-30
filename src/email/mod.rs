@@ -9,5 +9,8 @@
 //! above it sees only `OutboundEmail` and a sanitized `TransportError`.
 
 pub mod drain;
+pub mod manager;
 pub mod render;
+pub mod settings;
+pub mod ssrf;
 pub mod transport;

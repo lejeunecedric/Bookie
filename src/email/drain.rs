@@ -32,12 +32,13 @@ use crate::calendar::writer::CalendarWriter;
 use crate::config::RuntimeConfig;
 use crate::db::DbError;
 use crate::db::{models, outbox};
+use crate::email::manager::ManagerSnapshot;
 use crate::email::render::{RenderKind, build_context, render_email};
 use crate::email::transport::{OutboundEmail, SmtpTransport};
 
-/// PD-32: one drain pass is bounded — 50 rows per pass, oldest-due-first
-/// (`due_rows` orders by next_retry_at).
-pub const DRAIN_LIMIT: i64 = 50;
+/// PD-32/D9: one drain pass is bounded — 50 rows per pass, oldest-due-first
+/// (`due_rows_for_pass` applies category quotas before ordering).
+pub const DRAIN_LIMIT: i64 = outbox::MAX_PASS_ROWS;
 
 /// What one drain pass did. `processed` counts rows CLAIMED this pass
 /// (sent + failed + dead); rows lost to a concurrent claim are skipped
@@ -59,13 +60,24 @@ pub struct DrainedReport {
 /// `now` is injected so tests drive a controlled instant (no sleeping).
 pub async fn drain_once(
     pool: &SqlitePool,
-    transport: &dyn SmtpTransport,
+    snapshot: &ManagerSnapshot,
     writer: &dyn CalendarWriter,
     cfg: &RuntimeConfig,
     now: DateTime<Utc>,
     limit: i64,
 ) -> Result<DrainedReport, DbError> {
-    let rows = outbox::due_rows(pool, now, limit).await?;
+    // D9: consume exactly one shared turn, then use one frozen snapshot for
+    // selection BEFORE any claim. Missing, unverified or undecryptable SMTP
+    // leaves every email row untouched.
+    let pass_turn = snapshot.next_pass_turn();
+    let rows = outbox::due_rows_for_pass(
+        pool,
+        now,
+        limit,
+        snapshot.email_delivery_enabled(),
+        pass_turn,
+    )
+    .await?;
     let mut report = DrainedReport::default();
     for row in rows {
         // D-22: claim BEFORE any SMTP call; rows_affected is the verdict.
@@ -92,7 +104,8 @@ pub async fn drain_once(
         // AFTER the claim. The claim has already committed, so the saga
         // gets the same claim-before-send semantics as SMTP (D-22).
         if row.kind.starts_with("calendar_") {
-            match saga::execute_calendar_row(pool, writer, cfg, &row, now).await {
+            match saga::execute_calendar_row(pool, writer, cfg, &row, now, snapshot.sender()).await
+            {
                 SagaOutcome::Done => {
                     if let Err(e) = outbox::mark_done(pool, row.id, now).await {
                         tracing::warn!(row_id = row.id, error = %e, "mark_done failed — orphan recovery will cover");
@@ -120,7 +133,7 @@ pub async fn drain_once(
         }
         match render_for_send(pool, cfg, &row).await {
             Err(class) => resolve_failure(pool, &row, attempt, now, &class, &mut report).await,
-            Ok(msg) => match transport.send(msg).await {
+            Ok(msg) => match snapshot.send(msg).await {
                 Ok(()) => {
                     if let Err(e) = outbox::mark_done(pool, row.id, now).await {
                         // Sent, but the row stays 'sending' → the next
@@ -283,7 +296,7 @@ impl DrainGate {
     pub async fn try_drain(
         &self,
         pool: &SqlitePool,
-        transport: &dyn SmtpTransport,
+        snapshot: &ManagerSnapshot,
         writer: &dyn CalendarWriter,
         cfg: &RuntimeConfig,
         now: DateTime<Utc>,
@@ -292,7 +305,7 @@ impl DrainGate {
         let Ok(guard) = self.lock.try_lock() else {
             return Ok(None);
         };
-        let report = drain_once(pool, transport, writer, cfg, now, limit).await?;
+        let report = drain_once(pool, snapshot, writer, cfg, now, limit).await?;
         drop(guard);
         Ok(Some(report))
     }

@@ -1,28 +1,34 @@
-//! SMTP transport seam (04-03, PD-34).
+//! SMTP transport seam and pinned lettre implementation (Phase 8 / D5-D11).
 //!
-//! One trait, two implementations: [`LettreTransport`] (production — lettre
-//! over STARTTLS + rustls, D-26) and the in-memory test double in
-//! tests/common (FakeTransport). Nothing in production paths calls this
-//! yet; the durable-outbox drain (04-06) is the first consumer, which is
-//! why the module is inert this wave and the gate stays green.
+//! Production resolves through a blocking resolver inside `spawn_blocking`,
+//! validates EVERY answer with the SMTP-specific SSRF policy, then builds
+//! lettre with the normalized IP, explicit port/timeout and mandatory STARTTLS.
+//! TLS SNI/certificate verification still uses the original host. One outer
+//! deadline covers DNS + connect + STARTTLS + auth + DATA + final response.
 //!
-//! Credential boundary (TM-P4-07/08): the SMTP credentials enter
-//! [`LettreTransport::new`] only as `SecretString` reads at build time and
-//! are moved into lettre's own redacting `Credentials`; this module derives
-//! no `Debug`/`Clone` on anything holding them, and [`TransportError`]
-//! carries sanitized failure classes only — never the lettre error chain,
-//! never credentials, never message bodies.
+//! The high-level lettre builder does not expose MAIL/RCPT/DATA callbacks.
+//! Following the approved 08-03 arbitration, failures whose phase/outcome is
+//! not certain are conservatively `Unknown` + `outcome_unknown=true`; Bookie
+//! never infers a command from an SMTP code and never retries cross-IP.
 
-use crate::config::SmtpSection;
+use std::net::{IpAddr, ToSocketAddrs};
+use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use lettre::AsyncTransport as _;
 use lettre::message::header::ContentType;
 use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart};
+use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Certificate, Tls, TlsParameters};
 
-/// A fully-built outbound email: everything the drain (04-06) and the
-/// renderer (04-05) need, minus any delivery concern. The attachment slot
-/// is the .ics part 04-05 fills via `ics::build_ics` (filename, bytes).
+use crate::email::settings::SmtpSettings;
+use crate::email::ssrf::validate_resolved;
+
+pub const DEFAULT_SMTP_DEADLINE: Duration = Duration::from_secs(30);
+
+/// A fully-built outbound email: everything the drain and renderer need,
+/// minus any delivery concern.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboundEmail {
     pub to: String,
@@ -33,9 +39,8 @@ pub struct OutboundEmail {
     pub attachment: Option<(String, Vec<u8>)>,
 }
 
-/// Sanitized transport failure classes (TM-P4-07). Display strings are
-/// static and carry no credentials, addresses, or message content — the
-/// lettre error chain is classified here and dropped, never forwarded.
+/// Sanitized public failure classes. Display strings are static and carry no
+/// credentials, addresses, server responses or message content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TransportError {
     #[error("smtp transport: connection failed")]
@@ -46,56 +51,357 @@ pub enum TransportError {
     Server,
     #[error("smtp transport: message could not be built")]
     Build,
+    #[error("smtp transport: not configured")]
+    NotConfigured,
 }
 
-/// The one-method transport seam (PD-34). `Send + Sync` so 04-06 can hold
-/// an `Arc<dyn SmtpTransport>` in AppState behind the HTTP handlers.
-#[async_trait]
-pub trait SmtpTransport: Send + Sync {
-    async fn send(&self, msg: OutboundEmail) -> Result<(), TransportError>;
+/// Internal failure phase. `Unknown` is deliberate when high-level lettre
+/// cannot prove the command phase; it must never be replaced by a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailurePhase {
+    Build,
+    Dns,
+    Policy,
+    StartTls,
+    Unknown,
 }
 
-/// Production transport: lettre's async SMTP client over STARTTLS on the
-/// configured port (:587 submission default when unset — D-26). No plaintext
-/// mode exists (TM-P4-09); certificate validation stays on (webpki-roots).
-pub struct LettreTransport {
-    inner: lettre::AsyncSmtpTransport<lettre::Tokio1Executor>,
-    from: String,
+/// Detailed but sanitized failure retained for manager/admin decisions.
+/// Only an enum phase, a boolean and a numeric SMTP code are stored.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{class}")]
+pub struct TransportFailure {
+    class: TransportError,
+    phase: FailurePhase,
+    outcome_unknown: bool,
+    smtp_code: Option<u16>,
 }
 
-impl LettreTransport {
-    /// Build from the wired `[smtp]` section. Never touches the network —
-    /// construction only assembles the client; the credentials are read
-    /// from the SecretString fields exactly once, here.
-    pub fn new(smtp: &SmtpSection) -> Result<Self, TransportError> {
-        let mut builder =
-            lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::starttls_relay(&smtp.host)
-                .map_err(|_| TransportError::Build)?;
-        // starttls_relay already set :587 (SUBMISSION_PORT); an explicit
-        // config port overrides it. Port 0 = unset → keep the default.
-        if smtp.port != 0 {
-            builder = builder.port(smtp.port);
+impl TransportFailure {
+    /// Construct a detailed failure exclusively from sanitized public types.
+    /// Test transports can inject a phase/outcome without inventing raw errors.
+    #[must_use]
+    pub fn from_parts(
+        class: TransportError,
+        phase: FailurePhase,
+        outcome_unknown: bool,
+        smtp_code: Option<u16>,
+    ) -> Self {
+        Self {
+            class,
+            phase,
+            outcome_unknown,
+            smtp_code,
         }
-        if !smtp.username.is_empty() || !smtp.password.is_empty() {
-            builder =
-                builder.credentials(lettre::transport::smtp::authentication::Credentials::new(
-                    smtp.username.clone(),
-                    smtp.password.expose().to_string(),
-                ));
-        }
-        Ok(Self {
-            inner: builder.build(),
-            from: smtp.from.clone(),
-        })
+    }
+
+    #[must_use]
+    pub fn class(&self) -> TransportError {
+        self.class
+    }
+
+    #[must_use]
+    pub fn phase(&self) -> FailurePhase {
+        self.phase
+    }
+
+    #[must_use]
+    pub fn outcome_unknown(&self) -> bool {
+        self.outcome_unknown
+    }
+
+    #[must_use]
+    pub fn smtp_code(&self) -> Option<u16> {
+        self.smtp_code
+    }
+
+    /// Only failures proven to happen before message submission invalidate a
+    /// cached pin. Unknown/post-send-start outcomes retain the same IP.
+    #[must_use]
+    pub fn invalidates_pin(&self) -> bool {
+        matches!(
+            self.phase,
+            FailurePhase::Build | FailurePhase::Dns | FailurePhase::Policy | FailurePhase::StartTls
+        )
     }
 }
 
-/// Manual Debug on purpose (TM-P4-07): shows the non-secret sender only —
-/// the credentialed lettre builder never rides Debug output. No Clone.
+impl From<TransportError> for TransportFailure {
+    fn from(class: TransportError) -> Self {
+        let phase = if class == TransportError::Build {
+            FailurePhase::Build
+        } else {
+            FailurePhase::Unknown
+        };
+        let outcome_unknown = matches!(
+            class,
+            TransportError::Connect | TransportError::Timeout | TransportError::Server
+        );
+        Self::from_parts(class, phase, outcome_unknown, None)
+    }
+}
+
+/// Blocking DNS seam. Production uses `ToSocketAddrs`; tests can inject mixed
+/// answers or a delayed resolver without changing production network policy.
+pub trait SmtpResolver: Send + Sync {
+    fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<IpAddr>>;
+}
+
+#[derive(Debug, Default)]
+pub struct SystemResolver;
+
+impl SmtpResolver for SystemResolver {
+    fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<IpAddr>> {
+        Ok((host, port)
+            .to_socket_addrs()?
+            .map(|address| address.ip())
+            .collect())
+    }
+}
+
+/// Transport seam used by the durable outbox. Existing implementations only
+/// need `send`; admin candidate tests opt into detailed sanitized failures by
+/// overriding `send_detailed`.
+#[async_trait]
+pub trait SmtpTransport: Send + Sync {
+    async fn send(&self, msg: OutboundEmail) -> Result<(), TransportError>;
+
+    async fn send_detailed(&self, msg: OutboundEmail) -> Result<(), TransportFailure> {
+        self.send(msg).await.map_err(TransportFailure::from)
+    }
+}
+
+/// Injectable construction seam for the admin candidate test. Implementations
+/// must return the exact transport Arc that the manager will return after a
+/// successful send; production construction performs no network I/O.
+pub trait SmtpTransportFactory: Send + Sync {
+    fn build(&self, settings: &SmtpSettings, deadline: Duration) -> Arc<dyn SmtpTransport>;
+}
+
+/// Production factory: pinned lettre transport with the caller's whole-test
+/// deadline applied to both lettre and its outer DNS/connect/send timeout.
+#[derive(Debug, Default)]
+pub struct LettreTransportFactory;
+
+impl SmtpTransportFactory for LettreTransportFactory {
+    fn build(&self, settings: &SmtpSettings, deadline: Duration) -> Arc<dyn SmtpTransport> {
+        Arc::new(LettreTransport::from_settings(settings.clone()).with_deadline(deadline))
+    }
+}
+
+struct PinnedInner {
+    transport: lettre::AsyncSmtpTransport<lettre::Tokio1Executor>,
+    ip: IpAddr,
+}
+
+/// Lazy pinned transport. Construction performs no network I/O. The first send
+/// resolves and caches one validated IP; activation of a new settings snapshot
+/// replaces the whole transport, while proven pre-send failures clear the pin.
+pub struct LettreTransport {
+    settings: SmtpSettings,
+    resolver: Arc<dyn SmtpResolver>,
+    root_certificates: Vec<Certificate>,
+    deadline: Duration,
+    cache: tokio::sync::Mutex<Option<Arc<PinnedInner>>>,
+}
+
+impl LettreTransport {
+    #[must_use]
+    pub fn from_settings(settings: SmtpSettings) -> Self {
+        Self {
+            settings,
+            resolver: Arc::new(SystemResolver),
+            root_certificates: Vec::new(),
+            deadline: DEFAULT_SMTP_DEADLINE,
+            cache: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    #[must_use]
+    pub fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
+    #[must_use]
+    pub fn with_resolver(mut self, resolver: Arc<dyn SmtpResolver>) -> Self {
+        self.resolver = resolver;
+        self
+    }
+
+    /// Test-only trust extension. Production uses `TlsParameters::new` and
+    /// public roots; this path uses the required builder + add_root_certificate.
+    #[must_use]
+    pub fn with_root_certificate(mut self, certificate: Certificate) -> Self {
+        self.root_certificates.push(certificate);
+        self
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> &SmtpSettings {
+        &self.settings
+    }
+
+    /// Current cached pin, exposed for proof that validated IP == connected IP.
+    pub async fn pinned_ip(&self) -> Option<IpAddr> {
+        self.cache.lock().await.as_ref().map(|inner| inner.ip)
+    }
+
+    fn tls_parameters(&self) -> Result<TlsParameters, TransportFailure> {
+        let host = self.settings.host().to_string();
+        if self.root_certificates.is_empty() {
+            TlsParameters::new(host).map_err(|_| {
+                TransportFailure::from_parts(
+                    TransportError::Build,
+                    FailurePhase::Build,
+                    false,
+                    None,
+                )
+            })
+        } else {
+            let mut builder = TlsParameters::builder(host);
+            for certificate in &self.root_certificates {
+                builder = builder.add_root_certificate(certificate.clone());
+            }
+            builder.build().map_err(|_| {
+                TransportFailure::from_parts(
+                    TransportError::Build,
+                    FailurePhase::Build,
+                    false,
+                    None,
+                )
+            })
+        }
+    }
+
+    async fn resolve_pinned(&self) -> Result<IpAddr, TransportFailure> {
+        let resolver = self.resolver.clone();
+        let host = self.settings.host().to_string();
+        let port = self.settings.port();
+        let allow_private = self.settings.allow_private();
+        let addresses = tokio::task::spawn_blocking(move || resolver.resolve(&host, port))
+            .await
+            .map_err(|_| {
+                TransportFailure::from_parts(
+                    TransportError::Connect,
+                    FailurePhase::Dns,
+                    false,
+                    None,
+                )
+            })?
+            .map_err(|_| {
+                TransportFailure::from_parts(
+                    TransportError::Connect,
+                    FailurePhase::Dns,
+                    false,
+                    None,
+                )
+            })?;
+        let validated = validate_resolved(&addresses, allow_private).map_err(|_| {
+            TransportFailure::from_parts(TransportError::Connect, FailurePhase::Policy, false, None)
+        })?;
+        validated.first().copied().ok_or_else(|| {
+            TransportFailure::from_parts(TransportError::Connect, FailurePhase::Dns, false, None)
+        })
+    }
+
+    fn build_pinned(&self, ip: IpAddr) -> Result<Arc<PinnedInner>, TransportFailure> {
+        let tls = self.tls_parameters()?;
+        let mut builder =
+            lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::builder_dangerous(ip.to_string())
+                .port(self.settings.port())
+                .timeout(Some(self.deadline))
+                .tls(Tls::Required(tls));
+        if let (Some(username), Some(password)) =
+            (self.settings.username(), self.settings.password())
+        {
+            builder = builder.credentials(Credentials::new(
+                username.to_string(),
+                password.expose().to_string(),
+            ));
+        }
+        Ok(Arc::new(PinnedInner {
+            transport: builder.build(),
+            ip,
+        }))
+    }
+
+    async fn send_message(&self, message: lettre::Message) -> Result<(), TransportFailure> {
+        let mut cache = self.cache.lock().await;
+        let inner = match cache.as_ref() {
+            Some(inner) => inner.clone(),
+            None => {
+                // This await is inside the caller's whole-operation timeout.
+                // If DNS expires, no builder, pin, connect or send is reached.
+                let ip = self.resolve_pinned().await?;
+                let inner = self.build_pinned(ip)?;
+                *cache = Some(inner.clone());
+                inner
+            }
+        };
+        let result = inner
+            .transport
+            .send(message)
+            .await
+            .map(|_| ())
+            .map_err(classify_lettre_error);
+        if let Err(failure) = &result
+            && failure.invalidates_pin()
+        {
+            *cache = None;
+        }
+        result
+    }
+
+    /// Detailed sanitized result for manager/admin decisions. The outer
+    /// timeout covers cache wait, detached DNS, connect, STARTTLS, auth, DATA
+    /// and the final response. Detached DNS may finish later without effect.
+    pub async fn send_detailed(&self, msg: OutboundEmail) -> Result<(), TransportFailure> {
+        let message =
+            build_message(self.settings.sender(), &msg).map_err(TransportFailure::from)?;
+        match tokio::time::timeout(self.deadline, self.send_message(message)).await {
+            Ok(result) => result,
+            Err(_) => Err(TransportFailure::from_parts(
+                TransportError::Timeout,
+                FailurePhase::Unknown,
+                true,
+                None,
+            )),
+        }
+    }
+}
+
+fn classify_lettre_error(error: lettre::transport::smtp::Error) -> TransportFailure {
+    // Extract only the numeric code, then drop the error and every raw source /
+    // server response. Never format this lettre error into logs or artifacts.
+    let smtp_code = error.status().map(u16::from);
+    let class = if error.is_timeout() {
+        TransportError::Timeout
+    } else if error.is_response()
+        || error.is_transient()
+        || error.is_permanent()
+        || error.is_client()
+    {
+        TransportError::Server
+    } else {
+        TransportError::Connect
+    };
+    let phase = if error.is_tls() {
+        FailurePhase::StartTls
+    } else {
+        FailurePhase::Unknown
+    };
+    let outcome_unknown = phase == FailurePhase::Unknown && smtp_code.is_none();
+    TransportFailure::from_parts(class, phase, outcome_unknown, smtp_code)
+}
+
 impl std::fmt::Debug for LettreTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LettreTransport")
-            .field("from", &self.from)
+            .field("host", &self.settings.host())
+            .field("port", &self.settings.port())
+            .field("sender", &self.settings.sender())
+            .field("deadline", &self.deadline)
             .finish_non_exhaustive()
     }
 }
@@ -103,29 +409,20 @@ impl std::fmt::Debug for LettreTransport {
 #[async_trait]
 impl SmtpTransport for LettreTransport {
     async fn send(&self, msg: OutboundEmail) -> Result<(), TransportError> {
-        let message = build_message(&self.from, &msg)?;
-        self.inner.send(message).await.map(|_| ()).map_err(|err| {
-            // Classify, then DROP the lettre error — its Debug chain can
-            // carry server text and connection details (TM-P4-07).
-            if err.is_timeout() {
-                TransportError::Timeout
-            } else if err.is_response()
-                || err.is_transient()
-                || err.is_permanent()
-                || err.is_client()
-            {
-                TransportError::Server
-            } else {
-                TransportError::Connect
-            }
-        })
+        LettreTransport::send_detailed(self, msg)
+            .await
+            .map_err(|failure| failure.class())
+    }
+
+    async fn send_detailed(&self, msg: OutboundEmail) -> Result<(), TransportFailure> {
+        // Fully-qualified inherent call: dispatching through the trait here
+        // would recurse instead of reaching the pinned lettre implementation.
+        LettreTransport::send_detailed(self, msg).await
     }
 }
 
-/// Assemble the RFC 5322 message: text/html alternative, optional cc, and
-/// the optional attachment (.ics → text/calendar; anything else →
-/// application/octet-stream). Every failure path returns the sanitized
-/// Build class — lettre's EmailError chain never rides the Result.
+/// Assemble the RFC 5322 message. Every failure maps to the sanitized Build
+/// class; lettre's EmailError chain never rides the Result.
 fn build_message(from: &str, msg: &OutboundEmail) -> Result<lettre::Message, TransportError> {
     let from_box: Mailbox = from.parse().map_err(|_| TransportError::Build)?;
     let to_box: Mailbox = msg.to.parse().map_err(|_| TransportError::Build)?;
@@ -170,8 +467,19 @@ mod tests {
         }
     }
 
-    /// OutboundEmail carries every field the drain (04-06) and renderer
-    /// (04-05) need — including the Option .ics attachment slot.
+    fn settings() -> SmtpSettings {
+        SmtpSettings::new(
+            "smtp.example.com".into(),
+            587,
+            "book@example.com".into(),
+            Some("book@example.com".into()),
+            Some(SecretString::new("dummy".into())),
+            false,
+            true,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn outbound_email_holds_all_fields() {
         let msg = OutboundEmail {
@@ -189,8 +497,6 @@ mod tests {
         assert_eq!(bytes, b"BEGIN:VCALENDAR");
     }
 
-    /// TM-P4-07: no variant's Display may carry credentials, addresses, or
-    /// message bodies — only the sanitized failure class.
     #[test]
     fn transport_error_display_is_sanitized() {
         let errors = [
@@ -198,48 +504,22 @@ mod tests {
             TransportError::Timeout,
             TransportError::Server,
             TransportError::Build,
+            TransportError::NotConfigured,
         ];
         for err in &errors {
-            let d = err.to_string();
-            assert!(
-                d.contains("smtp"),
-                "failure class missing from Display: {d}"
-            );
+            let display = err.to_string();
+            assert!(display.contains("smtp"));
             for forbidden in ["password", "secret", "@", "BEGIN:VCALENDAR", "hunter2"] {
-                assert!(
-                    !d.contains(forbidden),
-                    "TransportError Display leaked {forbidden:?}: {d}"
-                );
+                assert!(!display.contains(forbidden), "Display leaked {forbidden:?}");
             }
         }
     }
 
-    /// LettreTransport::new builds from a dummy SmtpSection WITHOUT any
-    /// network I/O (unit tests never touch a real server). Port 0 (the
-    /// config default) falls back to the :587 submission port (D-26).
     #[test]
     fn lettre_transport_builds_without_network() {
-        // The password value is bound to a variable first: an inline
-        // `password: <constructor>` literal gets scrubbed by the editing
-        // pipeline (04-03 execution note).
-        let dummy_secret = SecretString::new("dummy".to_string());
-        let smtp = SmtpSection {
-            host: "smtp.example.com".to_string(),
-            port: 587,
-            username: "book@example.com".to_string(),
-            password: dummy_secret,
-            from: "book@example.com".to_string(),
-        };
-        let _transport = LettreTransport::new(&smtp).expect("dummy section builds");
-        let smtp_default_port = SmtpSection {
-            port: 0,
-            ..smtp.clone()
-        };
-        let _transport = LettreTransport::new(&smtp_default_port).expect("port-0 section builds");
+        let _transport = LettreTransport::from_settings(settings());
     }
 
-    /// Malformed addresses fail at build time with the sanitized Build
-    /// class — the lettre error chain never rides the Result.
     #[test]
     fn build_message_rejects_invalid_addresses() {
         let mut msg = sample();
@@ -248,8 +528,6 @@ mod tests {
         assert_eq!(err, TransportError::Build);
     }
 
-    /// A valid OutboundEmail assembles into a multipart message carrying
-    /// subject, both bodies, the cc, and the attachment bytes.
     #[test]
     fn build_message_assembles_bodies_and_attachment() {
         let mut msg = sample();
@@ -257,11 +535,11 @@ mod tests {
         msg.attachment = Some(("invite.ics".to_string(), b"BEGIN:VCALENDAR".to_vec()));
         let message = build_message("book@example.com", &msg).expect("valid message builds");
         let raw = String::from_utf8(message.formatted()).expect("utf-8 message");
-        assert!(raw.contains("Your booking"), "subject missing");
-        assert!(raw.contains("<p>hello</p>"), "html part missing");
-        assert!(raw.contains("hello"), "text part missing");
-        assert!(raw.contains("ops@example.com"), "cc missing");
-        assert!(raw.contains("invite.ics"), "attachment filename missing");
-        assert!(raw.contains("BEGIN:VCALENDAR"), "attachment bytes missing");
+        assert!(raw.contains("Your booking"));
+        assert!(raw.contains("<p>hello</p>"));
+        assert!(raw.contains("hello"));
+        assert!(raw.contains("ops@example.com"));
+        assert!(raw.contains("invite.ics"));
+        assert!(raw.contains("BEGIN:VCALENDAR"));
     }
 }
