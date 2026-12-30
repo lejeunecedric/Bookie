@@ -59,10 +59,13 @@ async fn boot_seeds_fresh_db_then_preserves_admin_changes_across_restarts() {
     let db = dir.join("bookie.db");
     let mut fc = common::test_file_config();
     fc.server.db_path = db.to_string_lossy().into_owned();
+    let legacy_smtp = fc.smtp.clone();
     let cfg = resolve(fc).expect("config resolves");
 
     // First boot on a fresh DB: config seeds availability data (bootstrap).
-    let (store, cfg) = bookie::boot_open(cfg).await.expect("first boot");
+    let (store, cfg, _smtp_manager) = bookie::boot_open(cfg, legacy_smtp.clone())
+        .await
+        .expect("first boot");
     let (global_rules,): (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM availability_rules WHERE event_type_id IS NULL")
             .fetch_one(store.pool())
@@ -108,7 +111,9 @@ async fn boot_seeds_fresh_db_then_preserves_admin_changes_across_restarts() {
     drop(store);
 
     // Second boot with the SAME config: every admin change must survive (D1).
-    let (store2, _cfg) = bookie::boot_open(cfg).await.expect("second boot");
+    let (store2, _cfg, _smtp_manager) = bookie::boot_open(cfg, legacy_smtp)
+        .await
+        .expect("second boot");
     let (start_hhmm, end_hhmm): (String, String) = sqlx::query_as(
         "SELECT start_hhmm, end_hhmm FROM availability_rules \
          WHERE event_type_id IS NULL AND day_of_week = 0",
@@ -185,8 +190,9 @@ async fn boot_marks_existing_installation_without_reseeding() {
     // over the existing installation (D1 migration path).
     let mut fc = common::test_file_config();
     fc.server.db_path = db.to_string_lossy().into_owned();
+    let legacy_smtp = fc.smtp.clone();
     let cfg = resolve(fc).expect("config resolves");
-    let (store2, _cfg) = bookie::boot_open(cfg).await.expect("boot");
+    let (store2, _cfg, _smtp_manager) = bookie::boot_open(cfg, legacy_smtp).await.expect("boot");
 
     let (legacy,): (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM event_types WHERE slug = 'legacy'")

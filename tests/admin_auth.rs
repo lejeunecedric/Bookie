@@ -305,6 +305,7 @@ async fn dashboard_links_to_existing_admin_sections() {
         "/admin/event_types",
         "/admin/availability",
         "/admin/calendars",
+        "/admin/smtp",
         "/admin/templates",
         "/admin/branding",
         "/admin/bookings",
@@ -499,7 +500,8 @@ async fn login_failures_are_rate_limited_and_success_resets_bucket() {
         clock: fixed_now,
         rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
         login_rate: std::sync::Arc::new(bookie::http::middleware::RateState::default()),
-        mail: std::sync::Arc::new(FakeTransport::default()),
+        smtp_manager: smtp_manager_for(std::sync::Arc::new(FakeTransport::default())),
+        smtp_admin: std::sync::Arc::new(bookie::http::admin::smtp::SmtpAdminState::default()),
         calendar_writer: std::sync::Arc::new(bookie::calendar::writer::NoopWriter),
         drain_gate: std::sync::Arc::new(bookie::email::drain::DrainGate::new()),
     };

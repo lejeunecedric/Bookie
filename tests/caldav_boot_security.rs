@@ -30,13 +30,14 @@ async fn boot_caldav_without_key_refuses() {
         allow_private: false,
         exclude_calendars: vec![],
     }];
+    let legacy_smtp = fc.smtp.clone();
     let cfg = resolve(fc).unwrap();
-    let result = bookie::boot_open(cfg).await;
-    assert!(matches!(
-        result,
+    match bookie::boot_open(cfg, legacy_smtp).await {
+        Ok((_store, _cfg, _smtp_manager)) => panic!("boot unexpectedly succeeded"),
         Err(bookie::BootError::Db(bookie::db::DbError::Crypto(
-            bookie::crypto::CryptoError::NoKeyProvisioned
-        )))
-    ));
+            bookie::crypto::CryptoError::NoKeyProvisioned,
+        ))) => {}
+        Err(_) => panic!("unexpected boot error"),
+    }
     std::fs::remove_dir_all(dir).ok();
 }
