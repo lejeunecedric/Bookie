@@ -120,14 +120,57 @@ end = "17:00"
 # date = "2026-12-25"
 # kind = "blocked"
 
-# --- Wired in Phase 4 (email lands here): consumed by src/email/transport.rs
-# --- (LettreTransport, STARTTLS on :587); the drain that sends lands in 04-06.
-[smtp]
+# --- LEGACY SMTP: tolerant ONE-TIME import into SQLite, never runtime fallback.
+# [smtp] and BOOKIE__SMTP__* feed only the boot import. After the
+# smtp_legacy_imported marker exists, later values (even malformed ones) are
+# ignored; configure the runtime account in /admin/smtp instead.
+#
+# Absent, empty or all-blank legacy values = marked no-op. A partial value,
+# unknown key, wrong type, invalid value or malformed SMTP value = sanitized
+# retryable error: no settings or success marker, boot/calendar continue, and
+# the next boot retries after correction. An existing admin row is never
+# overwritten. A valid import stores delivery_verified=false and sends nothing;
+# booking emails stay pending until /admin/smtp "Test and save" succeeds.
+# That admin action sends a self-addressed test before replacing the account.
+#
+# Strict values: host/from are required nonblank strings; port is 1-65535
+# (integer or decimal string, default 587); allow_private is a boolean or
+# case-insensitive "true"/"false" string (default false). FROM is a canonical
+# addr-spec only: no display name, angle brackets or comments. username and
+# password must be supplied together, or both omitted for no-auth. For
+# empty/whitespace strings, blank username/password values count as absent
+# (both absent = no-auth; only one present = invalid). Blank host/FROM strings
+# are missing required fields; blank port/allow_private strings are invalid in
+# a partial, nonempty configuration. Absent/null port/allow_private retain
+# their defaults. An entirely blank configuration is a marked no-op before
+# field validation. Unknown keys and other types are invalid. Tolerance covers
+# SMTP values only, not invalid TOML syntax or invalid core configuration.
+#
+# Password-bearing import/ciphertext creation requires BOOKIE_SMTP_KEY_FILE
+# (direct file: /etc/bookie/bookie-smtp-key) or the systemd bookie-smtp-key
+# credential: exactly 32 raw bytes or 64 hex chars, always mode 0600.
+# systemd credential profile: root:root 0600. Direct-file profile:
+# owned by the runtime identity and mode 0600 (bookie:bookie for this unit,
+# or UID/GID 65534 for scratch); the runtime identity reads the direct file.
+# The dedicated AAD is bookie-smtp-password-v1; the CalDAV key, format and
+# AAD are unchanged. STARTTLS is required (default port 587).
+# allow_private=false by default; see docs/DEPLOY.md for the exact SMTP
+# network policy and ops details, and README.md#smtp-email-operations for key
+# rotation and recovery.
+#
+# After successful admin verification ("Test and save"), remove legacy
+# plaintext from TOML/env and rotate exposed secrets. Historical
+# backups/WAL/checkpoints may retain copies; deletion here is not a
+# forensic-erasure guarantee.
+#
+# Synthetic migration example only — all values intentionally commented:
+# [smtp]
 # host = "smtp.example.com"
 # port = 587
 # username = "bookie@example.com"
-# password = "app-password"   # stored only in config/env, redacted in logs
+# password = "synthetic-only-password"
 # from = "bookie@example.com"
+# allow_private = false
 
 # --- Email per-kind flags + template overrides (04-03 / MAIL-04) ----------
 # All kinds default to enabled = true; disabling is an explicit opt-out

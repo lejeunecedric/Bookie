@@ -10,10 +10,22 @@ User=bookie
 Group=bookie
 WorkingDirectory=/var/lib/bookie
 ExecStart=/usr/local/bin/bookie serve --config /etc/bookie/config.toml
-ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s
+# Configuration/key changes use: systemctl restart bookie (no SIGHUP reload).
+
+# Optional dedicated SMTP password-encryption key; always mode 0600.
+# systemd credential profile: provision /etc/bookie/bookie-smtp-key as
+# root:root 0600 with exactly 32 raw bytes or 64 hex characters. Keep this
+# example commented unless that file exists: an active LoadCredential with a
+# missing source prevents service startup. systemd reads the root-only source
+# before dropping privileges to User=bookie and exposes it as bookie-smtp-key.
+# LoadCredential=bookie-smtp-key:/etc/bookie/bookie-smtp-key
+# Direct BOOKIE_SMTP_KEY_FILE profile instead: the runtime identity reads the
+# file, so use bookie:bookie 0600 for this unit (or UID/GID 65534 0600 for
+# scratch), with the same 32-byte/64-hex format.
+# SMTP uses dedicated AAD bookie-smtp-password-v1; CalDAV key/AAD are unchanged.
 
 # ── Hardening ──────────────────────────────────────────────────────────────
 # The DB directory is the ONLY writable path. Everything else is read-only.
@@ -35,7 +47,13 @@ RemoveIPC=true
 # ── Environment ────────────────────────────────────────────────────────────
 # Optional env overrides (BOOKIE__SECTION__KEY pattern). Secrets like
 # BOOKIE__ADMIN__PASSWORD_HASH and BOOKIE__CRON__SECRET can live here
-# instead of the TOML file — keep this file root:bookie 0640.
+# instead of the TOML file — keep this environment file root:bookie 0640;
+# this permission is for EnvironmentFile only, never for an SMTP key file.
+# BOOKIE__SMTP__* entries feed ONLY the tolerant one-time legacy import into
+# SQLite, never the runtime. After import/the anti-reimport marker, configure
+# /admin/smtp. Remove legacy SMTP plaintext after successful admin verification
+# ("Test and save") and rotate any exposed secrets; historical backups/WAL are
+# not forensically erased.
 EnvironmentFile=-/etc/bookie/bookie.env
 
 # ── Logging ────────────────────────────────────────────────────────────────

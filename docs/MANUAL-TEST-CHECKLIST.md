@@ -26,8 +26,10 @@ Conventions used below:
 2. Copy `config.example.toml` to a working file (e.g. `bookie.toml`).
 3. Set `[host]` slug + timezone, at least one `[[event_types]]` entry, and
    `[availability]` weekly rules (the shape in the example file).
-4. Set an admin password hash: `bookie hash-password` and paste the result
-   into `[admin] password_hash`.
+4. Set the required `[admin] username` and generate a password hash with
+   `bookie hash-password`, then paste it into `[admin] password_hash`. The
+   environment alternative is `BOOKIE__ADMIN__USERNAME`; an absent/blank
+   username disables admin login fail-closed.
 5. Start: `bookie serve --config bookie.toml`.
 6. Open `http://127.0.0.1:3000/h/<host-slug>/<event-slug>` (replace the
    slugs with yours).
@@ -37,8 +39,9 @@ buttons (your calendar is free in those windows).
 
 ### Dashboard smoke check
 
-1. Sign in at `/admin/login` using the browser-facing URL. The dashboard
-   should load at `/admin` without redirecting back to login.
+1. Sign in at `/admin/login` using the browser-facing URL with both the
+   configured admin username and password. The dashboard should load at
+   `/admin` without redirecting back to login.
 2. Open Event types, Availability, Calendars, Email templates, Bookings and
    Troubleshooter. The current section should be marked in navigation.
 3. Narrow the browser to phone width. Open and close **Menu** with a click
@@ -284,6 +287,240 @@ unreachable banner.
 
 ---
 
+## 8. SMTP admin, migration and staging (phase 08-06)
+
+This section is independent of the CalDAV/CAL-07 sections above. No SMTP item
+is pre-approved or pre-passed. Record `PASS`, `FAIL` or `NOT RUN`, plus the
+build and actual observation; code inspection is not a staging result.
+`NOT RUN` means no attempt or a voluntary skip; an attempted incomplete or
+invalid live gate is `FAIL`, never `NOT RUN` or PASS.
+
+### 8.1 Evidence and safety rules
+
+- [ ] A **separate deployment approval** is recorded as
+  `<APPROBATION_DEPLOIEMENT>` before any staging change or live send.
+- [ ] Staging is `https://staging.cedric-lejeune.fr`, with a disposable DB,
+  disposable outbox/calendar data and a rollback plan. This staging URL is
+  intentionally documented and may appear in evidence; the nondisclosure rule
+  concerns the **SMTP server host/identifiers**, not this staging URL.
+- [ ] The user supplies `<SMTP_HOST>`, `<SMTP_PORT>`, `<FROM_CANONIQUE>`,
+  `<USERNAME>` and `<PASSWORD>` only at verification time through an approved
+  secure channel. These placeholders are never replaced in this file, tickets,
+  screenshots, logs, copied commands or other artifacts.
+- [ ] The SMTP key is dedicated to SMTP, contains exactly 32 raw bytes or 64
+  hex characters, and is provisioned only at `/etc/bookie/bookie-smtp-key`;
+  its value is never recorded.
+- [ ] For a systemd credential, the source is `root:root` with mode `0600` and
+  `LoadCredential=bookie-smtp-key:/etc/bookie/bookie-smtp-key` is enabled only
+  after that source exists.
+- [ ] For a direct `BOOKIE_SMTP_KEY_FILE=/etc/bookie/bookie-smtp-key`, the file
+  is owned by the runtime identity with mode `0600`: `bookie:bookie` for the
+  supplied unit, or `65534:65534` for scratch. Only that identity can read it;
+  no group/other read bits or broader mode are allowed.
+- [ ] No real cloud metadata endpoint is contacted. Network denial cases use
+  automated tests or non-routed documentation addresses only.
+- [ ] Evidence contains counts/statuses, not message bodies, recipients,
+  passwords, ciphertext, key material or raw SMTP server responses.
+
+### 8.2 Admin and migration checks on a disposable instance
+
+#### GET, validation and write-only password
+
+- [ ] Unauthenticated `GET /admin/smtp` requires login; authenticated GET
+  returns 200. Invalid/missing CSRF on each POST is rejected.
+- [ ] A new form shows port `587` and `allow_private` off. Host, port, FROM,
+  username, `has_password`, `allow_private` and sanitized import/runtime
+  statuses are visible; no password or ciphertext occurs in HTML.
+- [ ] FROM accepts only a canonical addr-spec. A display name, angle-addr or
+  comment form is rejected; username and password must be supplied together.
+- [ ] After a verified save, an empty password field with a nonblank, trimmed
+  username plus a successful `test-save` preserves the old secret. The same
+  username + blank password is rejected when no old secret exists. A nonblank
+  password requires a nonblank username and replaces the secret; the password
+  remains absent from the redisplayed form and logs.
+- [ ] An empty password with a blank username is refused when an old secret
+  exists. `clear-auth` is the explicit removal path; blank/blank with no old
+  secret remains a no-auth candidate.
+- [ ] In a fresh 60-second limiter window, five valid-auth/CSRF test requests
+  are accepted for processing and the sixth receives `429` plus `Retry-After`.
+  Use an invalid port so these limiter checks perform no network send.
+- [ ] Automated evidence, not a manual timing claim, covers the shared admin
+  mutex, clear/test-save races and exact tested-transport activation.
+- [ ] Observe a real restart loading the committed DB state after an admin
+  mutation; record this only as committed-state restart recovery.
+- [ ] A real post-commit/pre-swap panic remains `NOT RUN` without an approved
+  fault-injection hook. Restart evidence must not be marked as coverage of
+  that panic window.
+
+#### Tolerant one-time legacy import
+
+Run these cases with separate disposable DBs and non-secret fixtures:
+
+- [ ] Absent/empty legacy configuration, or a table whose values are all
+  null/blank strings, produces marked status `empty`, no settings row and no
+  email.
+- [ ] In a partial nonempty configuration, blank username/password values count
+  as absent; blank host/FROM values are missing required values; blank port or
+  allow_private values are invalid. Only omitted/null port defaults to `587`
+  and omitted/null allow_private to `false`; the all-null/blank-string table
+  case is marked `empty` before these field rules.
+- [ ] Partial, wrong-type and malformed nonempty configurations produce only
+  sanitized `invalid` status, no success marker and no new plaintext; boot and
+  calendar continue, email stays pending, and a later boot retries.
+- [ ] A valid import writes one row with `delivery_verified=false` and status
+  `imported_unverified`; it sends nothing. Restart does not duplicate it or
+  overwrite later admin changes.
+- [ ] Before admin verification, due email rows remain `pending` with unchanged
+  attempts/retry timestamps while due calendar rows can progress.
+- [ ] An existing admin row without a marker is preserved and marked
+  `existing`; legacy values are not parsed and no legacy key is needed.
+- [ ] Once the marker exists, even malformed legacy values are ignored. Invalid
+  TOML syntax/core configuration is not claimed to be covered by this tolerant
+  SMTP loader.
+
+#### Missing/wrong key, rotation and recovery
+
+- [ ] After `systemctl restart bookie` (or an ordinary process/container
+  restart) with an existing ciphertext and a missing/wrong key, GET shows only
+  a sanitized key error (GET itself does not decrypt); boot/calendar continue
+  and email remains pending without claims/attempts. There is no application
+  reload alternative.
+- [ ] Blank-password preservation with a nonblank username fails closed with
+  that wrong key. A nonblank replacement password followed by a successful
+  real `test-save` recovers using the new key without decrypting the old
+  secret.
+- [ ] Restoring the former correct key and restarting also recovers the old
+  ciphertext. Rotation is not recorded as automatic re-encryption.
+- [ ] `clear-auth`, `clear` and a no-auth write work with no key. Already
+  running/old snapshots are not assumed to lose credentials until replacement
+  or restart.
+
+#### Test-save failure and success
+
+- [ ] Establish a working old account first. A failed candidate test shows a
+  sanitized error, does not replace DB settings and leaves the old account
+  active; a subsequent booking email still uses that old account.
+- [ ] A successful candidate sends one real message from canonical FROM to the
+  same FROM, then shows verified status. A subsequent outbox message uses the
+  new account/snapshot.
+- [ ] A DB failure after a successful candidate send is not reported as a
+  distributed DB+RAM rollback: the old snapshot remains active and the test
+  message may already have been accepted.
+
+### 8.3 Approved staging run — `staging.cedric-lejeune.fr`
+
+Perform these steps in order on the disposable staging instance. If approval
+or a real observation is absent and no attempt was made, mark the affected item
+`NOT RUN`; never infer it from another environment. An attempted incomplete or
+invalid live gate follows the `FAIL` rule in §8.4 instead.
+
+1. **Open the admin page.**
+   - [ ] Sign in at `https://staging.cedric-lejeune.fr/admin/login` with both
+     the configured admin username and password, then open `GET /admin/smtp`.
+     Record only sanitized import/runtime statuses and non-secret field state.
+     Confirm the password field is never populated.
+
+2. **Observe a real legacy import as unverified.**
+   - [ ] Immediately before this approved run, provide the user-supplied legacy
+     values through the secure channel on the disposable staging boot. Do not
+     write them into the checklist or a copied command.
+   - [ ] After boot, GET shows `imported_unverified` / unverified and
+     `delivery_verified=false`. No import test email arrives.
+   - [ ] Record before/after counts for due email and calendar rows. After a
+     scheduler/cron pass, email rows remain pending with unchanged attempts and
+     retry times; calendar rows continue. Do not dead-letter email merely
+     because legacy SMTP is unreachable.
+
+3. **Run the real admin test-save, self-addressed to FROM.**
+   - [ ] Enter `<SMTP_HOST>`, `<SMTP_PORT>` (587 unless the user supplies another
+     port), `<FROM_CANONIQUE>`, `<USERNAME>` and a nonblank `<PASSWORD>` only in
+     the browser at verification time. Enable `allow_private` only if the
+     approved server explicitly requires one of the exact LAN ranges in
+     `docs/DEPLOY.md` §8.5.
+   - [ ] Submit **Tester et enregistrer**. Observe one real message from FROM to
+     the same FROM in the approved test mailbox, then verified runtime status.
+   - [ ] Confirm that no password/ciphertext/raw SMTP response appears in HTML,
+     logs or captured evidence. Confirm a subsequent reservation email leaves
+     through the outbox, not an inline booking request.
+   - [ ] Remove legacy plaintext now under the approved host policy. If the
+     secret may have been exposed, rotate it with the provider and repeat a
+     successful nonblank `test-save` before continuing. Use only non-secret
+     dummy legacy fixtures for the remaining anti-reimport checks.
+
+4. **Prove failure does not replace the working account.**
+   - [ ] Record the current non-secret settings. Submit a failing candidate;
+     a safe network-policy case is host `192.0.2.1` (documentation range,
+     always blocked), with no real server or credential.
+   - [ ] Observe a sanitized failure and unchanged old settings. Generate a
+     disposable booking and verify that its outbox email still uses the old
+     active account. Do not describe a blocked candidate as a successful live
+     delivery test.
+
+5. **Check outbox quotas while the account is still verified.**
+   - [ ] On a disposable backlog with at least 25 due rows in each category,
+     observe a verified pass select at most 50 total with 25 calendar / 25
+     email. Separately, with only one category backlogged, observe the other
+     category's unused quota filled dynamically from the available backlog.
+     Record `NOT RUN` if the required backlog was not created.
+
+6. **Exercise `clear-auth`, restart, then `clear`, restart.**
+   - [ ] Before each clear, record outbox row counts/statuses without message
+     content. On a disposable marker test, have a non-secret dummy/malformed
+     legacy section present so anti-reimport is actually exercised.
+   - [ ] Submit `clear-auth` with confirmation. Verify username/password are
+     gone; host, port, FROM and `allow_private` remain; runtime is no-auth and
+     unverified. The action sends nothing and needs no key. New due email stays
+     pending while calendar work continues with the preserved FROM.
+   - [ ] Run `systemctl restart bookie` (or the approved ordinary
+     process/container restart). Verify no legacy reimport, the same
+     no-auth/unverified state, preserved marker and preserved outbox.
+   - [ ] Submit `clear` with confirmation. Verify the singleton is deleted and
+     runtime is `unconfigured`; the action sends nothing, needs no key and
+     preserves marker/outbox. Calendar continues; without FROM, VEVENT omits
+     `ORGANIZER` with a warning rather than dead-lettering for that cause alone.
+   - [ ] Restart again with `systemctl restart bookie` (or the approved ordinary
+     process/container restart) while the dummy legacy section is still
+     present. Verify no row is reimported, runtime remains unconfigured and
+     outbox rows remain. Remove the dummy legacy source afterwards.
+   - [ ] Note that an already-started drain may finish on its old snapshot after
+     a clear/test-save; do not claim instantaneous cut-over. After a suspected
+     post-commit/pre-swap crash, use restart only to verify that the committed
+     DB state is loaded; do not claim real panic coverage without a hook.
+
+7. **Clean up secrets and preserve honest limitations.**
+   - [ ] Confirm legacy plaintext was removed and any exposed secret rotated;
+     handle old backups/checkpoints/WAL as potentially sensitive. New ciphertext
+     does not sanitize those older artifacts.
+   - [ ] Record that an ambiguous SMTP result can be followed by a duplicate on
+     a later outbox retry, and that a detached DNS resolver may finish after the
+     30-second deadline without any later pin/connect/send when DNS expired.
+
+### 8.4 Env-gated live SMTP test (approved staging only)
+
+This automated test is separate from dashboard runtime configuration. Use
+**only** `BOOKIE_LIVE_SMTP=1`, `BOOKIE_LIVE_SMTP_HOST`,
+`BOOKIE_LIVE_SMTP_PORT` (default 587 **only when absent**),
+`BOOKIE_LIVE_SMTP_FROM`, `BOOKIE_LIVE_SMTP_USERNAME` and
+`BOOKIE_LIVE_SMTP_PASSWORD`.
+
+- [ ] With `BOOKIE_LIVE_SMTP` deliberately absent, record an honest skip as a
+  voluntary `NOT RUN`, with no live send and no real credentials required.
+- [ ] With gate `1`, any absent, empty or blank HOST, FROM, USERNAME or PASSWORD
+  is a sanitized test failure: record `FAIL`, never PASS and not `NOT RUN`.
+  A present PORT that is empty, invalid, outside `1..=65535` or `0` likewise
+  records `FAIL`; only an absent PORT defaults to `587`. Failure output may
+  name the variable but must not display its value.
+- [ ] After separate approval and with a complete valid gate, run the command
+  template in `docs/DEPLOY.md` §8.8 with user-supplied values only in the
+  secure verification shell. The message is self-addressed to FROM; observe a
+  real result, never a fabricated pass. Unset all six variables afterwards.
+- [ ] Attach no rendered SMTP environment, password, raw SMTP response or SMTP
+  server host/identifier to the artifacts. The intentionally documented URL
+  `https://staging.cedric-lejeune.fr` is allowed; it is not the SMTP server
+  identifier covered by this restriction.
+
+---
+
 ## Sign-off
 
 - [ ] §0 prerequisites pass
@@ -293,4 +530,9 @@ unreachable banner.
       with a reason recorded here)
 - [ ] §6 documentation check passes
 - [ ] §7 all three no-slot states observed and distinct
+- [ ] §8 SMTP admin/migration checks have actual PASS/FAIL/NOT RUN evidence
+- [ ] §8 staging ran only after separate approval; the real self-addressed
+      test-save and clear/restart observations are recorded without secrets
+- [ ] §8 live test used only the documented variables; gate-absent skip is
+      NOT RUN and every incomplete/invalid gate=1 attempt is FAIL, never PASS
 - [ ] `cargo test` green (includes the docs contract suite)
